@@ -24,3 +24,20 @@ export function limitedCategoryIdsSql(
     params: [householdId, range.end, range.start],
   };
 }
+
+/**
+ * True for a bill line `line` (a code alias, never input) outside limits in
+ * `[start, end)`: no category, or a category without a limit in the period.
+ * `category_limits.category_id` is NOT NULL, so `NOT IN` is safe.
+ */
+export function outsideLimitsLine(
+  line: string,
+  householdId: string,
+  range: { start: string; end: string },
+): SqlFragment {
+  const limited = limitedCategoryIdsSql(householdId, range);
+  return {
+    sql: `(${line}.category_id IS NULL OR ${line}.category_id NOT IN (${limited.sql}))`,
+    params: limited.params,
+  };
+}

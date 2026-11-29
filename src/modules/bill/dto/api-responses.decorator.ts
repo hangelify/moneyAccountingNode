@@ -31,6 +31,7 @@ import { BillDashboardResponseDto } from './bill-dashboard.dto';
 import { SpendingBreakdownResponseDto } from './spending-breakdown.dto';
 import { BillListResponseDto } from './bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './bills-by-category-response.dto';
+import { BillsOutsideLimitsResponseDto } from './bills-outside-limits-response.dto';
 import { DuplicateSuggestionsResponseDto } from './bill-duplicates.dto';
 import { BillBatchResponseDto } from '../batch/dto/bill-batch-response.dto';
 import {
@@ -240,6 +241,28 @@ export const ApiBillsByCategoryResponses = (): ReturnType<
     ApiResponse({
       status: 404,
       description: 'The category is not in this household',
+    }),
+  );
+
+export const ApiBillsOutsideLimitsResponses = (): ReturnType<
+  typeof applyDecorators
+> =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      type: BillsOutsideLimitsResponseDto,
+      description:
+        'Paginated bills of the period with a line outside limits, each with that contribution, and the total over every page',
+    }),
+    ApiResponse({
+      status: 400,
+      description:
+        'period_type missing or invalid, invalid date or filter parameters, or date_from is after date_to',
+    }),
+    ApiResponse({ status: 401, description: 'Unauthorized' }),
+    ApiResponse({
+      status: 403,
+      description: 'Not a member of the household',
     }),
   );
 

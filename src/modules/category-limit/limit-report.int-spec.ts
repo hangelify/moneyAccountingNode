@@ -355,11 +355,13 @@ describe('limits report (PostgreSQL)', () => {
     });
     expect((await report(hid, MONTHLY, '2026-10-15')).categories).toEqual([]);
     expect((await report(hid, MONTHLY, '2026-11-15')).categories).toEqual([]);
+    // September 300 unspent now carries into Q4 (HAN-157).
     expect(row(await report(hid, QUARTERLY, '2026-11-15'), cat)).toMatchObject({
       limit_id: v3,
       limit_amount: 1000,
-      carried_in: 0,
-      limit: 1000,
+      carried_in: 300,
+      limit: 1300,
+      carried_from: { period_type: MONTHLY, period_start: '2026-09-01' },
     });
     expect((await report(hid, QUARTERLY, '2026-09-15')).categories).toEqual([]);
   });
@@ -942,6 +944,204 @@ describe('limits report (PostgreSQL)', () => {
       expect(row(await report(hid, MONTHLY, '2026-12-10'), cat)).toMatchObject({
         carried_in: nov.remaining,
         limit: 170,
+      });
+    });
+  });
+  describe('across period types (HAN-157)', () => {
+    /** Changes the category's limit as if on `day`. */
+    const upd = (
+      categoryId: string,
+      type: LimitPeriodType,
+      amount: number,
+      day: string,
+    ): Promise<unknown> =>
+      limits.update(
+        householdOf.get(categoryId) ?? '',
+        userId,
+        categoryId,
+        { period_type: type, amount },
+        at(day),
+      );
+
+    interface Setup {
+      hid: string;
+      cat: string;
+    }
+
+    /** Monthly 100 from September, `septSpent` in it, quarterly 300 from Q4. */
+    async function monthToQuarter(septSpent: number): Promise<Setup> {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, MONTHLY, 100, '2026-09-05');
+      await bill(hid, '2026-09-10', [[cat, septSpent]]);
+      await upd(cat, QUARTERLY, 300, '2026-11-15');
+      await bill(hid, '2026-10-10', [[cat, 50]]);
+      return { hid, cat };
+    }
+
+    it('month → quarter carries a debt', async () => {
+      const { hid, cat } = await monthToQuarter(110);
+
+      expect(
+        row(await report(hid, QUARTERLY, '2026-11-15'), cat),
+      ).toMatchObject({
+        base_limit: 300,
+        carried_in: -10,
+        limit: 290,
+        spent: 50,
+        remaining: 240,
+        carried_from: { period_type: MONTHLY, period_start: '2026-09-01' },
+      });
+      expect(row(await report(hid, MONTHLY, '2026-09-15'), cat)).toMatchObject({
+        carries_to: { period_type: QUARTERLY, period_start: '2026-10-01' },
+      });
+    });
+
+    it('month → quarter carries savings', async () => {
+      const { hid, cat } = await monthToQuarter(30);
+
+      expect(
+        row(await report(hid, QUARTERLY, '2026-11-15'), cat),
+      ).toMatchObject({ carried_in: 70, limit: 370 });
+    });
+
+    it('quarter → month mid-quarter breaks', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, QUARTERLY, 300, '2026-10-05');
+      await bill(hid, '2026-10-10', [[cat, 100]]);
+      await upd(cat, MONTHLY, 100, '2026-11-15');
+
+      expect(
+        row(await report(hid, QUARTERLY, '2026-10-15'), cat).carries_to,
+      ).toBeNull();
+      expect(row(await report(hid, MONTHLY, '2026-11-15'), cat)).toMatchObject({
+        carried_in: 0,
+        carried_from: null,
+      });
+    });
+
+    it('quarter → month on the first day of a quarter carries', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, QUARTERLY, 300, '2026-10-05');
+      await bill(hid, '2026-10-10', [[cat, 100]]);
+      await upd(cat, MONTHLY, 100, '2027-01-01');
+
+      expect(row(await report(hid, MONTHLY, '2027-01-15'), cat)).toMatchObject({
+        carried_in: 200,
+        carried_from: { period_type: QUARTERLY, period_start: '2026-10-01' },
+      });
+      expect(
+        row(await report(hid, QUARTERLY, '2026-10-15'), cat),
+      ).toMatchObject({
+        carries_to: { period_type: MONTHLY, period_start: '2027-01-01' },
+      });
+    });
+
+    it('a stop on the seam', async () => {
+      const { hid, cat } = await monthToQuarter(110);
+      await stop(hid, cat, MONTHLY, '2026-09-01');
+
+      expect(
+        row(await report(hid, QUARTERLY, '2026-11-15'), cat),
+      ).toMatchObject({ carried_in: 0, carried_from: null });
+      expect(row(await report(hid, MONTHLY, '2026-09-15'), cat)).toMatchObject({
+        carry_over: false,
+        carries_to: { period_type: QUARTERLY, period_start: '2026-10-01' },
+      });
+    });
+
+    it('year → month', async () => {
+      const yearly = async (day: string): Promise<Setup> => {
+        const hid = await household();
+        const cat = await category(hid);
+        await limit(cat, YEARLY, 1200, '2026-03-05');
+        await bill(hid, '2026-03-10', [[cat, 200]]);
+        await upd(cat, MONTHLY, 100, day);
+        return { hid, cat };
+      };
+
+      const mid = await yearly('2026-11-15');
+      expect(
+        row(await report(mid.hid, MONTHLY, '2026-11-15'), mid.cat),
+      ).toMatchObject({ carried_in: 0, carried_from: null });
+      expect(
+        row(await report(mid.hid, YEARLY, '2026-03-15'), mid.cat).carries_to,
+      ).toBeNull();
+
+      const seam = await yearly('2027-01-01');
+      expect(
+        row(await report(seam.hid, MONTHLY, '2027-01-15'), seam.cat),
+      ).toMatchObject({
+        carried_in: 1000,
+        carried_from: { period_type: YEARLY, period_start: '2026-01-01' },
+      });
+    });
+
+    it('month → year', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, MONTHLY, 100, '2025-12-05');
+      await bill(hid, '2025-12-10', [[cat, 40]]);
+      await upd(cat, YEARLY, 1200, '2026-11-15');
+
+      expect(row(await report(hid, YEARLY, '2026-11-15'), cat)).toMatchObject({
+        carried_in: 60,
+        carried_from: { period_type: MONTHLY, period_start: '2025-12-01' },
+      });
+      expect((await report(hid, MONTHLY, '2026-06-15')).categories).toEqual([]);
+    });
+
+    it('seam with a USD line matches the spending breakdown', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      const subs = [await subCategory(cat), await subCategory(cat)];
+      await limit(cat, MONTHLY, 100, '2026-06-05');
+      await bill(
+        hid,
+        '2026-06-01',
+        [
+          [cat, 10.01, subs[0]],
+          [cat, 10.01, subs[1]],
+        ],
+        { currency: 'USD' },
+      );
+      await upd(cat, QUARTERLY, 300, '2026-11-15');
+      await bill(
+        hid,
+        '2026-11-13',
+        [
+          [cat, 3.33, subs[0]],
+          [cat, 3.33, subs[1]],
+        ],
+        { currency: 'USD' },
+      );
+
+      const q4 = row(await report(hid, QUARTERLY, '2026-11-15'), cat);
+      const breakdown = await spending.getSpendingBreakdown(hid, {
+        period: 'custom',
+        from: '2026-10-01',
+        to: '2026-12-31',
+      });
+      const inBreakdown = breakdown.in_household_currency.categories.find(
+        (c) => c.id === cat,
+      );
+
+      expect(q4.spent).toBe(inBreakdown?.total);
+      // June: 100 - 9.01 × 2; July to September: 300 unspent.
+      expect(q4).toMatchObject({ carried_in: 381.98, carry_incomplete: false });
+    });
+
+    it('same-type amount change on end: carries_to is the next month', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, MONTHLY, 100, '2026-10-05');
+      await upd(cat, MONTHLY, 150, '2026-11-15');
+
+      expect(row(await report(hid, MONTHLY, '2026-10-15'), cat)).toMatchObject({
+        limit_amount: 100,
+        carries_to: { period_type: MONTHLY, period_start: '2026-11-01' },
       });
     });
   });

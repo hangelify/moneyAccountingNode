@@ -69,9 +69,7 @@ export class LimitReportService {
 
     const limits = await this.em
       .fork()
-      .transactional((tx) =>
-        readLimits(tx, { householdId, type }, { start, end }),
-      );
+      .transactional((tx) => readLimits(tx, householdId, { start, end }));
 
     const chains = chainPeriods(type, start, limits.versions, limits.stops);
     const chainStart = [...chains.values()].reduce(
@@ -96,7 +94,7 @@ export class LimitReportService {
 
     const { currency, baseLimits, spent, unconverted } = await this.readFacts(
       { householdId, type, today },
-      { start, end, chainStart },
+      { start, end },
       chains,
     );
 
@@ -172,12 +170,12 @@ export class LimitReportService {
 
   /**
    * In one read transaction: the household currency, the base limits in it,
-   * spending of the whole chain range, and the unconverted bills of the
-   * report period.
+   * spending of each period type of the chains over its range, and the
+   * unconverted bills of the report period.
    */
   private readFacts(
     scope: { householdId: string; type: LimitPeriodType; today: string },
-    range: { start: string; end: string; chainStart: string },
+    range: { start: string; end: string },
     chains: Map<string, ChainPeriod[]>,
   ): Promise<Facts> {
     const { householdId, type, today } = scope;
@@ -198,11 +196,16 @@ export class LimitReportService {
         { source, householdId },
         foreignBaseLimits(chains, currency, today),
       );
-      const spent = await fetchSpent(
-        tx,
-        { source, householdId, type },
-        { start: range.chainStart, end: range.end },
-      );
+      const spent: SpentRow[] = [];
+      for (const [periodType, spentRange] of spentRanges(type, range, chains)) {
+        spent.push(
+          ...(await fetchSpent(
+            tx,
+            { source, householdId, type: periodType },
+            spentRange,
+          )),
+        );
+      }
       const unconverted = await fetchUnconverted(
         tx.getConnection(),
         source,
@@ -220,6 +223,31 @@ export class LimitReportService {
       };
     });
   }
+}
+
+/**
+ * The range to read spending of, per period type of the chains: from the
+ * earliest start to the latest end of its periods. The report type always
+ * covers at least `[start, end)`, for the facts and `other_spent`.
+ */
+function spentRanges(
+  type: LimitPeriodType,
+  range: { start: string; end: string },
+  chains: Map<string, ChainPeriod[]>,
+): Map<LimitPeriodType, { start: string; end: string }> {
+  const ranges = new Map([[type, { ...range }]]);
+  for (const p of [...chains.values()].flat()) {
+    const periodType = p.version.period_type;
+    const end = limitPeriodEnd(periodType, p.period_start);
+    const r = ranges.get(periodType);
+    if (!r) {
+      ranges.set(periodType, { start: p.period_start, end });
+      continue;
+    }
+    if (p.period_start < r.start) r.start = p.period_start;
+    if (end > r.end) r.end = end;
+  }
+  return ranges;
 }
 
 const baseKey = (p: ChainPeriod): string => `${p.version.id}|${p.period_start}`;

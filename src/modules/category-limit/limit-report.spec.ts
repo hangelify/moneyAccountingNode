@@ -6,6 +6,7 @@ import {
   chainPeriods,
   LimitReportCategory,
   LimitReportInput,
+  nextPeriod,
   ReportVersion,
   SpentRow,
 } from './limit-report';
@@ -14,11 +15,13 @@ const { MONTHLY, QUARTERLY, YEARLY } = LimitPeriodType;
 const START = '2026-10-01';
 const END = '2026-11-01';
 
+/* eslint-disable max-params -- fixture signature set by the HAN-157 plan; the type defaults to monthly */
 const version = (
   id: string,
   category_id: string,
   amount: string,
   [effective_from, effective_to]: [string, string | null],
+  period_type: LimitPeriodType = LimitPeriodType.MONTHLY,
 ): ReportVersion => ({
   id,
   category_id,
@@ -26,12 +29,19 @@ const version = (
   currency: Currency.EUR,
   effective_from,
   effective_to,
+  period_type,
 });
+/* eslint-enable max-params -- only the fixture above needs five */
 
 const FOOD = version('v-food', 'food', '100', ['2026-01-01', null]);
-const stop = (category_id: string, period_start: string): CarryStop => ({
+const stop = (
+  category_id: string,
+  period_start: string,
+  period_type: LimitPeriodType = LimitPeriodType.MONTHLY,
+): CarryStop => ({
   category_id,
   period_start,
+  period_type,
 });
 
 const starts = (
@@ -110,11 +120,17 @@ describe('chainPeriods', () => {
   });
 
   it('handles quarters and half-years', () => {
-    const q = version('q', 'food', '300', ['2026-01-01', null]);
+    const q = version('q', 'food', '300', ['2026-01-01', null], QUARTERLY);
     expect(starts(chainPeriods(QUARTERLY, START, [q], []).get('food'))).toEqual(
       ['2026-01-01', '2026-04-01', '2026-07-01', '2026-10-01'],
     );
-    const h = version('h', 'food', '600', ['2025-07-01', null]);
+    const h = version(
+      'h',
+      'food',
+      '600',
+      ['2025-07-01', null],
+      LimitPeriodType.SEMI_ANNUAL,
+    );
     expect(
       starts(
         chainPeriods(LimitPeriodType.SEMI_ANNUAL, '2026-07-01', [h], []).get(
@@ -132,7 +148,7 @@ describe('chainPeriods', () => {
   });
 
   it('handles years', () => {
-    const y = version('y', 'food', '1200', ['2024-01-01', null]);
+    const y = version('y', 'food', '1200', ['2024-01-01', null], YEARLY);
     expect(
       starts(chainPeriods(YEARLY, '2026-01-01', [y], []).get('food')),
     ).toEqual(['2024-01-01', '2025-01-01', '2026-01-01']);
@@ -148,6 +164,7 @@ describe('buildLimitReport', () => {
   ): SpentRow => ({
     category_id,
     bucket: `2026-${String(month).padStart(2, '0')}-01`,
+    period_type: MONTHLY,
     total,
     unconverted_lines,
   });
@@ -175,6 +192,7 @@ describe('buildLimitReport', () => {
       end: END,
       currency: Currency.EUR,
       chains: chainPeriods(MONTHLY, START, versions, stops),
+      versions,
       categories: new Map([
         ['food', { category_id: 'food', name: 'Food', archived: false }],
       ]),
@@ -216,6 +234,8 @@ describe('buildLimitReport', () => {
           carry_over: true,
           carry_incomplete: false,
           unconverted_lines: 0,
+          carries_to: { period_type: MONTHLY, period_start: END },
+          carried_from: { period_type: MONTHLY, period_start: '2026-09-01' },
         },
       ],
       total: {
@@ -250,12 +270,21 @@ describe('buildLimitReport', () => {
   it('stops carrying after a marked period', () => {
     const stops = [stop('food', '2026-09-01')];
     const row = food({ stops, spent: [spent(9, '110')] });
-    expect(row).toMatchObject({ carried_in: 0, limit: 100, carry_over: true });
+    expect(row).toMatchObject({
+      carried_in: 0,
+      limit: 100,
+      carry_over: true,
+      carried_from: null,
+    });
   });
 
   it('marks the report period as not carried over', () => {
     const row = food({ stops: [stop('food', START)] });
     expect(row?.carry_over).toBe(false);
+    expect(row?.carries_to).toEqual({
+      period_type: MONTHLY,
+      period_start: END,
+    });
   });
 
   it('debt larger than the limit', () => {
@@ -469,5 +498,253 @@ describe('buildLimitReport', () => {
       'c',
       'a',
     ]);
+  });
+});
+
+const M_TO_Q = version('v-m', 'food', '100', ['2026-01-01', '2026-10-01']);
+const Q_FROM_OCT = version(
+  'v-q',
+  'food',
+  '300',
+  ['2026-10-01', null],
+  QUARTERLY,
+);
+
+describe('chainPeriods across types', () => {
+  const m = M_TO_Q;
+  const q = Q_FROM_OCT;
+
+  it('month → quarter: carries the months into the quarter', () => {
+    const chain = chainPeriods(QUARTERLY, '2026-10-01', [m, q], []).get('food');
+    expect(starts(chain)).toEqual([...months(1, 9), '2026-10-01']);
+    expect(chain?.map((p) => p.version.id)).toEqual([
+      ...Array<string>(9).fill('v-m'),
+      'v-q',
+    ]);
+  });
+
+  it('quarter → month mid-quarter: overlap breaks the chain', () => {
+    const q1 = version(
+      'v-q',
+      'food',
+      '300',
+      ['2026-01-01', '2026-11-01'],
+      QUARTERLY,
+    );
+    const m1 = version('v-m', 'food', '100', ['2026-11-01', null]);
+    expect(
+      starts(chainPeriods(MONTHLY, '2026-11-01', [q1, m1], []).get('food')),
+    ).toEqual(['2026-11-01']);
+    expect(
+      starts(chainPeriods(QUARTERLY, '2026-10-01', [q1, m1], []).get('food')),
+    ).toEqual(['2026-01-01', '2026-04-01', '2026-07-01', '2026-10-01']);
+  });
+
+  it('quarter → month on the first day of a quarter: carries', () => {
+    const q1 = version(
+      'v-q',
+      'food',
+      '300',
+      ['2026-01-01', '2027-01-01'],
+      QUARTERLY,
+    );
+    const m1 = version('v-m', 'food', '100', ['2027-01-01', null]);
+    expect(
+      starts(chainPeriods(MONTHLY, '2027-02-01', [q1, m1], []).get('food')),
+    ).toEqual([
+      '2026-01-01',
+      '2026-04-01',
+      '2026-07-01',
+      '2026-10-01',
+      '2027-01-01',
+      '2027-02-01',
+    ]);
+  });
+
+  it('runs through several type changes', () => {
+    const m1 = version('v-m', 'food', '100', ['2026-01-01', '2026-04-01']);
+    const q1 = version(
+      'v-q',
+      'food',
+      '300',
+      ['2026-04-01', '2027-01-01'],
+      QUARTERLY,
+    );
+    const y1 = version('v-y', 'food', '1200', ['2027-01-01', null], YEARLY);
+    expect(
+      starts(chainPeriods(YEARLY, '2027-01-01', [m1, q1, y1], []).get('food')),
+    ).toEqual([
+      '2026-01-01',
+      '2026-02-01',
+      '2026-03-01',
+      '2026-04-01',
+      '2026-07-01',
+      '2026-10-01',
+      '2027-01-01',
+    ]);
+  });
+
+  it('a stop on the last period of the old type starts the new chain afresh', () => {
+    expect(
+      starts(
+        chainPeriods(
+          QUARTERLY,
+          '2026-10-01',
+          [m, q],
+          [stop('food', '2026-09-01')],
+        ).get('food'),
+      ),
+    ).toEqual(['2026-10-01']);
+  });
+
+  it('ignores a stop of another type on the same day', () => {
+    expect(
+      starts(
+        chainPeriods(
+          QUARTERLY,
+          '2026-10-01',
+          [m, q],
+          [stop('food', '2026-07-01', QUARTERLY)],
+        ).get('food'),
+      ),
+    ).toEqual([...months(1, 9), '2026-10-01']);
+  });
+
+  it('omits a version starting on end', () => {
+    // Monthly report of September: the quarterly version from 10-01 is read but starts no chain.
+    expect(
+      starts(chainPeriods(MONTHLY, '2026-09-01', [m, q], []).get('food')),
+    ).toEqual(months(1, 9));
+    expect(chainPeriods(QUARTERLY, '2026-07-01', [m, q], []).has('food')).toBe(
+      false,
+    );
+  });
+});
+
+describe('nextPeriod', () => {
+  it('last month before a quarter → the quarter', () => {
+    expect(
+      nextPeriod({ period_start: '2026-09-01', version: M_TO_Q }, [
+        M_TO_Q,
+        Q_FROM_OCT,
+      ]),
+    ).toEqual({ period_type: QUARTERLY, period_start: '2026-10-01' });
+  });
+
+  it('quarter closed mid-period → null', () => {
+    const q1 = version(
+      'v-q',
+      'food',
+      '300',
+      ['2026-01-01', '2026-11-01'],
+      QUARTERLY,
+    );
+    const m1 = version('v-m', 'food', '100', ['2026-11-01', null]);
+    expect(
+      nextPeriod({ period_start: '2026-10-01', version: q1 }, [q1, m1]),
+    ).toBeNull();
+  });
+
+  it('quarter closed on its end → the month', () => {
+    const q1 = version(
+      'v-q',
+      'food',
+      '300',
+      ['2026-01-01', '2027-01-01'],
+      QUARTERLY,
+    );
+    const m1 = version('v-m', 'food', '100', ['2027-01-01', null]);
+    expect(
+      nextPeriod({ period_start: '2026-10-01', version: q1 }, [q1, m1]),
+    ).toEqual({ period_type: MONTHLY, period_start: '2027-01-01' });
+  });
+
+  it('open version → next period of its type', () => {
+    expect(
+      nextPeriod({ period_start: '2026-10-01', version: FOOD }, [FOOD]),
+    ).toEqual({ period_type: MONTHLY, period_start: '2026-11-01' });
+  });
+
+  it('removed limit → null', () => {
+    const v = version('v', 'food', '100', ['2026-01-01', '2026-11-01']);
+    expect(
+      nextPeriod({ period_start: '2026-10-01', version: v }, [v]),
+    ).toBeNull();
+  });
+});
+
+describe('buildLimitReport across types', () => {
+  const Q_START = '2026-10-01';
+  const versions = [M_TO_Q, Q_FROM_OCT];
+
+  const row = (
+    period_type: LimitPeriodType,
+    bucket: string,
+    total: string,
+    category_id: string | null = 'food',
+  ): SpentRow => ({
+    category_id,
+    bucket,
+    period_type,
+    total,
+    unconverted_lines: 0,
+  });
+
+  const quarterInput = (spent: SpentRow[]): LimitReportInput => ({
+    type: QUARTERLY,
+    start: Q_START,
+    end: '2027-01-01',
+    currency: Currency.EUR,
+    chains: chainPeriods(QUARTERLY, Q_START, versions, []),
+    versions,
+    categories: new Map([
+      ['food', { category_id: 'food', name: 'Food', archived: false }],
+    ]),
+    baseLimits: new Map<string, string | null>([
+      ...months(1, 9).map((m): [string, string] => [`v-m|${m}`, '100']),
+      [`v-q|${Q_START}`, '300'],
+    ]),
+    spent: [
+      ...months(1, 8).map((m) => row(MONTHLY, m, '100')),
+      row(MONTHLY, '2026-09-01', '110'),
+      ...spent,
+    ],
+    stops: [],
+    limitedCategoryIds: new Set(['food']),
+    unconverted: [],
+  });
+
+  it('carries the September debt into Q4', () => {
+    const report = buildLimitReport(
+      quarterInput([row(QUARTERLY, Q_START, '50')]),
+    );
+    expect(report.categories[0]).toMatchObject({
+      carried_in: -10,
+      limit: 290,
+      spent: 50,
+      remaining: 240,
+      carried_from: { period_type: MONTHLY, period_start: '2026-09-01' },
+      carries_to: { period_type: QUARTERLY, period_start: '2027-01-01' },
+    });
+  });
+
+  it('keeps buckets of different types apart', () => {
+    const report = buildLimitReport(
+      quarterInput([
+        row(QUARTERLY, Q_START, '50'),
+        row(MONTHLY, Q_START, '999'),
+      ]),
+    );
+    expect(report.categories[0]).toMatchObject({ spent: 50, remaining: 240 });
+  });
+
+  it('other_spent counts buckets of the report type only', () => {
+    const report = buildLimitReport(
+      quarterInput([
+        row(MONTHLY, Q_START, '7', 'clothes'),
+        row(QUARTERLY, Q_START, '20', 'clothes'),
+      ]),
+    );
+    expect(report.other_spent).toBe(20);
   });
 });

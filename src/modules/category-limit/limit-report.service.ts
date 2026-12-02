@@ -106,6 +106,7 @@ export class LimitReportService {
       end,
       currency,
       chains,
+      versions: limits.versions,
       categories: categoryInfo(limits.versions),
       baseLimits,
       spent,

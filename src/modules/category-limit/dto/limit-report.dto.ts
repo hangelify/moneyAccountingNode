@@ -5,6 +5,7 @@ import { LimitPeriodType } from '../../../types/limit-period-type.enum';
 import { IsCalendarDate } from '../../../common/validators/is-calendar-date';
 import { UnconvertedDto } from '../../bill';
 import type {
+  LimitPeriodRef,
   LimitReport,
   LimitReportCategory,
   LimitReportTotal,
@@ -29,6 +30,19 @@ export class LimitReportQueryDto {
   @IsOptional()
   @IsCalendarDate()
   date?: string;
+}
+
+/** A limit period: its type and first day. */
+export class LimitPeriodRefDto implements LimitPeriodRef {
+  @ApiProperty({ enum: LimitPeriodType, example: LimitPeriodType.QUARTERLY })
+  period_type!: LimitPeriodType;
+
+  @ApiProperty({
+    description: 'First day of the period (YYYY-MM-DD)',
+    format: 'date',
+    example: '2026-10-01',
+  })
+  period_start!: string;
 }
 
 /** One category with a limit version in force in the period. */
@@ -127,6 +141,21 @@ export class LimitReportCategoryDto implements LimitReportCategory {
     example: 0,
   })
   unconverted_lines!: number;
+
+  @ApiProperty({
+    type: LimitPeriodRefDto,
+    nullable: true,
+    description:
+      'Period the remainder would carry into (ignores carry_over); null when there is no next period in the chain',
+  })
+  carries_to!: LimitPeriodRefDto | null;
+
+  @ApiProperty({
+    type: LimitPeriodRefDto,
+    nullable: true,
+    description: 'Period carried_in came from; null at the chain start',
+  })
+  carried_from!: LimitPeriodRefDto | null;
 }
 
 /** Totals over the categories whose base limit could be converted. */

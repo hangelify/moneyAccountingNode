@@ -1,28 +1,25 @@
 import { Currency } from '../../types/currency.enum';
 import { LimitPeriodType } from '../../types/limit-period-type.enum';
-import { addDays, limitPeriodStart } from '../../common/utils/period-range';
 import type { UnconvertedDto } from '../bill';
+import {
+  byCategoryId,
+  type CarryStop,
+  type ChainPeriod,
+  type LimitPeriodRef,
+  nextPeriod,
+  periodKey,
+  refOf,
+  type ReportVersion,
+  stopKeys,
+} from './limit-chain';
 
-/** A limit version of the report's period type with `effective_from < end`. */
-export interface ReportVersion {
-  id: string;
-  category_id: string;
-  amount: string;
-  currency: Currency;
-  effective_from: string;
-  effective_to: string | null;
-}
-
-/** A "do not carry over" mark on the period starting at `period_start`. */
-export interface CarryStop {
-  category_id: string;
-  period_start: string;
-}
-
-export interface ChainPeriod {
-  period_start: string;
-  version: ReportVersion;
-}
+export { chainPeriods, nextPeriod } from './limit-chain';
+export type {
+  CarryStop,
+  ChainPeriod,
+  LimitPeriodRef,
+  ReportVersion,
+} from './limit-chain';
 
 export interface ReportCategoryInfo {
   category_id: string;
@@ -34,6 +31,8 @@ export interface ReportCategoryInfo {
 export interface SpentRow {
   category_id: string | null;
   bucket: string;
+  /** Period type the bucket is a period of. */
+  period_type: LimitPeriodType;
   /** Decimal string in household currency, already rounded to cents. */
   total: string;
   unconverted_lines: number;
@@ -45,10 +44,12 @@ export interface LimitReportInput {
   end: string;
   currency: Currency;
   chains: Map<string, ChainPeriod[]>;
+  /** All versions as read, of every type (for `carries_to`). */
+  versions: ReportVersion[];
   categories: Map<string, ReportCategoryInfo>;
   /** Base limit in household currency per `${version.id}|${period_start}`; null = no rate. */
   baseLimits: Map<string, string | null>;
-  /** Buckets in `[chainStart, end)`. */
+  /** Buckets of every chain type in `[chainStart, end)`. */
   spent: SpentRow[];
   stops: CarryStop[];
   /** Categories with a version of any type overlapping `[start, end)`. */
@@ -72,6 +73,10 @@ export interface LimitReportCategory {
   carry_over: boolean;
   carry_incomplete: boolean;
   unconverted_lines: number;
+  /** Period the remainder would carry into, ignoring `carry_over`. */
+  carries_to: LimitPeriodRef | null;
+  /** Period `carried_in` came from; null at the chain start. */
+  carried_from: LimitPeriodRef | null;
 }
 
 export interface LimitReportTotal {
@@ -98,51 +103,6 @@ const key = (a: string, b: string): string => `${a}|${b}`;
 const toCents = (v: string): number => Math.round(Number(v) * 100);
 const fromCents = (c: number): number => c / 100;
 
-const covers = (v: ReportVersion, day: string): boolean =>
-  v.effective_from <= day && (v.effective_to === null || v.effective_to > day);
-
-const previousPeriod = (type: LimitPeriodType, start: string): string =>
-  limitPeriodStart(type, addDays(start, -1));
-
-const stopKeys = (stops: CarryStop[]): Set<string> =>
-  new Set(stops.map((s) => key(s.category_id, s.period_start)));
-
-/**
- * Chain periods of each category, from its first period up to `start`, in
- * ascending order. Only categories with a version in `start` get a key. A stop
- * on period P ends the chain before P + 1; a stop on `start` has no effect.
- */
-export function chainPeriods(
-  type: LimitPeriodType,
-  start: string,
-  versions: ReportVersion[],
-  stops: CarryStop[],
-): Map<string, ChainPeriod[]> {
-  const stopped = stopKeys(stops);
-  const byCategory = new Map<string, ReportVersion[]>();
-  for (const v of versions) {
-    const own = byCategory.get(v.category_id) ?? [];
-    own.push(v);
-    byCategory.set(v.category_id, own);
-  }
-
-  const chains = new Map<string, ChainPeriod[]>();
-  for (const [categoryId, own] of byCategory) {
-    const chain: ChainPeriod[] = [];
-    let p = start;
-    let version = own.find((v) => covers(v, p));
-    while (version) {
-      chain.unshift({ period_start: p, version });
-      p = previousPeriod(type, p);
-      version = stopped.has(key(categoryId, p))
-        ? undefined
-        : own.find((v) => covers(v, p));
-    }
-    if (chain.length > 0) chains.set(categoryId, chain);
-  }
-  return chains;
-}
-
 interface PeriodFact {
   spent: number;
   unconverted: number;
@@ -150,12 +110,12 @@ interface PeriodFact {
 
 const NO_FACT: PeriodFact = { spent: 0, unconverted: 0 };
 
-/** Spending in cents and unconverted lines per `${category_id}|${bucket}`. */
+/** Spending in cents and unconverted lines per `periodKey` of a bucket. */
 function periodFacts(rows: SpentRow[]): Map<string, PeriodFact> {
   const facts = new Map<string, PeriodFact>();
   for (const row of rows) {
     if (row.category_id === null) continue;
-    const k = key(row.category_id, row.bucket);
+    const k = periodKey(row.category_id, row.period_type, row.bucket);
     const fact = facts.get(k) ?? { spent: 0, unconverted: 0 };
     fact.spent += toCents(row.total);
     fact.unconverted += row.unconverted_lines;
@@ -166,11 +126,12 @@ function periodFacts(rows: SpentRow[]): Map<string, PeriodFact> {
 
 /** The report period of a chain, in cents. */
 interface Folded {
-  version: ReportVersion;
+  last: ChainPeriod;
   base: number | null;
   carriedIn: number;
   fact: PeriodFact;
   incomplete: boolean;
+  carriedFrom: LimitPeriodRef | null;
 }
 
 interface FoldContext {
@@ -185,6 +146,14 @@ function baseOf(ctx: FoldContext, p: ChainPeriod): number | null {
   return base == null ? null : toCents(base);
 }
 
+const factOf = (
+  ctx: FoldContext,
+  categoryId: string,
+  p: ChainPeriod,
+): PeriodFact =>
+  ctx.facts.get(periodKey(categoryId, p.version.period_type, p.period_start)) ??
+  NO_FACT;
+
 /** Walks the chain carrying each period's remainder into the next one. */
 function foldChain(
   categoryId: string,
@@ -195,7 +164,7 @@ function foldChain(
   let incomplete = false;
   for (const p of chain.slice(0, -1)) {
     const base = baseOf(ctx, p);
-    const fact = ctx.facts.get(key(categoryId, p.period_start)) ?? NO_FACT;
+    const fact = factOf(ctx, categoryId, p);
     // No stop check: `chainPeriods` ends the chain right after a stopped
     // period, so only the last period can be stopped.
     carry = base === null ? 0 : base + carry - fact.spent;
@@ -203,12 +172,14 @@ function foldChain(
   }
   const last = chain.at(-1);
   if (!last) throw new Error(`Empty limit chain for ${categoryId}`);
+  const previous = chain.at(-2);
   return {
-    version: last.version,
+    last,
     base: baseOf(ctx, last),
     carriedIn: carry,
-    fact: ctx.facts.get(key(categoryId, last.period_start)) ?? NO_FACT,
+    fact: factOf(ctx, categoryId, last),
     incomplete,
+    carriedFrom: previous ? refOf(previous) : null,
   };
 }
 
@@ -225,8 +196,10 @@ function categoryRow(
   info: ReportCategoryInfo,
   folded: Folded,
   carryOver: boolean,
+  carriesTo: LimitPeriodRef | null,
 ): LimitReportCategory {
-  const { version, base, carriedIn, fact } = folded;
+  const { last, base, carriedIn, fact } = folded;
+  const { version } = last;
   const limit = base === null ? null : base + carriedIn;
   return {
     category_id: info.category_id,
@@ -244,6 +217,8 @@ function categoryRow(
     carry_over: carryOver,
     carry_incomplete: folded.incomplete,
     unconverted_lines: fact.unconverted,
+    carries_to: carriesTo,
+    carried_from: folded.carriedFrom,
   };
 }
 
@@ -270,6 +245,7 @@ function otherSpent(input: LimitReportInput): number {
   const cents = input.spent
     .filter(
       (r) =>
+        r.period_type === input.type &&
         r.bucket === input.start &&
         (r.category_id === null ||
           !input.limitedCategoryIds.has(r.category_id)),
@@ -290,15 +266,19 @@ export function buildLimitReport(input: LimitReportInput): LimitReport {
     stopped: stopKeys(input.stops),
   };
 
+  const versions = byCategoryId(input.versions);
+
   const categories: LimitReportCategory[] = [];
   for (const [categoryId, chain] of input.chains) {
     const info = input.categories.get(categoryId);
     if (!info) throw new Error(`No category info for ${categoryId}`);
+    const folded = foldChain(categoryId, chain, ctx);
     categories.push(
       categoryRow(
         info,
-        foldChain(categoryId, chain, ctx),
-        !ctx.stopped.has(key(categoryId, input.start)),
+        folded,
+        !ctx.stopped.has(periodKey(categoryId, input.type, input.start)),
+        nextPeriod(folded.last, versions.get(categoryId) ?? []),
       ),
     );
   }

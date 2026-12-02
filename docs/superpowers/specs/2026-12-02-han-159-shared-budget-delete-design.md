@@ -175,7 +175,8 @@ advisory-lock участников не нужны.
 ```
 
 `transferred_to` не null только при `transferred`; `copies` непусто только при `copied`, в порядке `user_id`.
-Ошибки: 403 (не owner), 404 (нет бюджета), 409 `last_household`. Swagger: `@ApiOkResponse` с DTO, описание
+Ошибки: 403 (не owner; удалённый или чужой бюджет тоже отвечает 403 через HouseholdMemberGuard — прежнее поведение),
+404 (только если параллельное удаление выиграло внутри транзакции), 409 `last_household`. Swagger: `@ApiOkResponse` с DTO, описание
 трёх исходов, убрать `household_has_members`.
 
 ## Код

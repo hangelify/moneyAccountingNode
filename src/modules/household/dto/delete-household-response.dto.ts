@@ -11,20 +11,24 @@ export class HouseholdCopyDto {
 }
 
 export class DeleteHouseholdResponseDto {
-  @ApiProperty({ enum: ['deleted', 'transferred', 'copied'] })
+  @ApiProperty({
+    enum: ['deleted', 'transferred', 'copied'],
+    description:
+      'deleted: no other members; transferred: ownership handed to the only other member; copied: a copy was made for every member',
+  })
   outcome!: DeleteHouseholdOutcome;
 
   @ApiProperty({
     format: 'uuid',
     nullable: true,
     type: String,
-    description: 'New owner when outcome is transferred, otherwise null',
+    description: 'Non-null only when outcome is transferred: the new owner',
   })
   transferred_to!: string | null;
 
   @ApiProperty({
     type: [HouseholdCopyDto],
-    description: 'Copies created for the members when outcome is copied',
+    description: 'Non-empty only when outcome is copied, ordered by user_id',
   })
   copies!: HouseholdCopyDto[];
 }

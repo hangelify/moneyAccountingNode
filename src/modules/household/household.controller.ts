@@ -127,7 +127,10 @@ export class HouseholdController {
   @Delete(':hid')
   @UseGuards(HouseholdMemberGuard)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Delete the household (owner only, 403)' })
+  @ApiOperation({
+    summary:
+      'Delete the household (owner only, 403). Outcome deleted: no other members. transferred: one other member becomes owner. copied: several members, each gets a copy of the budget. 409 last_household if the caller would be left without a household.',
+  })
   @ApiOkResponse({ type: DeleteHouseholdResponseDto })
   @ApiConflictResponse({
     description:

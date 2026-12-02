@@ -56,34 +56,34 @@ const pgArray = (values: string[]): string =>
   '{' + values.map((v) => '"' + v + '"').join(',') + '}';
 
 /**
- * Versions of `type` starting before `end` with their category, the
- * "do not carry over" marks of `type` up to `start`, and the categories with
- * a version of any type overlapping `[start, end)`.
+ * Versions of all types starting on or before `end` with their category (the
+ * one starting on `end` gives `carries_to`), the "do not carry over" marks of
+ * all types up to `start`, and the categories with a version of any type
+ * overlapping `[start, end)`.
  */
 export async function readLimits(
   tx: EntityManager,
-  scope: { householdId: string; type: LimitPeriodType },
+  householdId: string,
   range: { start: string; end: string },
 ): Promise<Limits> {
-  const { householdId, type } = scope;
   const { start, end } = range;
   const versions = await query<VersionRow>(
     tx,
     `SELECT cl.id, cl.category_id, cl.amount::text AS amount, cl.currency,
             cl.effective_from::text AS effective_from,
-            cl.effective_to::text AS effective_to,
+            cl.effective_to::text AS effective_to, cl.period_type,
             c.name, (c.deleted_at IS NOT NULL) AS archived
      FROM   category_limits cl
      JOIN   categories c ON c.id = cl.category_id
-     WHERE  cl.household_id = ? AND cl.period_type = ? AND cl.effective_from < ?`,
-    [householdId, type, end],
+     WHERE  cl.household_id = ? AND cl.effective_from <= ?`,
+    [householdId, end],
   );
   const stops = await query<CarryStop>(
     tx,
-    `SELECT category_id, period_start::text AS period_start
+    `SELECT category_id, period_start::text AS period_start, period_type
      FROM   category_limit_carry_stops
-     WHERE  household_id = ? AND period_type = ? AND period_start <= ?`,
-    [householdId, type, start],
+     WHERE  household_id = ? AND period_start <= ?`,
+    [householdId, start],
   );
   const limitedSql = limitedCategoryIdsSql(householdId, { start, end });
   const limited = await query<{ category_id: string }>(
@@ -142,15 +142,15 @@ export async function convertBaseLimits(
 /**
  * Converted spending per (category, sub-category, period of `type`) in
  * `[start, end)`, rounded per group as the spending breakdown does, with the
- * number of lines that had no rate.
+ * number of lines that had no rate. Each row is tagged with `type`.
  */
-export function fetchSpent(
+export async function fetchSpent(
   tx: EntityManager,
   scope: { source: string; householdId: string; type: LimitPeriodType },
   range: { start: string; end: string },
 ): Promise<SpentRow[]> {
   const bucket = BUCKET[scope.type];
-  return query<SpentRow>(
+  const rows = await query<Omit<SpentRow, 'period_type'>>(
     tx,
     `SELECT l.category_id,
             ${bucket}::text AS bucket,
@@ -167,4 +167,5 @@ export function fetchSpent(
      GROUP  BY l.category_id, l.sub_category_id, ${bucket}`,
     [scope.source, scope.source, scope.householdId, range.start, range.end],
   );
+  return rows.map((r) => ({ ...r, period_type: scope.type }));
 }

@@ -350,9 +350,22 @@ describe('restartStop', () => {
     expect(stopFor(versions, set(QUARTERLY, 300), '2026-11-15')).toBeNull();
   });
 
-  it('nothing closed by the plan → null', () => {
+  it('expired with a gap before S (no version in force on S − 1) → null', () => {
     const versions = [v('a', MONTHLY, 100, ['2026-01-01', '2026-11-01'])];
     expect(stopFor(versions, set(MONTHLY, 100), '2026-12-10')).toBeNull();
+  });
+
+  it('removed in October, monthly set on 15.11 → null: DELETE already marked October', () => {
+    const versions = [v('a', MONTHLY, 100, ['2026-09-01', '2026-11-01'])];
+    expect(stopFor(versions, set(MONTHLY, 100), '2026-11-15')).toBeNull();
+  });
+
+  it('removed in October, quarterly set on 05.12 → stop on September', () => {
+    const versions = [v('a', MONTHLY, 100, ['2026-09-01', '2026-11-01'])];
+    expect(stopFor(versions, set(QUARTERLY, 300), '2026-12-05')).toEqual({
+      period_type: MONTHLY,
+      period_start: '2026-09-01',
+    });
   });
 
   it('remove plan → null', () => {

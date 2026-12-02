@@ -1020,6 +1020,26 @@ describe('limits report (PostgreSQL)', () => {
         carried_from: { period_type: MONTHLY, period_start: '2026-09-01' },
       });
     });
+
+    it('DELETE, mark removed by the user, same type set later: the mark stays removed', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, MONTHLY, 100, '2026-09-05');
+      await bill(hid, '2026-09-10', [[cat, 30]]);
+      await limits.remove(hid, userId, cat, at('2026-10-10'));
+      await carry(hid, cat, [MONTHLY, '2026-10-01'], true);
+      await limit(cat, MONTHLY, 100, '2026-11-15');
+
+      expect(row(await report(hid, MONTHLY, '2026-11-15'), cat)).toMatchObject({
+        carried_in: 170,
+      });
+      expect(await stopsOf(cat)).not.toContainEqual(
+        expect.objectContaining({
+          period_type: MONTHLY,
+          period_start: '2026-10-01',
+        }),
+      );
+    });
   });
   describe('across period types (HAN-157)', () => {
     /** Changes the category's limit as if on `day`. */

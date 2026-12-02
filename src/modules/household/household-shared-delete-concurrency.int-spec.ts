@@ -5,6 +5,7 @@ import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { HouseholdMember } from '../../entities/household-member.entity';
 import { CategoryDefaultsService } from '../category';
 import { HouseholdService } from './household.service';
+import type { DeleteHouseholdResponseDto } from './dto/delete-household-response.dto';
 
 jest.setTimeout(30_000);
 
@@ -99,6 +100,20 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
       .filter((r) => r.status === 'rejected')
       .map((r) => r.reason as unknown);
 
+  /** One count per copy made by a fulfilled delete, in `copies` order. */
+  async function perCopy(
+    del: PromiseSettledResult<unknown> | undefined,
+    query: string,
+  ): Promise<number[]> {
+    if (del?.status !== 'fulfilled') throw new Error('delete did not fulfil');
+    const { copies } = del.value as DeleteHouseholdResponseDto;
+    const counts: number[] = [];
+    for (const copy of copies) {
+      counts.push((await one<{ n: number }>(query, [copy.household_id])).n);
+    }
+    return counts;
+  }
+
   beforeAll(async () => {
     process.env['FRONTEND_URL'] ??= 'https://app.example.com';
     orm = await MikroORM.init(createMikroOrmConfig());
@@ -138,6 +153,13 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
 
     expect(rejections(results)).toEqual([]);
     expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    // The edit committed before the delete got the bill: every copy has it.
+    expect(
+      await perCopy(
+        results[1],
+        `select count(*)::int as n from markets where household_id = ? and name = 'Fresh'`,
+      ),
+    ).toEqual([1, 1]);
   });
 
   it('no deadlock with a limit write', async () => {
@@ -165,6 +187,49 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
 
     expect(rejections(results)).toEqual([]);
     expect(results.map((r) => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    expect(
+      await perCopy(
+        results[1],
+        `select count(*)::int as n from category_limits
+          where household_id = ? and effective_from = '2026-01-01' and effective_to = '2026-02-01'`,
+      ),
+    ).toEqual([1, 1]);
+  });
+
+  it('retries a delete that deadlocks with a multi-bill write', async () => {
+    const s = await shared();
+    // D sorts before O, so the snapshot locks D and then waits for O, while
+    // the writer holds O and then wants D.
+    const tail = randomUUID().slice(1);
+    const original = `f${tail}`;
+    const duplicate = `0${tail}`;
+    await sql(
+      `insert into bills (id, household_id, amount, bill_date, status, currency)
+       values (?, ?, 5, '2026-11-01', 'confirmed', 'EUR')`,
+      [original, s.hid],
+    );
+    await sql(
+      `insert into bills (id, household_id, amount, bill_date, status, duplicate_of_id, currency)
+       values (?, ?, 5, '2026-11-01', 'duplicate', ?, 'EUR')`,
+      [duplicate, s.hid, original],
+    );
+
+    const writer = holdThen(
+      ['select 1 from bills where id = ? for update', [original]],
+      ['select 1 from bills where id = ? for update', [duplicate]],
+      300,
+    );
+    await sleep(100);
+    const [w, del] = await Promise.allSettled([
+      writer,
+      service.softDeleteHousehold(s.hid, s.owner),
+    ]);
+
+    if (del.status !== 'fulfilled') throw del.reason;
+    expect(del.value.outcome).toBe('copied');
+    if (w.status === 'rejected') {
+      expect((w.reason as { code?: string }).code).toBe('40P01');
+    }
   });
 
   it('delete races an invite accept', async () => {

@@ -296,16 +296,16 @@ describe('Shared household delete (e2e)', () => {
       const h = `/households/${s.hid}`;
       const cur = isoMonthStart(0);
       const prev = isoMonthStart(-1);
-      const prev2 = `${prev.slice(0, 8)}02`;
       const ownerId = await userId(s.owner);
       const food = await post(s.owner, `${h}/categories`, { name: 'Food' });
       const home = await post(s.b, `${h}/categories`, { name: 'Home' });
+      const old = await post(s.owner, `${h}/categories`, { name: 'Old' });
       const fruit = await post(s.owner, `${h}/sub-categories`, {
         name: 'Fruit',
         category_id: food.id,
       });
       const shop = await post(s.c, `${h}/markets`, { name: 'New shop' });
-      const b1 = await post(s.owner, `${h}/bills`, {
+      await post(s.owner, `${h}/bills`, {
         bill_date: cur,
         total_amount: 30,
         market_id: shop.id,
@@ -319,11 +319,23 @@ describe('Shared household delete (e2e)', () => {
         total_amount: 20,
         items: [{ category_id: food.id, product_count: 1, amount: 20 }],
       });
+      // b3 looks like b2 (same day and amount); the pair is dismissed below.
       const b3 = await post(s.c, `${h}/bills`, {
-        bill_date: prev2,
-        total_amount: 7,
-        items: [{ category_id: home.id, product_count: 1, amount: 7 }],
+        bill_date: prev,
+        total_amount: 20,
+        items: [{ category_id: old.id, product_count: 1, amount: 20 }],
       });
+      // b4 looks like b1 and stays suggested.
+      await post(s.b, `${h}/bills`, {
+        bill_date: cur,
+        total_amount: 30,
+        items: [{ category_id: home.id, product_count: 1, amount: 30 }],
+      });
+      // A deleted category an old bill line still points at.
+      await http()
+        .delete(`${h}/categories/${old.id}`)
+        .set('Authorization', auth(s.owner))
+        .expect(204);
       await post(s.owner, `${h}/category-limits`, {
         category_id: food.id,
         period_type: 'MONTHLY',
@@ -345,7 +357,7 @@ describe('Shared household delete (e2e)', () => {
          values (?, 20, ?, 'duplicate', ?, 'EUR', ?)`,
         [s.hid, prev, b2.id, ownerId],
       );
-      const [lo, hi] = b1.id < b3.id ? [b1.id, b3.id] : [b3.id, b1.id];
+      const [lo, hi] = b2.id < b3.id ? [b2.id, b3.id] : [b3.id, b2.id];
       await sql(
         `insert into bill_duplicate_dismissals (household_id, bill_id, other_bill_id, dismissed_by_user_id)
          values (?, ?, ?, ?)`,
@@ -353,6 +365,10 @@ describe('Shared household delete (e2e)', () => {
       );
       const ai = randomUUID();
       await seedAiRequest(app, ai);
+      await sql('update ai_requests set image_s3_keys = ? where id = ?', [
+        JSON.stringify(['drafts/han-159.jpg']),
+        ai,
+      ]);
       await sql(
         `insert into bills (household_id, amount, bill_date, status, ai_request_id, currency, created_by_user_id, source)
          values (?, 9, ?, 'draft', ?, 'EUR', ?, 'photo')`,
@@ -397,6 +413,47 @@ describe('Shared household delete (e2e)', () => {
       });
     }
 
+    interface Possible {
+      bill_date: string;
+      total_amount: number;
+      created_by_name: string | null;
+    }
+
+    /**
+     * Suggested pairs as sorted bill descriptions: which bill is `bill` and
+     * which `other` depends on the ids, so a copy may swap them.
+     */
+    async function suggested(user: TestUser, hid: string): Promise<string[]> {
+      const res = (await get(
+        user,
+        `/households/${hid}/bills/duplicate-suggestions`,
+      )) as { pairs: { bill: Possible; other: Possible }[] };
+      return res.pairs
+        .map((p) =>
+          [p.bill, p.other]
+            .map(
+              (b) =>
+                `${b.bill_date} ${String(b.total_amount)} ${String(b.created_by_name)}`,
+            )
+            .sort()
+            .join(' | '),
+        )
+        .sort();
+    }
+
+    /** The stored image of the only draft, without the signature. */
+    async function draftImage(user: TestUser, hid: string): Promise<string> {
+      const drafts = (await get(user, `/households/${hid}/bills/drafts`)) as {
+        data: { id: string }[];
+      };
+      const draft = drafts.data[0]?.id ?? '';
+      const image = (await get(
+        user,
+        `/households/${hid}/bills/drafts/${draft}/image`,
+      )) as { url: string };
+      return image.url.split('?')[0] ?? '';
+    }
+
     it('gives each member a copy', async () => {
       const s = await sharedWithTwo('copies');
       await seed(s);
@@ -406,9 +463,15 @@ describe('Shared household delete (e2e)', () => {
         reportCur: { categories: unknown[] };
       };
       // The fixture is really there, so equal captures mean a full copy.
-      expect(before.bills.data).toHaveLength(3);
+      expect(before.bills.data).toHaveLength(4);
       expect(before.drafts.data).toHaveLength(1);
       expect(before.reportCur.categories).toHaveLength(1);
+      // b1/b4 is offered; the dismissed b2/b3 is not.
+      const pairsBefore = await suggested(s.owner, s.hid);
+      expect(pairsBefore).toHaveLength(1);
+      expect(pairsBefore[0]).toContain(isoMonthStart(0));
+      const imageBefore = await draftImage(s.owner, s.hid);
+      expect(imageBefore).toContain('drafts/han-159.jpg');
 
       const res = await del(s.owner, s.hid).expect(200);
       const body = res.body as DeleteResult;
@@ -432,6 +495,8 @@ describe('Shared household delete (e2e)', () => {
           member_count: 1,
         });
         expect(await capture(user, hid)).toEqual(before);
+        expect(await suggested(user, hid)).toEqual(pairsBefore);
+        expect(await draftImage(user, hid)).toBe(imageBefore);
       }
       for (const user of [s.owner, s.b, s.c]) {
         await http()

@@ -116,9 +116,8 @@ export class LimitReportService {
 
   /**
    * Marks (`carry_over: false`) or unmarks the period "do not carry over";
-   * both idempotent. Returns the category's row of the next period, where
-   * the limit changes, or of the marked period when the next one has no
-   * limit of the type.
+   * both idempotent. Returns the category's row of the period the marked one
+   * carries to (any period type), or the marked row when it carries nowhere.
    */
   // eslint-disable-next-line max-params -- сигнатура задана планом HAN-25; `now` подменяют тесты
   async setCarryOver(
@@ -156,15 +155,35 @@ export class LimitReportService {
       }
     });
 
-    for (const day of [limitPeriodEnd(type, periodStart), periodStart]) {
-      const found = (
-        await this.report(householdId, type, day, now)
-      ).categories.find((c) => c.category_id === categoryId);
-      if (found) return found;
-    }
-    // The version checked above puts the category in its period's report.
+    const marked = await this.categoryRow(
+      householdId,
+      categoryId,
+      [type, periodStart],
+      now,
+    );
+    if (!marked.carries_to) return marked;
+    const { period_type, period_start } = marked.carries_to;
+    return this.categoryRow(
+      householdId,
+      categoryId,
+      [period_type, period_start],
+      now,
+    );
+  }
+
+  /** The category's row of the report of the period; it must be there. */
+  private async categoryRow(
+    householdId: string,
+    categoryId: string,
+    [type, periodStart]: [LimitPeriodType, string],
+    now: Date,
+  ): Promise<LimitReportCategoryDto> {
+    const found = (
+      await this.report(householdId, type, periodStart, now)
+    ).categories.find((c) => c.category_id === categoryId);
+    if (found) return found;
     throw new InternalServerErrorException(
-      `Category ${categoryId} is not in the report of ${periodStart}`,
+      `Category ${categoryId} is not in the ${type} report of ${periodStart}`,
     );
   }
 

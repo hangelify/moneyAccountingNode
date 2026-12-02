@@ -255,6 +255,21 @@ describe('limits report (PostgreSQL)', () => {
   ): Promise<LimitReportDto> => reports.report(hid, type, date, NOW);
 
   /** The category's row of the report; fails when it is not listed. */
+  /** `period`: the period type and its first day. */
+  const carry = (
+    hid: string,
+    categoryId: string,
+    [type, periodStart]: [LimitPeriodType, string],
+    carryOver: boolean,
+  ): Promise<LimitReportCategoryDto> =>
+    reports.setCarryOver(
+      hid,
+      userId,
+      categoryId,
+      { period_type: type, period_start: periodStart, carry_over: carryOver },
+      NOW,
+    );
+
   function row(r: LimitReportDto, categoryId: string): LimitReportCategoryDto {
     const found = r.categories.find((c) => c.category_id === categoryId);
     if (!found) throw new Error(`${categoryId} is not in the report`);
@@ -731,21 +746,6 @@ describe('limits report (PostgreSQL)', () => {
   });
 
   describe('carry-over', () => {
-    /** `period`: the period type and its first day. */
-    const carry = (
-      hid: string,
-      categoryId: string,
-      [type, periodStart]: [LimitPeriodType, string],
-      carryOver: boolean,
-    ): Promise<LimitReportCategoryDto> =>
-      reports.setCarryOver(
-        hid,
-        userId,
-        categoryId,
-        { period_type: type, period_start: periodStart, carry_over: carryOver },
-        NOW,
-      );
-
     const stopsOf = (categoryId: string): Promise<unknown[]> =>
       sql<unknown[]>(
         `select period_type, period_start::text as period_start, created_by_id
@@ -873,24 +873,24 @@ describe('limits report (PostgreSQL)', () => {
     it('falls back to the marked period row when the next period has no limit', async () => {
       const hid = await household();
       const cat = await category(hid);
-      await limit(cat, MONTHLY, 100, '2026-09-05');
-      await bill(hid, '2026-09-10', [[cat, 110]]);
-      // Quarterly from 2026-10-01: the monthly chain ends with September.
+      await limit(cat, QUARTERLY, 300, '2026-10-05');
+      await bill(hid, '2026-10-10', [[cat, 110]]);
+      // Monthly from mid-quarter: the quarterly chain ends with Q4, no seam.
       await limits.update(
         hid,
         userId,
         cat,
-        { period_type: QUARTERLY, amount: 300 },
+        { period_type: MONTHLY, amount: 100 },
         NOW,
       );
 
       expect(
-        await carry(hid, cat, [MONTHLY, '2026-09-01'], false),
+        await carry(hid, cat, [QUARTERLY, '2026-10-01'], false),
       ).toMatchObject({
         category_id: cat,
         carry_over: false,
         spent: 110,
-        remaining: -10,
+        remaining: 190,
       });
     });
 
@@ -995,6 +995,47 @@ describe('limits report (PostgreSQL)', () => {
       expect(row(await report(hid, MONTHLY, '2026-09-15'), cat)).toMatchObject({
         carries_to: { period_type: QUARTERLY, period_start: '2026-10-01' },
       });
+    });
+
+    it('carry-over on the seam: the response is the Q4 row', async () => {
+      const { hid, cat } = await monthToQuarter(110);
+      const quarterly = row(await report(hid, QUARTERLY, '2026-11-15'), cat);
+
+      expect(
+        await carry(hid, cat, [MONTHLY, '2026-09-01'], false),
+      ).toMatchObject({
+        limit_id: quarterly.limit_id,
+        limit_amount: 300,
+        carried_in: 0,
+        carried_from: null,
+      });
+      expect(
+        await carry(hid, cat, [MONTHLY, '2026-09-01'], true),
+      ).toMatchObject({ limit_amount: 300, carried_in: -10 });
+    });
+
+    it('carry-over, quarter closed mid-quarter: falls back to the marked row', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, QUARTERLY, 300, '2026-10-05');
+      await bill(hid, '2026-10-10', [[cat, 100]]);
+      await upd(cat, MONTHLY, 100, '2026-11-15');
+
+      expect(
+        await carry(hid, cat, [QUARTERLY, '2026-10-01'], false),
+      ).toMatchObject({
+        limit_amount: 300,
+        carry_over: false,
+        carries_to: null,
+      });
+    });
+
+    it('a version starting on end only stays out of the report', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, MONTHLY, 100, '2026-11-05');
+
+      expect((await report(hid, MONTHLY, '2026-10-15')).categories).toEqual([]);
     });
 
     it('month → quarter carries savings', async () => {

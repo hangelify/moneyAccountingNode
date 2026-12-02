@@ -104,7 +104,7 @@ export const ApiSetCarryOverResponses = (): Decorator =>
     ApiResponse({
       status: 200,
       description:
-        "Mark set or removed (idempotent); returns the category's report row of the next period, or of the marked period when the next one has no limit of the type",
+        "Mark set or removed (idempotent); returns the category's report row of the period the marked one carries to (the next period, possibly of another period type), or of the marked period when it carries nowhere",
       type: LimitReportCategoryDto,
     }),
     ApiBadRequestResponse(

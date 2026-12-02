@@ -98,6 +98,18 @@ import {
   readCategoryRef,
   readCategoryTotal,
 } from './bill-by-category.queries';
+import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
+import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
+import {
+  readHouseholdCurrency,
+  readOtherPage,
+  readOtherTotal,
+  withOutsideLine,
+} from './bill-outside-limits.queries';
+import {
+  limitPeriodEnd,
+  limitPeriodStart,
+} from '../../common/utils/period-range';
 
 // A draft is saved from the AI output after the call is paid for, so values
 // its columns cannot hold become empty instead of failing the INSERT.
@@ -318,6 +330,54 @@ export class BillCrudService {
       },
       category_total: total.total,
       household_currency: category.household_currency,
+      unconverted_lines: total.unconverted_lines,
+    };
+  }
+
+  /**
+   * Confirmed bills of a limit period with a line outside limits (HAN-155):
+   * each bill whole with the contribution of those lines, and their total —
+   * `other_spent` of the limits report when no other filter is set.
+   */
+  async listBillsOutsideLimits(
+    householdId: string,
+    query: OutsideLimitsQueryDto,
+    now: Date = new Date(),
+  ): Promise<BillsOutsideLimitsResponseDto> {
+    const base = listWhere(householdId, query);
+    const day = query.date ?? todayIsoDate(now);
+    const scope = {
+      householdId,
+      start: limitPeriodStart(query.period_type, day),
+      end: limitPeriodEnd(query.period_type, day),
+    };
+    const w = withOutsideLine(base, scope);
+    const { page, limit, offset } = listPage(query);
+    const conn = this.em.getConnection();
+    const source = this.exchangeRates.source;
+    const [count, total, rows, currency] = await Promise.all([
+      countBills(conn, w),
+      readOtherTotal(conn, { ...scope, source }, w),
+      readOtherPage(
+        conn,
+        { ...scope, source, itemTolerance: this.itemTolerance, limit, offset },
+        w,
+      ),
+      readHouseholdCurrency(conn, householdId),
+    ]);
+
+    return {
+      data: rows.map((r) =>
+        Object.assign(toListItem(r), {
+          other_amount: numberOrNull(r.other_amount),
+        }),
+      ),
+      meta: pageMeta(count, page, limit),
+      period_type: query.period_type,
+      start: scope.start,
+      end: scope.end,
+      other_total: total.total,
+      household_currency: currency,
       unconverted_lines: total.unconverted_lines,
     };
   }

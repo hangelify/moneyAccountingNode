@@ -1,7 +1,11 @@
 import { EntityManager } from '@mikro-orm/core';
 import { Currency } from '../../types/currency.enum';
 import { LimitPeriodType } from '../../types/limit-period-type.enum';
-import { currencyFactorLateral, householdConversionJoin } from '../bill';
+import {
+  currencyFactorLateral,
+  householdConversionJoin,
+  limitedCategoryIdsSql,
+} from '../bill';
 import type { CarryStop, ReportVersion, SpentRow } from './limit-report';
 
 // SQL reads of the limits report (HAN-25), each in the caller's transaction.
@@ -81,13 +85,11 @@ export async function readLimits(
      WHERE  household_id = ? AND period_type = ? AND period_start <= ?`,
     [householdId, type, start],
   );
+  const limitedSql = limitedCategoryIdsSql(householdId, { start, end });
   const limited = await query<{ category_id: string }>(
     tx,
-    `SELECT DISTINCT category_id
-     FROM   category_limits
-     WHERE  household_id = ? AND effective_from < ?
-       AND  (effective_to IS NULL OR effective_to > ?)`,
-    [householdId, end, start],
+    `SELECT DISTINCT category_id FROM (${limitedSql.sql}) l`,
+    limitedSql.params,
   );
   return {
     versions,

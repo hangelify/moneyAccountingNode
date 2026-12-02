@@ -70,6 +70,8 @@ import {
 import { Currency } from '../../types/currency.enum';
 import { BillListResponseDto } from './dto/bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
+import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
+import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
 import {
   BillDashboardResponseDto,
   BillDashboardQueryDto,
@@ -85,6 +87,7 @@ import {
   ApiMoveBillsResponses,
   ApiListBillsResponses,
   ApiBillsByCategoryResponses,
+  ApiBillsOutsideLimitsResponses,
   ApiGetBillResponses,
   ApiUpdateBillResponses,
   ApiDeleteBillResponses,
@@ -365,6 +368,20 @@ export class BillController {
       categoryId,
       query,
     );
+  }
+
+  @Get('outside-limits')
+  @ApiOperation({
+    summary:
+      'List confirmed bills of a limit period with a line outside limits (no category, or a category without a limit in the period), each with that contribution, and the total, equal to other_spent of the limits report (same filters as GET /bills).',
+  })
+  @ApiBillsOutsideLimitsResponses()
+  async listBillsOutsideLimits(
+    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Query() query: OutsideLimitsQueryDto,
+  ): Promise<BillsOutsideLimitsResponseDto> {
+    return this.billCrud.listBillsOutsideLimits(ctx.householdId, query);
   }
 
   @Get('drafts')

@@ -1,6 +1,7 @@
 import { Currency } from '../../types/currency.enum';
 import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import {
+  addDays,
   limitPeriodEnd,
   limitPeriodStart,
 } from '../../common/utils/period-range';
@@ -89,5 +90,41 @@ export function planLimitChange(
       effective_to: null,
     },
     unchanged: false,
+  };
+}
+
+/** A "do not carry over" mark to write: a period of a type. */
+export interface RestartStop {
+  period_type: LimitPeriodType;
+  /** `YYYY-MM-DD`, the first day of the period. */
+  period_start: string;
+}
+
+/**
+ * The mark a `set` must leave so a limit set after the old one expired
+ * starts from zero (HAN-157): when no version covers `today` and the plan
+ * closes a version `u` at the new start S, the period of `u` ending on S.
+ * `versions` are the ones `plan` was made from; null when nothing to mark.
+ */
+export function restartStop(
+  versions: LimitVersion[],
+  plan: LimitPlan,
+  today: string,
+): RestartStop | null {
+  if (!plan.insert) return null;
+  const covers = (x: LimitVersion): boolean =>
+    x.effective_from <= today &&
+    (x.effective_to === null || x.effective_to > today);
+  if (versions.some(covers)) return null;
+  const closed = new Set(plan.update.map((x) => x.id));
+  const u = versions.find((x) => closed.has(x.id));
+  if (!u) return null;
+  const start = plan.insert.effective_from;
+  const dayBefore = addDays(start, -1);
+  // Overlapping periods break the chain anyway.
+  if (limitPeriodEnd(u.period_type, dayBefore) !== start) return null;
+  return {
+    period_type: u.period_type,
+    period_start: limitPeriodStart(u.period_type, dayBefore),
   };
 }

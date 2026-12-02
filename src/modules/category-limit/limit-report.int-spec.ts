@@ -942,6 +942,54 @@ describe('limits report (PostgreSQL)', () => {
         limit: 170,
       });
     });
+
+    it('expired monthly, yearly set in November: 2026 starts from zero', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, MONTHLY, 100, '2025-12-05');
+      await bill(hid, '2025-12-10', [[cat, 40]]);
+      await limits.remove(hid, userId, cat, at('2026-03-10'));
+      await limit(cat, YEARLY, 1200, '2026-11-15');
+
+      expect(row(await report(hid, YEARLY, '2026-11-15'), cat)).toMatchObject({
+        carried_in: 0,
+        carried_from: null,
+      });
+      expect(await stopsOf(cat)).toContainEqual({
+        period_type: MONTHLY,
+        period_start: '2025-12-01',
+        created_by_id: userId,
+      });
+    });
+
+    it('removed on 15.11, quarterly set on 05.12: Q4 starts from zero', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, MONTHLY, 100, '2026-09-05');
+      await bill(hid, '2026-09-10', [[cat, 30]]);
+      await limits.remove(hid, userId, cat, at('2026-11-15'));
+      await limit(cat, QUARTERLY, 300, '2026-12-05');
+
+      expect(
+        row(await report(hid, QUARTERLY, '2026-11-15'), cat),
+      ).toMatchObject({ carried_in: 0 });
+    });
+
+    it('removed on 15.11, quarterly set on 20.11: Q4 carries September', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, MONTHLY, 100, '2026-09-05');
+      await bill(hid, '2026-09-10', [[cat, 30]]);
+      await limits.remove(hid, userId, cat, at('2026-11-15'));
+      await limit(cat, QUARTERLY, 300, '2026-11-20');
+
+      expect(
+        row(await report(hid, QUARTERLY, '2026-11-15'), cat),
+      ).toMatchObject({
+        carried_in: 70,
+        carried_from: { period_type: MONTHLY, period_start: '2026-09-01' },
+      });
+    });
   });
   describe('across period types (HAN-157)', () => {
     /** Changes the category's limit as if on `day`. */

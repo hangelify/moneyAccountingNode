@@ -6,6 +6,7 @@ import {
   LimitPlan,
   LimitVersion,
   planLimitChange,
+  restartStop,
 } from './limit-versions';
 
 const { MONTHLY, QUARTERLY, SEMI_ANNUAL, YEARLY } = LimitPeriodType;
@@ -290,5 +291,50 @@ describe('planLimitChange', () => {
         }
       }
     });
+  });
+});
+
+describe('restartStop', () => {
+  const stopFor = (
+    versions: LimitVersion[],
+    change: LimitChange,
+    today: string,
+  ): ReturnType<typeof restartStop> =>
+    restartStop(versions, planLimitChange(versions, change, today), today);
+
+  it('expired monthly, yearly set later → stop on the month before the year', () => {
+    const versions = [v('a', MONTHLY, 100, ['2025-06-01', '2026-04-01'])];
+    expect(stopFor(versions, set(YEARLY, 1200), '2026-11-20')).toEqual({
+      period_type: MONTHLY,
+      period_start: '2025-12-01',
+    });
+  });
+
+  it('expired monthly, quarterly set next month → stop on September', () => {
+    const versions = [v('a', MONTHLY, 100, ['2026-01-01', '2026-12-01'])];
+    expect(stopFor(versions, set(QUARTERLY, 300), '2026-12-05')).toEqual({
+      period_type: MONTHLY,
+      period_start: '2026-09-01',
+    });
+  });
+
+  it('removed limit still in force → null', () => {
+    const versions = [v('a', MONTHLY, 100, ['2026-01-01', '2026-12-01'])];
+    expect(stopFor(versions, set(QUARTERLY, 300), '2026-11-20')).toBeNull();
+  });
+
+  it('open limit, type change → null', () => {
+    const versions = [v('a', MONTHLY, 100, ['2026-01-01', null])];
+    expect(stopFor(versions, set(QUARTERLY, 300), '2026-11-15')).toBeNull();
+  });
+
+  it('nothing closed by the plan → null', () => {
+    const versions = [v('a', MONTHLY, 100, ['2026-01-01', '2026-11-01'])];
+    expect(stopFor(versions, set(MONTHLY, 100), '2026-12-10')).toBeNull();
+  });
+
+  it('remove plan → null', () => {
+    const versions = [v('a', MONTHLY, 100, ['2026-01-01', null])];
+    expect(stopFor(versions, { kind: 'remove' }, TODAY)).toBeNull();
   });
 });

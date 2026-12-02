@@ -13,6 +13,7 @@ import {
   LimitPlan,
   LimitVersion,
   planLimitChange,
+  restartStop,
 } from './limit-versions';
 
 /** What the caller asks for, before the household currency is known. */
@@ -152,7 +153,9 @@ async function clearCarryStop(
 /**
  * Locks the category row (FOR UPDATE), plans and applies `change`; removing
  * the open limit also marks its current period "do not carry over", setting
- * one clears that mark from the new type's current period. Must run
+ * one clears that mark from the new type's current period. Setting one
+ * after the old limit expired marks the old version's period that ends where
+ * the new version starts, so the new limit starts from zero. Must run
  * inside `tx`'s transaction; it neither forks nor opens one, so a caller can
  * combine it with its own writes. Returns the version in force today after
  * the write, or null.
@@ -180,7 +183,9 @@ export async function writeCategoryLimit(
   }
 
   const full = await withCurrency(tx, householdId, change);
-  const plan = planLimitChange(rows.map(toVersion), full, opts.today);
+  // Snapshot before `applyPlan`, which closes `rows` in place.
+  const versions = rows.map(toVersion);
+  const plan = planLimitChange(versions, full, opts.today);
   if (plan.unchanged) return inForce(rows, opts.today);
 
   const after = await applyPlan(tx, rows, plan, () =>
@@ -190,6 +195,22 @@ export async function writeCategoryLimit(
       created_by: opts.userId ? tx.getReference(User, opts.userId) : null,
     }),
   );
+  // A limit set after the old one expired starts from zero, even when the
+  // new version starts in the past and would chain to the old one (HAN-157).
+  const restart =
+    change.kind === 'set' ? restartStop(versions, plan, opts.today) : null;
+  if (restart) {
+    await insertCarryStop(
+      tx,
+      {
+        householdId,
+        categoryId,
+        periodType: restart.period_type,
+        periodStart: restart.period_start,
+      },
+      opts.userId,
+    );
+  }
   // A removed limit's balance stops with its last period, so a limit
   // recreated right after it starts from zero (HAN-25).
   if (change.kind === 'remove' && open) {

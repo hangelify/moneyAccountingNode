@@ -254,7 +254,6 @@ describe('limits report (PostgreSQL)', () => {
     date?: string,
   ): Promise<LimitReportDto> => reports.report(hid, type, date, NOW);
 
-  /** The category's row of the report; fails when it is not listed. */
   /** `period`: the period type and its first day. */
   const carry = (
     hid: string,
@@ -270,6 +269,7 @@ describe('limits report (PostgreSQL)', () => {
       NOW,
     );
 
+  /** The category's row of the report; fails when it is not listed. */
   function row(r: LimitReportDto, categoryId: string): LimitReportCategoryDto {
     const found = r.categories.find((c) => c.category_id === categoryId);
     if (!found) throw new Error(`${categoryId} is not in the report`);
@@ -873,24 +873,20 @@ describe('limits report (PostgreSQL)', () => {
     it('falls back to the marked period row when the next period has no limit', async () => {
       const hid = await household();
       const cat = await category(hid);
-      await limit(cat, QUARTERLY, 300, '2026-10-05');
-      await bill(hid, '2026-10-10', [[cat, 110]]);
-      // Monthly from mid-quarter: the quarterly chain ends with Q4, no seam.
-      await limits.update(
-        hid,
-        userId,
-        cat,
-        { period_type: MONTHLY, amount: 100 },
-        NOW,
-      );
+      await limit(cat, MONTHLY, 100, '2026-09-05');
+      await bill(hid, '2026-09-10', [[cat, 110]]);
+      // The limit lives to 2026-11-01: October carries nowhere.
+      await limits.remove(hid, userId, cat, at('2026-10-10'));
 
       expect(
-        await carry(hid, cat, [QUARTERLY, '2026-10-01'], false),
+        await carry(hid, cat, [MONTHLY, '2026-10-01'], false),
       ).toMatchObject({
         category_id: cat,
+        limit_amount: 100,
         carry_over: false,
-        spent: 110,
-        remaining: 190,
+        carries_to: null,
+        spent: 0,
+        remaining: 90,
       });
     });
 

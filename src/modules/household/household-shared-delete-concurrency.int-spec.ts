@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { GoneException } from '@nestjs/common';
-import { MikroORM } from '@mikro-orm/postgresql';
+import { ForbiddenException, GoneException } from '@nestjs/common';
+import { MikroORM, RequestContext } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { HouseholdMember } from '../../entities/household-member.entity';
 import { CategoryDefaultsService } from '../category';
@@ -268,6 +268,115 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
           (accept.reason as GoneException).getResponse() as object,
         ).toMatchObject({ reason: 'household_deleted' });
         expect(copiedFor).toEqual([s.b, s.c].sort());
+      }
+    }
+  });
+
+  /** Owner (with a spare household) plus one member M (with their own). */
+  async function pair(): Promise<{ owner: string; hid: string; m: string }> {
+    const owner = (await user()).id;
+    await household(owner, 'Spare');
+    const hid = await household(owner, 'Shared');
+    const m = (await user()).id;
+    await household(m, 'Own');
+    await addMember(hid, m);
+    return { owner, hid, m };
+  }
+
+  it('a leave racing a transfer never empties the budget', async () => {
+    for (let round = 0; round < 5; round++) {
+      const p = await pair();
+      // Holding M's household-count lock lets the leave start before the
+      // transfer commits and reach the member rows after it.
+      const hold = holdThen(
+        [
+          `select pg_advisory_xact_lock(hashtext('household-count:' || ?))`,
+          [p.m],
+        ],
+        ['select 1', []],
+        300,
+      );
+      await sleep(100);
+      await Promise.allSettled([
+        hold,
+        RequestContext.create(orm.em, () =>
+          service.removeMember(p.hid, p.m, p.m),
+        ),
+        service.softDeleteHousehold(p.hid, p.owner),
+      ]);
+
+      const live = await sql<unknown[]>(
+        'select 1 from households where id = ? and deleted_at is null',
+        [p.hid],
+      );
+      if (live.length === 0) continue;
+      const roles = await sql<{ role: string }[]>(
+        'select role from household_members where household_id = ?',
+        [p.hid],
+      );
+      expect(roles.length).toBeGreaterThanOrEqual(1);
+      expect(roles.filter((r) => r.role === 'owner')).toHaveLength(1);
+    }
+  });
+
+  it('the former owner cannot invite after a transfer', async () => {
+    const p = await pair();
+    const del = await service.softDeleteHousehold(p.hid, p.owner);
+    expect(del.outcome).toBe('transferred');
+
+    await expect(
+      service.createInvite(
+        p.hid,
+        { id: p.owner, email_verified_at: new Date() },
+        { email: `late-${randomUUID()}@example.com` },
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    const pending = await one<{ n: number }>(
+      `select count(*)::int as n from household_invites where household_id = ? and status = 'pending'`,
+      [p.hid],
+    );
+    expect(pending.n).toBe(0);
+  });
+
+  it('transfer races an invite accept without deadlock', async () => {
+    for (let round = 0; round < 5; round++) {
+      const p = await pair();
+      const d = await user();
+      const token = randomBytes(32).toString('hex');
+      await sql(
+        `insert into household_invites (household_id, invitee_email, invited_by, token_hash, expires_at)
+         values (?, ?, ?, ?, now() + interval '1 day')`,
+        [
+          p.hid,
+          d.email,
+          p.owner,
+          createHash('sha256').update(token).digest('hex'),
+        ],
+      );
+
+      const [accept, del] = await Promise.allSettled([
+        service.acceptInvite(token, {
+          id: d.id,
+          email: d.email,
+          email_verified_at: new Date(),
+        }),
+        service.softDeleteHousehold(p.hid, p.owner),
+      ]);
+
+      for (const r of [accept, del]) {
+        if (r.status === 'rejected') {
+          expect((r.reason as { code?: string }).code).not.toBe('40P01');
+        }
+      }
+      if (del.status !== 'fulfilled') throw del.reason;
+      if (accept.status === 'fulfilled') {
+        expect(del.value.outcome).toBe('copied');
+        expect(del.value.copies.map((x) => x.user_id)).toEqual(
+          [p.m, d.id].sort(),
+        );
+      } else {
+        expect(accept.reason).toBeInstanceOf(GoneException);
+        expect(del.value.outcome).toBe('transferred');
       }
     }
   });

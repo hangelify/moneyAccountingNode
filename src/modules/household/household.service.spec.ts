@@ -189,8 +189,17 @@ describe('HouseholdService', () => {
 
   describe('removeMember', () => {
     it('throws ConflictException when sole owner tries to remove themselves', async () => {
-      const { service, memberRepo, em } = makeService();
-      (memberRepo.findOne as jest.Mock).mockResolvedValue({ role: 'owner' });
+      const { service, em } = makeService();
+      // The locked membership rows: the requester is the owner.
+      (em.getConnection as jest.Mock).mockReturnValue({
+        execute: jest.fn((query: string) =>
+          Promise.resolve(
+            query.includes('"household_members"')
+              ? [{ user_id: userId, role: 'owner' }]
+              : [],
+          ),
+        ),
+      });
       (em.find as jest.Mock).mockResolvedValue([
         { role: 'owner', user: { id: userId } },
       ]);

@@ -443,6 +443,18 @@ export class HouseholdService {
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       );
       if (!household) throw new NotFoundException(`Household ${hid} not found`);
+      // Re-checked under the lock: a transfer that committed meanwhile took
+      // the inviter's ownership away.
+      const owner = await txEm.findOne(HouseholdMember, {
+        household: { id: hid },
+        user: { id: inviter.id },
+        role: 'owner',
+      });
+      if (!owner) {
+        throw new ForbiddenException(
+          'Only the household owner can perform this action',
+        );
+      }
 
       const active = await txEm.count(HouseholdInvite, {
         household: { id: hid },
@@ -611,20 +623,31 @@ export class HouseholdService {
     requesterId: string,
     targetUserId: string,
   ): Promise<void> {
-    const requester = await this.memberRepo.findOne({
-      household: { id: hid },
-      user: { id: requesterId },
-    });
-    if (!requester) throw new ForbiddenException();
-
-    if (requester.role !== 'owner' && requesterId !== targetUserId) {
-      throw new ForbiddenException('Members can only remove themselves');
-    }
-
     await this.em.transactional(async (txEm) => {
       // Leaving changes the target's household count: same lock as create,
       // accept and delete, so no user is left without a household.
       await lockUserHouseholds(txEm, targetUserId);
+      // Rights are read from the locked rows, in user_id order like the
+      // delete: a transfer that committed meanwhile (the leaver became the
+      // owner) is seen here.
+      const rows = (await txEm
+        .getConnection()
+        .execute(
+          'select "user_id", "role" from "household_members" where "household_id" = ? and "user_id" in (?, ?) order by "user_id" for update',
+          [hid, requesterId, targetUserId],
+          'all',
+          txEm.getTransactionContext(),
+        )) as { user_id: string; role: 'owner' | 'member' }[];
+      const requester = rows.find((r) => r.user_id === requesterId);
+      if (!requester) throw new ForbiddenException();
+      if (requester.role !== 'owner' && requesterId !== targetUserId) {
+        throw new ForbiddenException('Members can only remove themselves');
+      }
+      if (!rows.some((r) => r.user_id === targetUserId)) {
+        throw new NotFoundException(
+          `User ${targetUserId} is not a member of this household`,
+        );
+      }
 
       if (requester.role === 'owner' && requesterId === targetUserId) {
         const owners = await txEm.find(
@@ -637,15 +660,6 @@ export class HouseholdService {
             'Cannot remove the last owner of a household',
           );
         }
-      } else {
-        const target = await txEm.findOne(HouseholdMember, {
-          household: { id: hid },
-          user: { id: targetUserId },
-        });
-        if (!target)
-          throw new NotFoundException(
-            `User ${targetUserId} is not a member of this household`,
-          );
       }
 
       const lastHousehold =

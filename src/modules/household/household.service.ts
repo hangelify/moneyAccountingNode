@@ -236,6 +236,15 @@ export class HouseholdService {
         });
       }
       const others = locked.members.filter((m) => m.user_id !== ownerId);
+      const [only] = others;
+      if (only && others.length === 1) {
+        await this.transferHousehold(txEm, hid, ownerId, only.user_id);
+        return {
+          outcome: 'transferred',
+          transferred_to: only.user_id,
+          copies: [],
+        };
+      }
       if (others.length > 0) {
         throw new ConflictException({
           message: 'Remove the other members before deleting this household',
@@ -245,6 +254,39 @@ export class HouseholdService {
       await this.softDeleteRow(txEm, hid);
       return { outcome: 'deleted', transferred_to: null, copies: [] };
     });
+  }
+
+  /**
+   * Hands the household to its only other member: they become owner, the old
+   * owner's membership goes, and every pending invite is revoked (an invite
+   * issued by the old owner must not outlive their access).
+   */
+  private async transferHousehold(
+    txEm: EntityManager,
+    hid: string,
+    ownerId: string,
+    newOwnerId: string,
+  ): Promise<void> {
+    const conn = txEm.getConnection();
+    const ctx: unknown = txEm.getTransactionContext();
+    await conn.execute(
+      `update "household_members" set "role" = 'owner' where "household_id" = ? and "user_id" = ?`,
+      [hid, newOwnerId],
+      'run',
+      ctx,
+    );
+    await conn.execute(
+      'delete from "household_members" where "household_id" = ? and "user_id" = ?',
+      [hid, ownerId],
+      'run',
+      ctx,
+    );
+    await conn.execute(
+      `update "household_invites" set "status" = 'revoked' where "household_id" = ? and "status" = 'pending'`,
+      [hid],
+      'run',
+      ctx,
+    );
   }
 
   private async softDeleteRow(txEm: EntityManager, hid: string): Promise<void> {
@@ -440,7 +482,7 @@ export class HouseholdService {
 
       await this.assertBelowHouseholdLimit(txEm, user.id);
 
-      // FOR SHARE: a concurrent delete (FOR UPDATE) either waits for this
+      // FOR SHARE: a concurrent delete (FOR NO KEY UPDATE) either waits for this
       // join and then sees the new member, or wins and this join is refused.
       // It does not conflict with the FOR KEY SHARE of bill inserts.
       const live = (await txEm

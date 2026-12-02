@@ -31,6 +31,7 @@ import { CreateHouseholdDto } from './dto/create-household.dto';
 import { UpdateHouseholdDto } from './dto/update-household.dto';
 import { UpdateMyHouseholdDto } from './dto/update-my-household.dto';
 import { CreateInviteDto } from './dto/create-invite.dto';
+import { DeleteHouseholdResponseDto } from './dto/delete-household-response.dto';
 import { AcceptInviteDto } from './dto/accept-invite.dto';
 import {
   HouseholdResponseDto,
@@ -125,8 +126,9 @@ export class HouseholdController {
 
   @Delete(':hid')
   @UseGuards(HouseholdMemberGuard)
-  @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Soft-delete the household (owner only, 403)' })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Delete the household (owner only, 403)' })
+  @ApiOkResponse({ type: DeleteHouseholdResponseDto })
   @ApiConflictResponse({
     description:
       'reason household_has_members: other members must be removed first; reason last_household: the caller would be left without a household',
@@ -136,7 +138,7 @@ export class HouseholdController {
     @CurrentUser() user: AuthenticatedUser,
     @CurrentHousehold() ctx: HouseholdContext,
     @Param('hid', ParseUUIDPipe) hid: string,
-  ): Promise<void> {
+  ): Promise<DeleteHouseholdResponseDto> {
     this.householdService.assertOwner(ctx);
     return this.householdService.softDeleteHousehold(hid, user.id);
   }

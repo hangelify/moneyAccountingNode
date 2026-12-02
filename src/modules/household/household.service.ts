@@ -31,6 +31,7 @@ import {
 import { normalizeEmail } from '../../common/transforms/normalize-email';
 import { HOUSEHOLD_LIMITS, type HouseholdLimits } from './household-limits.env';
 import { countLiveMemberships, lockUserHouseholds } from './household-locks';
+import { DeleteHouseholdResponseDto } from './dto/delete-household-response.dto';
 import { CategoryDefaultsService } from '../category';
 
 @Injectable()
@@ -216,39 +217,93 @@ export class HouseholdService {
   }
 
   /**
-   * Soft-deletes a household of `ownerId`. Refused while anyone else is a
-   * member (HAN-145 will give them a copy) and when it is the owner's last
-   * live household.
+   * Deletes a household of `ownerId`. Solo: soft-deletes it. With other
+   * members it is refused for now (HAN-159 replaces this with a transfer or
+   * copies). Refused when it is the owner's last live household.
    */
-  async softDeleteHousehold(hid: string, ownerId: string): Promise<void> {
-    await this.em.transactional(async (txEm) => {
+  async softDeleteHousehold(
+    hid: string,
+    ownerId: string,
+  ): Promise<DeleteHouseholdResponseDto> {
+    return this.em.transactional(async (txEm) => {
       await lockUserHouseholds(txEm, ownerId);
-      // FOR UPDATE waits for an invite being accepted into this household
-      // (it holds FOR SHARE), so the member count below is final.
-      const household = await txEm.findOne(
-        Household,
-        { id: hid, deleted_at: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
-      );
-      if (!household) throw new NotFoundException(`Household ${hid} not found`);
+      const locked = await this.lockForDelete(txEm, hid);
 
-      const members = await txEm.count(HouseholdMember, {
-        household: { id: hid },
-      });
-      if (members > 1) {
-        throw new ConflictException({
-          message: 'Remove the other members before deleting this household',
-          reason: 'household_has_members',
-        });
-      }
       if ((await countLiveMemberships(txEm, ownerId)) <= 1) {
         throw new ConflictException({
           message: 'The last household cannot be deleted',
           reason: 'last_household',
         });
       }
-      household.deleted_at = new Date();
+      const others = locked.members.filter((m) => m.user_id !== ownerId);
+      if (others.length > 0) {
+        throw new ConflictException({
+          message: 'Remove the other members before deleting this household',
+          reason: 'household_has_members',
+        });
+      }
+      await this.softDeleteRow(txEm, hid);
+      return { outcome: 'deleted', transferred_to: null, copies: [] };
     });
+  }
+
+  private async softDeleteRow(txEm: EntityManager, hid: string): Promise<void> {
+    await txEm
+      .getConnection()
+      .execute(
+        'update "households" set "deleted_at" = now() where "id" = ?',
+        [hid],
+        'run',
+        txEm.getTransactionContext(),
+      );
+  }
+
+  /**
+   * Locks, in a fixed order, everything a delete decides on: pending invites
+   * (an accept would add a member), the household row (FOR NO KEY UPDATE, so
+   * bill inserts taking FOR KEY SHARE are not blocked) and its members.
+   * Call after `lockUserHouseholds`.
+   */
+  private async lockForDelete(
+    txEm: EntityManager,
+    hid: string,
+  ): Promise<{
+    id: string;
+    name: string;
+    currency: Currency;
+    members: {
+      user_id: string;
+      role: 'owner' | 'member';
+      display_name: string | null;
+    }[];
+  }> {
+    const conn = txEm.getConnection();
+    const ctx: unknown = txEm.getTransactionContext();
+    await conn.execute(
+      `select "id" from "household_invites" where "household_id" = ? and "status" = 'pending' order by "id" for update`,
+      [hid],
+      'all',
+      ctx,
+    );
+    const rows = (await conn.execute(
+      'select "id", "name", "currency" from "households" where "id" = ? and "deleted_at" is null for no key update',
+      [hid],
+      'all',
+      ctx,
+    )) as { id: string; name: string; currency: Currency }[];
+    const household = rows[0];
+    if (!household) throw new NotFoundException(`Household ${hid} not found`);
+    const members = (await conn.execute(
+      'select "user_id", "role", "display_name" from "household_members" where "household_id" = ? order by "user_id" for update',
+      [hid],
+      'all',
+      ctx,
+    )) as {
+      user_id: string;
+      role: 'owner' | 'member';
+      display_name: string | null;
+    }[];
+    return { ...household, members };
   }
 
   // Invites are bound to an email address, so both ends must have proven

@@ -31,7 +31,11 @@ import {
 import { normalizeEmail } from '../../common/transforms/normalize-email';
 import { HOUSEHOLD_LIMITS, type HouseholdLimits } from './household-limits.env';
 import { countLiveMemberships, lockUserHouseholds } from './household-locks';
-import { DeleteHouseholdResponseDto } from './dto/delete-household-response.dto';
+import {
+  DeleteHouseholdResponseDto,
+  HouseholdCopyDto,
+} from './dto/delete-household-response.dto';
+import { copyHouseholdForMember } from './household-copy';
 import { CategoryDefaultsService } from '../category';
 
 @Injectable()
@@ -217,9 +221,9 @@ export class HouseholdService {
   }
 
   /**
-   * Deletes a household of `ownerId`. Solo: soft-deletes it. With other
-   * members it is refused for now (HAN-159 replaces this with a transfer or
-   * copies). Refused when it is the owner's last live household.
+   * Deletes a household of `ownerId`. Solo: soft-deletes it. One other
+   * member: hands it over. More: soft-deletes it after copying it for each
+   * other member. Refused when it is the owner's last live household.
    */
   async softDeleteHousehold(
     hid: string,
@@ -246,10 +250,9 @@ export class HouseholdService {
         };
       }
       if (others.length > 0) {
-        throw new ConflictException({
-          message: 'Remove the other members before deleting this household',
-          reason: 'household_has_members',
-        });
+        const copies = await this.copyForMembers(txEm, locked, others);
+        await this.softDeleteRow(txEm, hid);
+        return { outcome: 'copied', transferred_to: null, copies };
       }
       await this.softDeleteRow(txEm, hid);
       return { outcome: 'deleted', transferred_to: null, copies: [] };
@@ -287,6 +290,38 @@ export class HouseholdService {
       'run',
       ctx,
     );
+  }
+
+  /**
+   * Gives every member in `members` (ascending user_id) their own copy of the
+   * household. Bills and categories are locked FOR SHARE first, so edits of
+   * existing rows either finished before or wait for the whole copy.
+   */
+  private async copyForMembers(
+    txEm: EntityManager,
+    source: { id: string; name: string; currency: Currency },
+    members: { user_id: string; display_name: string | null }[],
+  ): Promise<HouseholdCopyDto[]> {
+    const conn = txEm.getConnection();
+    const ctx: unknown = txEm.getTransactionContext();
+    await conn.execute(
+      'select 1 from "bills" where "household_id" = ? and "deleted_at" is null order by "id" for share',
+      [source.id],
+      'all',
+      ctx,
+    );
+    await conn.execute(
+      'select 1 from "categories" where "household_id" = ? order by "id" for share',
+      [source.id],
+      'all',
+      ctx,
+    );
+    const copies: HouseholdCopyDto[] = [];
+    for (const member of members) {
+      const householdId = await copyHouseholdForMember(txEm, source, member);
+      copies.push({ user_id: member.user_id, household_id: householdId });
+    }
+    return copies;
   }
 
   private async softDeleteRow(txEm: EntityManager, hid: string): Promise<void> {

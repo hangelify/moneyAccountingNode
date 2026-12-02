@@ -131,7 +131,7 @@ export class HouseholdController {
   @ApiOkResponse({ type: DeleteHouseholdResponseDto })
   @ApiConflictResponse({
     description:
-      'reason household_has_members: other members must be removed first; reason last_household: the caller would be left without a household',
+      'reason last_household: the caller would be left without a household',
   })
   @ApiParam({ name: 'hid', description: 'Household ID' })
   async deleteHousehold(

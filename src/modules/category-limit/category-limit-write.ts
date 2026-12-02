@@ -74,13 +74,14 @@ function loadVersions(
   today: string,
 ): Promise<CategoryLimit[]> {
   // The earliest start any period type can give: older versions ended
-  // before it and are history.
+  // before it and are history. One ending exactly on it is still loaded: a
+  // limit set after expiry marks its last period (HAN-157).
   const earliestStart = limitPeriodStart(LimitPeriodType.YEARLY, today);
   return tx.find(
     CategoryLimit,
     {
       category: categoryId,
-      $or: [{ effective_to: null }, { effective_to: { $gt: earliestStart } }],
+      $or: [{ effective_to: null }, { effective_to: { $gte: earliestStart } }],
     },
     { orderBy: { effective_from: 'asc' }, refresh: true },
   );
@@ -197,6 +198,8 @@ export async function writeCategoryLimit(
   );
   // A limit set after the old one expired starts from zero, even when the
   // new version starts in the past and would chain to the old one (HAN-157).
+  // The `set` guard is deliberate: without an insert `restartStop` would
+  // return null anyway.
   const restart =
     change.kind === 'set' ? restartStop(versions, plan, opts.today) : null;
   if (restart) {

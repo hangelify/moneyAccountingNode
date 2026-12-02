@@ -318,6 +318,28 @@ describe('restartStop', () => {
     });
   });
 
+  it('amount changed at the period boundary, removed, quarterly set later → stop on September', () => {
+    const versions = [
+      v('a', MONTHLY, 100, ['2026-01-01', '2026-10-01']),
+      v('b', MONTHLY, 150, ['2026-10-01', '2026-12-01']),
+    ];
+    expect(stopFor(versions, set(QUARTERLY, 300), '2026-12-05')).toEqual({
+      period_type: MONTHLY,
+      period_start: '2026-09-01',
+    });
+  });
+
+  it('amount changed at the year start, removed, yearly set later → stop on December', () => {
+    const versions = [
+      v('a', MONTHLY, 100, ['2025-06-01', '2026-01-01']),
+      v('b', MONTHLY, 150, ['2026-01-01', '2026-04-01']),
+    ];
+    expect(stopFor(versions, set(YEARLY, 1200), '2026-11-20')).toEqual({
+      period_type: MONTHLY,
+      period_start: '2025-12-01',
+    });
+  });
+
   it('removed limit still in force → null', () => {
     const versions = [v('a', MONTHLY, 100, ['2026-01-01', '2026-12-01'])];
     expect(stopFor(versions, set(QUARTERLY, 300), '2026-11-20')).toBeNull();

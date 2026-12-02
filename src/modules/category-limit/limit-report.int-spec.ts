@@ -972,7 +972,37 @@ describe('limits report (PostgreSQL)', () => {
 
       expect(
         row(await report(hid, QUARTERLY, '2026-11-15'), cat),
-      ).toMatchObject({ carried_in: 0 });
+      ).toMatchObject({ carried_in: 0, carried_from: null });
+      expect(await stopsOf(cat)).toContainEqual({
+        period_type: MONTHLY,
+        period_start: '2026-09-01',
+        created_by_id: userId,
+      });
+    });
+
+    it('amount changed in October, removed on 15.11, quarterly set on 05.12: Q4 starts from zero', async () => {
+      const hid = await household();
+      const cat = await category(hid);
+      await limit(cat, MONTHLY, 100, '2026-09-05');
+      await bill(hid, '2026-09-10', [[cat, 30]]);
+      await limits.update(
+        hid,
+        userId,
+        cat,
+        { period_type: MONTHLY, amount: 150 },
+        at('2026-10-10'),
+      );
+      await limits.remove(hid, userId, cat, at('2026-11-15'));
+      await limit(cat, QUARTERLY, 300, '2026-12-05');
+
+      expect(
+        row(await report(hid, QUARTERLY, '2026-11-15'), cat),
+      ).toMatchObject({ carried_in: 0, carried_from: null });
+      expect(await stopsOf(cat)).toContainEqual({
+        period_type: MONTHLY,
+        period_start: '2026-09-01',
+        created_by_id: userId,
+      });
     });
 
     it('removed on 15.11, quarterly set on 20.11: Q4 carries September', async () => {

@@ -102,9 +102,11 @@ export interface RestartStop {
 
 /**
  * The mark a `set` must leave so a limit set after the old one expired
- * starts from zero (HAN-157): when no version covers `today` and the plan
- * closes a version `u` at the new start S, the period of `u` ending on S.
- * `versions` are the ones `plan` was made from; null when nothing to mark.
+ * starts from zero (HAN-157): when no version covers `today`, the period of
+ * the version `u` in force on S − 1 (S: the new version's start) that ends
+ * on S. `u` is taken from `versions` (the ones `plan` was made from), not
+ * from `plan.update`: after an amount or type change `u` may already end on
+ * S, and the plan then leaves it alone. Null when nothing to mark.
  */
 export function restartStop(
   versions: LimitVersion[],
@@ -112,15 +114,16 @@ export function restartStop(
   today: string,
 ): RestartStop | null {
   if (!plan.insert) return null;
-  const covers = (x: LimitVersion): boolean =>
-    x.effective_from <= today &&
-    (x.effective_to === null || x.effective_to > today);
-  if (versions.some(covers)) return null;
-  const closed = new Set(plan.update.map((x) => x.id));
-  const u = versions.find((x) => closed.has(x.id));
-  if (!u) return null;
+  const inForceOn =
+    (day: string) =>
+    (x: LimitVersion): boolean =>
+      x.effective_from <= day &&
+      (x.effective_to === null || x.effective_to > day);
+  if (versions.some(inForceOn(today))) return null;
   const start = plan.insert.effective_from;
   const dayBefore = addDays(start, -1);
+  const u = versions.find(inForceOn(dayBefore));
+  if (!u) return null;
   // Overlapping periods break the chain anyway.
   if (limitPeriodEnd(u.period_type, dayBefore) !== start) return null;
   return {

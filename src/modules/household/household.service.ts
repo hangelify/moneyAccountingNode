@@ -6,9 +6,15 @@ import {
   ConflictException,
   GoneException,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@mikro-orm/nestjs';
-import { EntityRepository, EntityManager, LockMode } from '@mikro-orm/core';
+import {
+  DeadlockException,
+  EntityRepository,
+  EntityManager,
+  LockMode,
+} from '@mikro-orm/core';
 import { createHash, randomBytes } from 'crypto';
 import { Household } from '../../entities/household.entity';
 import { HouseholdMember } from '../../entities/household-member.entity';
@@ -31,10 +37,29 @@ import {
 import { normalizeEmail } from '../../common/transforms/normalize-email';
 import { HOUSEHOLD_LIMITS, type HouseholdLimits } from './household-limits.env';
 import { countLiveMemberships, lockUserHouseholds } from './household-locks';
+import {
+  DeleteHouseholdResponseDto,
+  HouseholdCopyDto,
+} from './dto/delete-household-response.dto';
+import { buildCopyMaps, copyHouseholdForMember } from './household-copy';
 import { CategoryDefaultsService } from '../category';
+
+/** Attempts of a household delete that Postgres picked as a deadlock victim. */
+const DELETE_ATTEMPTS = 3;
+
+/** ORM calls throw DeadlockException; raw `execute` throws the pg error. */
+function isDeadlock(err: unknown): boolean {
+  return (
+    err instanceof DeadlockException ||
+    (typeof err === 'object' &&
+      err !== null &&
+      (err as { code?: unknown }).code === '40P01')
+  );
+}
 
 @Injectable()
 export class HouseholdService {
+  private readonly logger = new Logger(HouseholdService.name);
   private readonly frontendUrl: string;
 
   constructor(
@@ -216,39 +241,186 @@ export class HouseholdService {
   }
 
   /**
-   * Soft-deletes a household of `ownerId`. Refused while anyone else is a
-   * member (HAN-145 will give them a copy) and when it is the owner's last
-   * live household.
+   * Deletes a household of `ownerId`. Solo: soft-deletes it. One other
+   * member: hands it over. More: soft-deletes it after copying it for each
+   * other member. Refused when it is the owner's last live household.
+   * A writer locking several bills out of id order can deadlock with the
+   * copy snapshot; Postgres aborts one side, and the delete is retried.
    */
-  async softDeleteHousehold(hid: string, ownerId: string): Promise<void> {
-    await this.em.transactional(async (txEm) => {
-      await lockUserHouseholds(txEm, ownerId);
-      // FOR UPDATE waits for an invite being accepted into this household
-      // (it holds FOR SHARE), so the member count below is final.
-      const household = await txEm.findOne(
-        Household,
-        { id: hid, deleted_at: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
-      );
-      if (!household) throw new NotFoundException(`Household ${hid} not found`);
-
-      const members = await txEm.count(HouseholdMember, {
-        household: { id: hid },
-      });
-      if (members > 1) {
-        throw new ConflictException({
-          message: 'Remove the other members before deleting this household',
-          reason: 'household_has_members',
-        });
+  async softDeleteHousehold(
+    hid: string,
+    ownerId: string,
+  ): Promise<DeleteHouseholdResponseDto> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.deleteOnce(hid, ownerId);
+      } catch (err) {
+        if (attempt >= DELETE_ATTEMPTS || !isDeadlock(err)) throw err;
+        this.logger.warn(
+          `Deleting household ${hid} deadlocked (attempt ${String(attempt)} of ${String(DELETE_ATTEMPTS)}), retrying`,
+        );
       }
+    }
+  }
+
+  private deleteOnce(
+    hid: string,
+    ownerId: string,
+  ): Promise<DeleteHouseholdResponseDto> {
+    return this.em.transactional(async (txEm) => {
+      await lockUserHouseholds(txEm, ownerId);
+      const locked = await this.lockForDelete(txEm, hid);
+
       if ((await countLiveMemberships(txEm, ownerId)) <= 1) {
         throw new ConflictException({
           message: 'The last household cannot be deleted',
           reason: 'last_household',
         });
       }
-      household.deleted_at = new Date();
+      const others = locked.members.filter((m) => m.user_id !== ownerId);
+      const [only] = others;
+      if (only && others.length === 1) {
+        await this.transferHousehold(txEm, hid, ownerId, only.user_id);
+        return {
+          outcome: 'transferred',
+          transferred_to: only.user_id,
+          copies: [],
+        };
+      }
+      if (others.length > 0) {
+        const copies = await this.copyForMembers(txEm, locked, others);
+        await this.softDeleteRow(txEm, hid);
+        return { outcome: 'copied', transferred_to: null, copies };
+      }
+      await this.softDeleteRow(txEm, hid);
+      return { outcome: 'deleted', transferred_to: null, copies: [] };
     });
+  }
+
+  /**
+   * Hands the household to its only other member: they become owner, the old
+   * owner's membership goes, and every pending invite is revoked (an invite
+   * issued by the old owner must not outlive their access).
+   */
+  private async transferHousehold(
+    txEm: EntityManager,
+    hid: string,
+    ownerId: string,
+    newOwnerId: string,
+  ): Promise<void> {
+    const conn = txEm.getConnection();
+    const ctx: unknown = txEm.getTransactionContext();
+    await conn.execute(
+      `update "household_members" set "role" = 'owner' where "household_id" = ? and "user_id" = ?`,
+      [hid, newOwnerId],
+      'run',
+      ctx,
+    );
+    await conn.execute(
+      'delete from "household_members" where "household_id" = ? and "user_id" = ?',
+      [hid, ownerId],
+      'run',
+      ctx,
+    );
+    await conn.execute(
+      `update "household_invites" set "status" = 'revoked' where "household_id" = ? and "status" = 'pending'`,
+      [hid],
+      'run',
+      ctx,
+    );
+  }
+
+  /**
+   * Gives every member in `members` (ascending user_id) their own copy of the
+   * household. Bills and categories are locked FOR SHARE first, so edits of
+   * existing rows either finished before or wait for the whole copy; the
+   * rows to copy are then picked once, so every copy holds the same rows.
+   */
+  private async copyForMembers(
+    txEm: EntityManager,
+    source: { id: string; name: string; currency: Currency },
+    members: { user_id: string; display_name: string | null }[],
+  ): Promise<HouseholdCopyDto[]> {
+    const conn = txEm.getConnection();
+    const ctx: unknown = txEm.getTransactionContext();
+    await conn.execute(
+      'select 1 from "bills" where "household_id" = ? and "deleted_at" is null order by "id" for share',
+      [source.id],
+      'all',
+      ctx,
+    );
+    await conn.execute(
+      'select 1 from "categories" where "household_id" = ? order by "id" for share',
+      [source.id],
+      'all',
+      ctx,
+    );
+    const maps = await buildCopyMaps(txEm, source);
+    const copies: HouseholdCopyDto[] = [];
+    for (const member of members) {
+      const householdId = await copyHouseholdForMember(txEm, maps, member);
+      copies.push({ user_id: member.user_id, household_id: householdId });
+    }
+    return copies;
+  }
+
+  private async softDeleteRow(txEm: EntityManager, hid: string): Promise<void> {
+    await txEm
+      .getConnection()
+      .execute(
+        'update "households" set "deleted_at" = now() where "id" = ?',
+        [hid],
+        'run',
+        txEm.getTransactionContext(),
+      );
+  }
+
+  /**
+   * Locks, in a fixed order, everything a delete decides on: pending invites
+   * (an accept would add a member), the household row (FOR NO KEY UPDATE, so
+   * bill inserts taking FOR KEY SHARE are not blocked) and its members.
+   * Call after `lockUserHouseholds`.
+   */
+  private async lockForDelete(
+    txEm: EntityManager,
+    hid: string,
+  ): Promise<{
+    id: string;
+    name: string;
+    currency: Currency;
+    members: {
+      user_id: string;
+      role: 'owner' | 'member';
+      display_name: string | null;
+    }[];
+  }> {
+    const conn = txEm.getConnection();
+    const ctx: unknown = txEm.getTransactionContext();
+    await conn.execute(
+      `select "id" from "household_invites" where "household_id" = ? and "status" = 'pending' order by "id" for update`,
+      [hid],
+      'all',
+      ctx,
+    );
+    const rows = (await conn.execute(
+      'select "id", "name", "currency" from "households" where "id" = ? and "deleted_at" is null for no key update',
+      [hid],
+      'all',
+      ctx,
+    )) as { id: string; name: string; currency: Currency }[];
+    const household = rows[0];
+    if (!household) throw new NotFoundException(`Household ${hid} not found`);
+    const members = (await conn.execute(
+      'select "user_id", "role", "display_name" from "household_members" where "household_id" = ? order by "user_id" for update',
+      [hid],
+      'all',
+      ctx,
+    )) as {
+      user_id: string;
+      role: 'owner' | 'member';
+      display_name: string | null;
+    }[];
+    return { ...household, members };
   }
 
   // Invites are bound to an email address, so both ends must have proven
@@ -278,6 +450,18 @@ export class HouseholdService {
         { lockMode: LockMode.PESSIMISTIC_WRITE },
       );
       if (!household) throw new NotFoundException(`Household ${hid} not found`);
+      // Re-checked under the lock: a transfer that committed meanwhile took
+      // the inviter's ownership away.
+      const owner = await txEm.findOne(HouseholdMember, {
+        household: { id: hid },
+        user: { id: inviter.id },
+        role: 'owner',
+      });
+      if (!owner) {
+        throw new ForbiddenException(
+          'Only the household owner can perform this action',
+        );
+      }
 
       const active = await txEm.count(HouseholdInvite, {
         household: { id: hid },
@@ -385,7 +569,7 @@ export class HouseholdService {
 
       await this.assertBelowHouseholdLimit(txEm, user.id);
 
-      // FOR SHARE: a concurrent delete (FOR UPDATE) either waits for this
+      // FOR SHARE: a concurrent delete (FOR NO KEY UPDATE) either waits for this
       // join and then sees the new member, or wins and this join is refused.
       // It does not conflict with the FOR KEY SHARE of bill inserts.
       const live = (await txEm
@@ -446,20 +630,26 @@ export class HouseholdService {
     requesterId: string,
     targetUserId: string,
   ): Promise<void> {
-    const requester = await this.memberRepo.findOne({
-      household: { id: hid },
-      user: { id: requesterId },
-    });
-    if (!requester) throw new ForbiddenException();
-
-    if (requester.role !== 'owner' && requesterId !== targetUserId) {
-      throw new ForbiddenException('Members can only remove themselves');
-    }
-
     await this.em.transactional(async (txEm) => {
       // Leaving changes the target's household count: same lock as create,
       // accept and delete, so no user is left without a household.
       await lockUserHouseholds(txEm, targetUserId);
+      const rows = await this.lockMemberRows(
+        txEm,
+        hid,
+        requesterId,
+        targetUserId,
+      );
+      const requester = rows.find((r) => r.user_id === requesterId);
+      if (!requester) throw new ForbiddenException();
+      if (requester.role !== 'owner' && requesterId !== targetUserId) {
+        throw new ForbiddenException('Members can only remove themselves');
+      }
+      if (!rows.some((r) => r.user_id === targetUserId)) {
+        throw new NotFoundException(
+          `User ${targetUserId} is not a member of this household`,
+        );
+      }
 
       if (requester.role === 'owner' && requesterId === targetUserId) {
         const owners = await txEm.find(
@@ -472,15 +662,6 @@ export class HouseholdService {
             'Cannot remove the last owner of a household',
           );
         }
-      } else {
-        const target = await txEm.findOne(HouseholdMember, {
-          household: { id: hid },
-          user: { id: targetUserId },
-        });
-        if (!target)
-          throw new NotFoundException(
-            `User ${targetUserId} is not a member of this household`,
-          );
       }
 
       const lastHousehold =
@@ -501,6 +682,39 @@ export class HouseholdService {
       if (lastHousehold)
         await this.insertHousehold(txEm, targetUserId, 'Personal');
     });
+  }
+
+  /**
+   * Locks the two members' rows of a live household and returns them.
+   * Rights are read from the locked rows, in user_id order like the delete:
+   * a transfer that committed meanwhile (the leaver became the owner) is
+   * seen here. A delete that committed meanwhile keeps the member rows (and
+   * may have given them copies): the household is gone, not left.
+   */
+  private async lockMemberRows(
+    txEm: EntityManager,
+    hid: string,
+    requesterId: string,
+    targetUserId: string,
+  ): Promise<{ user_id: string; role: 'owner' | 'member' }[]> {
+    const conn = txEm.getConnection();
+    const ctx: unknown = txEm.getTransactionContext();
+    const rows = (await conn.execute(
+      'select "user_id", "role" from "household_members" where "household_id" = ? and "user_id" in (?, ?) order by "user_id" for update',
+      [hid, requesterId, targetUserId],
+      'all',
+      ctx,
+    )) as { user_id: string; role: 'owner' | 'member' }[];
+    const live = (await conn.execute(
+      'select 1 from "households" where "id" = ? and "deleted_at" is null',
+      [hid],
+      'all',
+      ctx,
+    )) as unknown[];
+    if (live.length === 0) {
+      throw new NotFoundException(`Household ${hid} not found`);
+    }
+    return rows;
   }
 
   private toDto(

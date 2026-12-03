@@ -8,7 +8,10 @@ import {
   resetThrottling,
   TestUser,
 } from './utils/app';
-import type { HouseholdResponseDto } from '../src/modules/household';
+import type {
+  DeleteHouseholdOutcome,
+  HouseholdResponseDto,
+} from '../src/modules/household';
 import {
   CategoryDefaultsService,
   DEFAULT_CATEGORY_TREE,
@@ -16,6 +19,8 @@ import {
 } from '../src/modules/category';
 
 // HAN-22: creating and deleting households.
+const DELETED: { outcome: DeleteHouseholdOutcome } = { outcome: 'deleted' };
+
 describe('Household lifecycle (e2e)', () => {
   let app: NestExpressApplication;
 
@@ -164,10 +169,15 @@ describe('Household lifecycle (e2e)', () => {
       const user = await registerUser(app, 'limit-free');
       const [first] = await fillUpTo(user, 5);
 
-      await http()
+      const res = await http()
         .delete(`/households/${String(first)}`)
         .set('Authorization', auth(user))
-        .expect(204);
+        .expect(200);
+      expect(res.body).toEqual({
+        outcome: DELETED.outcome,
+        transferred_to: null,
+        copies: [],
+      });
       await createHousehold(user, { name: 'Again' });
     });
 
@@ -206,18 +216,6 @@ describe('Household lifecycle (e2e)', () => {
       expect(await listHouseholds(user)).toHaveLength(1);
     });
 
-    it('rejects deleting a household with other members', async () => {
-      const owner = await registerUser(app, 'del-shared');
-      const member = await registerUser(app, 'del-shared-member');
-      await createHousehold(owner, { name: 'Spare' });
-      expect((await join(owner, owner.householdId, member)).status).toBe(204);
-
-      const res = await del(owner, owner.householdId).expect(409);
-      expect((res.body as { reason: string }).reason).toBe(
-        'household_has_members',
-      );
-    });
-
     it('forbids a member from deleting', async () => {
       const owner = await registerUser(app, 'del-owner');
       const member = await registerUser(app, 'del-member');
@@ -230,7 +228,12 @@ describe('Household lifecycle (e2e)', () => {
       const user = await registerUser(app, 'del-ok');
       const spare = await createHousehold(user, { name: 'Spare' });
 
-      await del(user, spare.id).expect(204);
+      const res = await del(user, spare.id).expect(200);
+      expect(res.body).toEqual({
+        outcome: DELETED.outcome,
+        transferred_to: null,
+        copies: [],
+      });
 
       expect((await listHouseholds(user)).map((h) => h.id)).toEqual([
         user.householdId,
@@ -246,7 +249,7 @@ describe('Household lifecycle (e2e)', () => {
       const b = await registerUser(app, 'del-count-b');
       expect((await join(b, b.householdId, a)).status).toBe(204);
 
-      await del(a, a.householdId).expect(204);
+      await del(a, a.householdId).expect(200);
       expect((await listHouseholds(a)).map((h) => h.id)).toEqual([
         b.householdId,
       ]);
@@ -410,7 +413,7 @@ describe('Household lifecycle (e2e)', () => {
       await http()
         .delete(`/households/${gone.id}`)
         .set('Authorization', auth(user))
-        .expect(204);
+        .expect(200);
 
       expect((await list(user)).map((h) => h.id)).toEqual([user.householdId]);
     });
@@ -539,7 +542,7 @@ describe('Household lifecycle (e2e)', () => {
       await http()
         .delete(`/households/${member.householdId}`)
         .set('Authorization', auth(member))
-        .expect(204);
+        .expect(200);
       return { owner, member };
     }
 

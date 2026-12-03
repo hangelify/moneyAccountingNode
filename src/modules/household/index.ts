@@ -9,6 +9,7 @@ export type {
   InviteListItemDto,
   InviteResponseDto,
 } from './dto/household-response.dto';
+export type { DeleteHouseholdOutcome } from './dto/delete-household-response.dto';
 export type { HouseholdContext } from './guards/household-member.guard';
 export { CurrentHousehold } from './decorators/current-household.decorator';
 export { CreateInviteDto } from './dto/create-invite.dto';

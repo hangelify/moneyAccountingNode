@@ -81,6 +81,7 @@ Linear: [HAN-22](https://linear.app/hangelify/issue/HAN-22) · эпик HAN-21 �
   - иначе `deleted_at = now()`.
 - Членства и приглашения не трогаем: удалённый бюджет отсекает `findHouseholdRole`, приглашение отвечает 410
   `household_deleted`.
+- 409 `household_has_members` снят в HAN-159 (передача или копии).
 
 ### Своё имя
 

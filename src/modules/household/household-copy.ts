@@ -323,12 +323,12 @@ export async function copyHouseholdForMember(
   if (!txEm.isInTransaction()) {
     throw new Error('copyHouseholdForMember needs a transaction');
   }
-  const { source } = maps;
+  const { id: sourceId, name, currency } = maps.source;
   const [created] = await exec<{ id: string }>(
     txEm,
-    `insert into households (name, currency, created_by)
-     values (coalesce(nullif(trim(?::text), ''), ?), ?, ?) returning id`,
-    [member.display_name, source.name, source.currency, member.user_id],
+    `insert into households (name, currency, created_by, copied_from_id)
+     values (coalesce(nullif(trim(?::text), ''), ?), ?, ?, ?) returning id`,
+    [member.display_name, name, currency, member.user_id, sourceId],
   );
   if (!created) throw new Error('household insert returned no row');
   const newId = created.id;
@@ -342,7 +342,7 @@ export async function copyHouseholdForMember(
     await exec(txEm, `update map_${table} set new_id = gen_random_uuid()`);
   }
   for (const table of COPY_ORDER) {
-    const { query, params } = copyStatement(table, source.id, newId);
+    const { query, params } = copyStatement(table, sourceId, newId);
     await exec(txEm, query, params);
   }
   return newId;

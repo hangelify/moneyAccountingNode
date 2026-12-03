@@ -109,6 +109,18 @@ describe('Household lifecycle (e2e)', () => {
       expect(names).toEqual(DEFAULT_CATEGORY_TREE.map((n) => n.name).sort());
     });
 
+    // HAN-163: only a copy made on a shared delete has a source.
+    it('creates a household that is no copy', async () => {
+      const user = await registerUser(app, 'create-no-copy');
+      const created = await createHousehold(user, { name: 'Fresh' });
+      expect(created).toHaveProperty('copied_from', null);
+
+      const listed = (await listHouseholds(user)).find(
+        (h) => h.id === created.id,
+      );
+      expect(listed).toHaveProperty('copied_from', null);
+    });
+
     it("uses the given currency, else the user's", async () => {
       const user = await registerUser(app, 'create-currency');
       expect(

@@ -52,6 +52,15 @@ export class HouseholdResponseDto {
     description: "The caller's role in this household",
   })
   role!: 'owner' | 'member';
+
+  @ApiProperty({
+    type: String,
+    format: 'uuid',
+    nullable: true,
+    description:
+      'The household this one was copied from when its owner deleted a shared household; null otherwise',
+  })
+  copied_from!: string | null;
 }
 
 export class HouseholdListItemDto extends HouseholdResponseDto {

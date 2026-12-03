@@ -322,11 +322,21 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     sourceIds.add(s.x);
     for (const id of await ids(copyId)) expect(sourceIds.has(id)).toBe(false);
 
-    const h = await one<{ name: string; currency: string; created_by: string }>(
-      `select name, currency, created_by from households where id = ?`,
+    const h = await one<{
+      name: string;
+      currency: string;
+      created_by: string;
+      copied_from_id: string | null;
+    }>(
+      `select name, currency, created_by, copied_from_id from households where id = ?`,
       [copyId],
     );
-    expect(h).toEqual({ name: 'Mine', currency: 'EUR', created_by: s.b });
+    expect(h).toEqual({
+      name: 'Mine',
+      currency: 'EUR',
+      created_by: s.b,
+      copied_from_id: s.h,
+    });
     const members = await sql<
       { user_id: string; role: string; display_name: string | null }[]
     >(
@@ -504,6 +514,34 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
       category_limits: 0,
       category_limit_carry_stops: 0,
     });
+  });
+
+  // HAN-163: a copy remembers its nearest source.
+  it('points a copy of a copy at the nearest source', async () => {
+    const a = await user();
+    const h = await household(a);
+    const b = await member(h, 'Mine');
+
+    const first = await copy(h, b, 'A');
+    const second = await copy(first, b, 'B');
+
+    expect(
+      await one(`select copied_from_id from households where id = ?`, [second]),
+    ).toEqual({ copied_from_id: first });
+  });
+
+  it('nulls copied_from_id when the source row is removed', async () => {
+    const a = await user();
+    const h = await household(a);
+    const b = await member(h, 'Mine');
+    const c = await copy(h, b, 'Mine');
+
+    await sql(`delete from household_members where household_id = ?`, [h]);
+    await sql(`delete from households where id = ?`, [h]);
+
+    expect(
+      await one(`select copied_from_id from households where id = ?`, [c]),
+    ).toEqual({ copied_from_id: null });
   });
 
   it('copies twice from one set of maps', async () => {

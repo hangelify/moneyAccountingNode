@@ -136,6 +136,7 @@ export class HouseholdService {
               h.currency,
               m.role,
               h.created_at,
+              h.copied_from_id as copied_from,
               (select count(*) from household_members m2
                 where m2.household_id = h.id)::int as member_count,
               (select count(*) from bills b
@@ -731,6 +732,7 @@ export class HouseholdService {
       created_at: h.created_at,
       member_count: memberCount,
       role,
+      copied_from: h.copied_from?.id ?? null,
     };
   }
 }

@@ -4035,6 +4035,23 @@
       "name": "households",
       "schema": "public",
       "columns": {
+        "copied_from_id": {
+          "name": "copied_from_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamptz(6)",
@@ -4269,6 +4286,18 @@
       "checks": [],
       "triggers": [],
       "foreignKeys": {
+        "households_copied_from_id_fkey": {
+          "columnNames": [
+            "copied_from_id"
+          ],
+          "constraintName": "households_copied_from_id_fkey",
+          "localTableName": "public.households",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.households",
+          "deleteRule": "set null"
+        },
         "households_created_by_fkey": {
           "columnNames": [
             "created_by"

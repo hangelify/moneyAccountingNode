@@ -168,6 +168,15 @@ describe('Shared household delete (e2e)', () => {
         .set('Authorization', auth(member))
         .expect(200);
       expect(got.body).toMatchObject({ role: 'owner', member_count: 1 });
+      // HAN-163: a handed-over household keeps its id and is no copy.
+      expect(got.body).toHaveProperty('copied_from', null);
+      const list = await http()
+        .get('/households')
+        .set('Authorization', auth(member))
+        .expect(200);
+      expect(
+        (list.body as { id: string }[]).find((x) => x.id === hid),
+      ).toHaveProperty('copied_from', null);
       await http().get(h).set('Authorization', auth(owner)).expect(403);
       const bills = await http()
         .get(`${h}/bills`)
@@ -264,6 +273,7 @@ describe('Shared household delete (e2e)', () => {
       name: string;
       role: string;
       member_count: number;
+      copied_from: string | null;
     }
 
     const households = async (user: TestUser): Promise<ListItem[]> =>
@@ -493,6 +503,10 @@ describe('Shared household delete (e2e)', () => {
           name,
           role: 'owner',
           member_count: 1,
+          copied_from: s.hid,
+        });
+        expect(await get(user, `/households/${hid}`)).toMatchObject({
+          copied_from: s.hid,
         });
         expect(await capture(user, hid)).toEqual(before);
         expect(await suggested(user, hid)).toEqual(pairsBefore);

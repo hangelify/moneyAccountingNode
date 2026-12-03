@@ -125,8 +125,10 @@ Owner проверяется как сейчас (`assertOwner`, 403). Всё н
 1. Новый бюджет: `name = coalesce(M.display_name, h.name)`, `currency = h.currency`, `created_by = M`,
    `created_at = now()`. Членство: M, `role = 'owner'`, `display_name = null`, `joined_at = now()`.
    **Категории по умолчанию не сидируются** (`insertHousehold` не использовать — он сидирует).
-2. Таблицы соответствия (`create temp table … on commit drop`, после каждого участника — `drop`/`truncate`):
-   `old_id → new_id = gen_random_uuid()` для categories, sub_categories, markets, bills. Генерируются **до**
+2. Таблицы соответствия (`create temp table … on commit drop`) `old_id → new_id` для categories, sub_categories,
+   markets, bills заполняются **один раз на удаление, одним запросом** (CTE с `insert` — один снимок; подкатегории —
+   `category_id in (select id from categories where household_id = ?)`), так что все копии содержат одни и те же
+   строки. Для каждого участника только `update map_x set new_id = gen_random_uuid()`. Новые id генерируются **до**
    вставок, поэтому все ссылки (включая `duplicate_of_id` внутри `bills`) пишутся сразу новыми id одним запросом —
    FK `NOT DEFERRABLE` проверяется в конце оператора, check дубликатов выполняется на вставленной строке.
 3. Копирование, все колонки как в исходнике, кроме id/`household_id`/ссылок через соответствие:

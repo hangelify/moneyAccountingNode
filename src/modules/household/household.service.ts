@@ -6,6 +6,7 @@ import {
   ConflictException,
   GoneException,
   BadRequestException,
+  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@mikro-orm/nestjs';
 import {
@@ -40,7 +41,7 @@ import {
   DeleteHouseholdResponseDto,
   HouseholdCopyDto,
 } from './dto/delete-household-response.dto';
-import { copyHouseholdForMember } from './household-copy';
+import { buildCopyMaps, copyHouseholdForMember } from './household-copy';
 import { CategoryDefaultsService } from '../category';
 
 /** Attempts of a household delete that Postgres picked as a deadlock victim. */
@@ -58,6 +59,7 @@ function isDeadlock(err: unknown): boolean {
 
 @Injectable()
 export class HouseholdService {
+  private readonly logger = new Logger(HouseholdService.name);
   private readonly frontendUrl: string;
 
   constructor(
@@ -254,6 +256,9 @@ export class HouseholdService {
         return await this.deleteOnce(hid, ownerId);
       } catch (err) {
         if (attempt >= DELETE_ATTEMPTS || !isDeadlock(err)) throw err;
+        this.logger.warn(
+          `Deleting household ${hid} deadlocked (attempt ${String(attempt)} of ${String(DELETE_ATTEMPTS)}), retrying`,
+        );
       }
     }
   }
@@ -328,7 +333,8 @@ export class HouseholdService {
   /**
    * Gives every member in `members` (ascending user_id) their own copy of the
    * household. Bills and categories are locked FOR SHARE first, so edits of
-   * existing rows either finished before or wait for the whole copy.
+   * existing rows either finished before or wait for the whole copy; the
+   * rows to copy are then picked once, so every copy holds the same rows.
    */
   private async copyForMembers(
     txEm: EntityManager,
@@ -349,9 +355,10 @@ export class HouseholdService {
       'all',
       ctx,
     );
+    const maps = await buildCopyMaps(txEm, source);
     const copies: HouseholdCopyDto[] = [];
     for (const member of members) {
-      const householdId = await copyHouseholdForMember(txEm, source, member);
+      const householdId = await copyHouseholdForMember(txEm, maps, member);
       copies.push({ user_id: member.user_id, household_id: householdId });
     }
     return copies;
@@ -627,17 +634,12 @@ export class HouseholdService {
       // Leaving changes the target's household count: same lock as create,
       // accept and delete, so no user is left without a household.
       await lockUserHouseholds(txEm, targetUserId);
-      // Rights are read from the locked rows, in user_id order like the
-      // delete: a transfer that committed meanwhile (the leaver became the
-      // owner) is seen here.
-      const rows = (await txEm
-        .getConnection()
-        .execute(
-          'select "user_id", "role" from "household_members" where "household_id" = ? and "user_id" in (?, ?) order by "user_id" for update',
-          [hid, requesterId, targetUserId],
-          'all',
-          txEm.getTransactionContext(),
-        )) as { user_id: string; role: 'owner' | 'member' }[];
+      const rows = await this.lockMemberRows(
+        txEm,
+        hid,
+        requesterId,
+        targetUserId,
+      );
       const requester = rows.find((r) => r.user_id === requesterId);
       if (!requester) throw new ForbiddenException();
       if (requester.role !== 'owner' && requesterId !== targetUserId) {
@@ -680,6 +682,39 @@ export class HouseholdService {
       if (lastHousehold)
         await this.insertHousehold(txEm, targetUserId, 'Personal');
     });
+  }
+
+  /**
+   * Locks the two members' rows of a live household and returns them.
+   * Rights are read from the locked rows, in user_id order like the delete:
+   * a transfer that committed meanwhile (the leaver became the owner) is
+   * seen here. A delete that committed meanwhile keeps the member rows (and
+   * may have given them copies): the household is gone, not left.
+   */
+  private async lockMemberRows(
+    txEm: EntityManager,
+    hid: string,
+    requesterId: string,
+    targetUserId: string,
+  ): Promise<{ user_id: string; role: 'owner' | 'member' }[]> {
+    const conn = txEm.getConnection();
+    const ctx: unknown = txEm.getTransactionContext();
+    const rows = (await conn.execute(
+      'select "user_id", "role" from "household_members" where "household_id" = ? and "user_id" in (?, ?) order by "user_id" for update',
+      [hid, requesterId, targetUserId],
+      'all',
+      ctx,
+    )) as { user_id: string; role: 'owner' | 'member' }[];
+    const live = (await conn.execute(
+      'select 1 from "households" where "id" = ? and "deleted_at" is null',
+      [hid],
+      'all',
+      ctx,
+    )) as unknown[];
+    if (live.length === 0) {
+      throw new NotFoundException(`Household ${hid} not found`);
+    }
+    return rows;
   }
 
   private toDto(

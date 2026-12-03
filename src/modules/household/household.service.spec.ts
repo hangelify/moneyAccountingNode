@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   ConflictException,
   NotFoundException,
+  Logger,
 } from '@nestjs/common';
 import { EntityRepository, EntityManager } from '@mikro-orm/core';
 import { HouseholdService } from './household.service';
@@ -192,13 +193,13 @@ describe('HouseholdService', () => {
       const { service, em } = makeService();
       // The locked membership rows: the requester is the owner.
       (em.getConnection as jest.Mock).mockReturnValue({
-        execute: jest.fn((query: string) =>
-          Promise.resolve(
-            query.includes('"household_members"')
-              ? [{ user_id: userId, role: 'owner' }]
-              : [],
-          ),
-        ),
+        execute: jest.fn((query: string) => {
+          if (query.includes('"household_members"')) {
+            return Promise.resolve([{ user_id: userId, role: 'owner' }]);
+          }
+          // The household is live.
+          return Promise.resolve(query.includes('"households"') ? [{}] : []);
+        }),
       });
       (em.find as jest.Mock).mockResolvedValue([
         { role: 'owner', user: { id: userId } },
@@ -208,6 +209,57 @@ describe('HouseholdService', () => {
         service.removeMember(hid, userId, userId),
       ).rejects.toBeInstanceOf(ConflictException);
     });
+  });
+});
+
+describe('HouseholdService.softDeleteHousehold retry', () => {
+  const deadlock = Object.assign(new Error('deadlock detected'), {
+    code: '40P01',
+  });
+  const done = { outcome: 'deleted', transferred_to: null, copies: [] };
+
+  function withAttempts(...results: (Error | typeof done)[]): {
+    service: HouseholdService;
+    attempt: jest.Mock;
+    warn: jest.SpyInstance;
+  } {
+    const { service } = makeService();
+    const attempt = jest.fn();
+    for (const r of results) {
+      if (r instanceof Error) attempt.mockRejectedValueOnce(r);
+      else attempt.mockResolvedValueOnce(r);
+    }
+    (service as unknown as { deleteOnce: jest.Mock }).deleteOnce = attempt;
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    return { service, attempt, warn };
+  }
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('retries two deadlocks and succeeds on the third attempt', async () => {
+    const { service, attempt, warn } = withAttempts(deadlock, deadlock, done);
+    await expect(service.softDeleteHousehold(hid, userId)).resolves.toBe(done);
+    expect(attempt).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenLastCalledWith(
+      expect.stringContaining(`household ${hid} deadlocked (attempt 2 of 3)`),
+    );
+  });
+
+  it('rethrows the third deadlock', async () => {
+    const { service, attempt } = withAttempts(deadlock, deadlock, deadlock);
+    await expect(service.softDeleteHousehold(hid, userId)).rejects.toBe(
+      deadlock,
+    );
+    expect(attempt).toHaveBeenCalledTimes(3);
+  });
+
+  it('rethrows any other error without a retry', async () => {
+    const other = new ConflictException('last_household');
+    const { service, attempt, warn } = withAttempts(other, done);
+    await expect(service.softDeleteHousehold(hid, userId)).rejects.toBe(other);
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 

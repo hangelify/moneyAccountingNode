@@ -1,5 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { ForbiddenException, GoneException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  GoneException,
+  NotFoundException,
+} from '@nestjs/common';
 import { MikroORM, RequestContext } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { HouseholdMember } from '../../entities/household-member.entity';
@@ -25,9 +29,6 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
     if (row === undefined) throw new Error(`no row: ${query}`);
     return row;
   }
-
-  const sleep = (ms: number): Promise<void> =>
-    new Promise((resolve) => setTimeout(resolve, ms));
 
   async function user(): Promise<{ id: string; email: string }> {
     const id = randomUUID();
@@ -78,22 +79,87 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
   }
 
   /**
-   * In its own transaction: takes `sqlLock`, holds it for `ms`, runs
-   * `sqlInsert`, commits.
+   * In its own transaction: takes `sqlLock`, holds it until another backend
+   * queues on a lock and then for `ms` more, runs `sqlInsert`, commits.
+   * `acquired` resolves once `sqlLock` has returned, so the caller can start
+   * the competing write knowing the lock is held.
    */
   function holdThen(
     sqlLock: [string, unknown[]],
     sqlInsert: [string, unknown[]],
     ms: number,
-  ): Promise<void> {
-    return orm.em.fork().transactional(async (tx) => {
+  ): { acquired: Promise<void>; done: Promise<void> } {
+    let onAcquired!: () => void;
+    const acquired = new Promise<void>((resolve) => {
+      onAcquired = resolve;
+    });
+    const done = orm.em.fork().transactional(async (tx) => {
       const conn = tx.getConnection();
       const ctx: unknown = tx.getTransactionContext();
       await conn.execute(sqlLock[0], sqlLock[1], 'all', ctx);
-      await conn.execute('select pg_sleep(?)', [ms / 1000], 'all', ctx);
+      onAcquired();
+      await waitingOn();
+      if (ms > 0) {
+        await conn.execute('select pg_sleep(?)', [ms / 1000], 'all', ctx);
+      }
       await conn.execute(sqlInsert[0], sqlInsert[1], 'all', ctx);
     });
+    // A failed lock statement must not leave the caller waiting forever.
+    done.catch(onAcquired);
+    return { acquired, done };
   }
+
+  /**
+   * In its own transaction: takes `sqlLock` and holds it until `release()`.
+   * `acquired` resolves once the lock is held.
+   */
+  function holdUntilReleased(sqlLock: [string, unknown[]]): {
+    acquired: Promise<void>;
+    release: () => void;
+    done: Promise<void>;
+  } {
+    let onAcquired!: () => void;
+    const acquired = new Promise<void>((resolve) => {
+      onAcquired = resolve;
+    });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const done = orm.em.fork().transactional(async (tx) => {
+      await tx
+        .getConnection()
+        .execute(sqlLock[0], sqlLock[1], 'all', tx.getTransactionContext());
+      onAcquired();
+      await released;
+    });
+    done.catch(onAcquired);
+    return { acquired, release, done };
+  }
+
+  /** Polls until `query` returns a row; fails after `timeoutMs`. */
+  async function waitFor(
+    query: string,
+    params: unknown[] = [],
+    timeoutMs = 5_000,
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while ((await sql<unknown[]>(query, params)).length === 0) {
+      if (Date.now() > deadline) throw new Error(`timed out: ${query}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  /**
+   * Some backend is queued on a lock (of kind `waitEvent`, if given). Tests
+   * run one file at a time, so it is the competitor under test.
+   */
+  const waitingOn = (waitEvent?: string): Promise<void> =>
+    waitFor(
+      `select 1 from pg_stat_activity
+        where wait_event_type = 'Lock' and (?::text is null or wait_event = ?)`,
+      [waitEvent ?? null, waitEvent ?? null],
+    );
 
   const rejections = (results: PromiseSettledResult<unknown>[]): unknown[] =>
     results
@@ -143,11 +209,11 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
         `insert into markets (household_id, name, city) values (?, 'Fresh', 'Town')`,
         [s.hid],
       ],
-      300,
+      0,
     );
-    await sleep(100);
+    await edit.acquired;
     const results = await Promise.allSettled([
-      edit,
+      edit.done,
       service.softDeleteHousehold(s.hid, s.owner),
     ]);
 
@@ -177,11 +243,11 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
          values (?, ?, 'MONTHLY', 100, 'EUR', '2026-01-01', '2026-02-01', ?)`,
         [s.hid, cat.id, s.owner],
       ],
-      300,
+      0,
     );
-    await sleep(100);
+    await write.acquired;
     const results = await Promise.allSettled([
-      write,
+      write.done,
       service.softDeleteHousehold(s.hid, s.owner),
     ]);
 
@@ -217,11 +283,11 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
     const writer = holdThen(
       ['select 1 from bills where id = ? for update', [original]],
       ['select 1 from bills where id = ? for update', [duplicate]],
-      300,
+      0,
     );
-    await sleep(100);
+    await writer.acquired;
     const [w, del] = await Promise.allSettled([
-      writer,
+      writer.done,
       service.softDeleteHousehold(s.hid, s.owner),
     ]);
 
@@ -230,6 +296,73 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
     if (w.status === 'rejected') {
       expect((w.reason as { code?: string }).code).toBe('40P01');
     }
+  });
+
+  it('every copy takes the same snapshot of the budget', async () => {
+    const s = await shared();
+    const addBill = async (market: string): Promise<void> => {
+      const mk = await one<{ id: string }>(
+        `insert into markets (household_id, name) values (?, ?) returning id`,
+        [s.hid, market],
+      );
+      await sql(
+        `insert into bills (household_id, amount, bill_date, status, currency, market_id)
+         values (?, 5, '2026-11-01', 'confirmed', 'EUR', ?)`,
+        [s.hid, mk.id],
+      );
+    };
+    await addBill('Old');
+    // The later member's copy pauses on an advisory lock the test holds, so
+    // a bill and its market commit between the two copies.
+    const later = s.b > s.c ? s.b : s.c;
+    const key = Math.floor(Math.random() * 1_000_000);
+    const fn = `han159_pause_${randomUUID().replace(/-/g, '')}`;
+    await sql(
+      `create function ${fn}() returns trigger language plpgsql as $$
+       begin
+         if new.created_by = '${later}' then perform pg_advisory_xact_lock(159, ${String(key)}); end if;
+         return new;
+       end $$`,
+    );
+    await sql(
+      `create trigger ${fn} before insert on households for each row execute function ${fn}()`,
+    );
+    let del: DeleteHouseholdResponseDto;
+    try {
+      const hold = holdUntilReleased([
+        'select pg_advisory_xact_lock(159, ?)',
+        [key],
+      ]);
+      await hold.acquired;
+      const pending = service.softDeleteHousehold(s.hid, s.owner);
+      pending.catch(() => undefined);
+      await waitingOn('advisory');
+      await addBill('New');
+      hold.release();
+      await hold.done;
+      del = await pending;
+    } finally {
+      await sql(`drop trigger ${fn} on households`);
+      await sql(`drop function ${fn}()`);
+    }
+
+    expect(del.outcome).toBe('copied');
+    const tally = async (
+      h: string,
+    ): Promise<{ bills: number; markets: number; unlinked: number }> =>
+      one(
+        `select (select count(*)::int from bills where household_id = ?) as bills,
+                (select count(*)::int from markets where household_id = ?) as markets,
+                (select count(*)::int from bills where household_id = ? and market_id is null) as unlinked`,
+        [h, h, h],
+      );
+    const tallies = await Promise.all(
+      del.copies.map((c) => tally(c.household_id)),
+    );
+    expect(tallies).toEqual([
+      { bills: 1, markets: 1, unlinked: 0 },
+      { bills: 1, markets: 1, unlinked: 0 },
+    ]);
   });
 
   it('delete races an invite accept', async () => {
@@ -296,9 +429,9 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
         ['select 1', []],
         300,
       );
-      await sleep(100);
+      await hold.acquired;
       await Promise.allSettled([
-        hold,
+        hold.done,
         RequestContext.create(orm.em, () =>
           service.removeMember(p.hid, p.m, p.m),
         ),
@@ -316,6 +449,41 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
       );
       expect(roles.length).toBeGreaterThanOrEqual(1);
       expect(roles.filter((r) => r.role === 'owner')).toHaveLength(1);
+    }
+  });
+
+  it('a remove or leave that waited out a copied delete finds no budget', async () => {
+    for (const by of ['owner', 'self'] as const) {
+      // M has no budget of their own: before the fix, a remove after the
+      // delete saw M's copy as their only budget and added a "Personal" one.
+      const s = await shared();
+      const m = s.b;
+      const requester = by === 'owner' ? s.owner : m;
+      const hold = holdUntilReleased([
+        `select pg_advisory_xact_lock(hashtext('household-count:' || ?))`,
+        [m],
+      ]);
+      await hold.acquired;
+      const remove = RequestContext.create(orm.em, () =>
+        service.removeMember(s.hid, requester, m),
+      );
+      remove.catch(() => undefined);
+      await waitingOn('advisory');
+
+      const del = await service.softDeleteHousehold(s.hid, s.owner);
+      expect(del.outcome).toBe('copied');
+      hold.release();
+      await hold.done;
+
+      await expect(remove).rejects.toBeInstanceOf(NotFoundException);
+      const mine = await sql<{ id: string }[]>(
+        `select h.id from households h join household_members hm on hm.household_id = h.id
+          where hm.user_id = ? and h.deleted_at is null`,
+        [m],
+      );
+      expect(mine.map((h) => h.id)).toEqual(
+        del.copies.filter((c) => c.user_id === m).map((c) => c.household_id),
+      );
     }
   });
 

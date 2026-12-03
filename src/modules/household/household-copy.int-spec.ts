@@ -4,6 +4,7 @@ import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { Currency } from '../../types/currency.enum';
 import {
   COPIED_COLUMNS,
+  buildCopyMaps,
   copyHouseholdForMember,
   type CopiedTable,
 } from './household-copy';
@@ -221,15 +222,17 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     displayName: string | null,
     name = 'Shared',
   ): Promise<string> {
-    return orm.em
-      .fork()
-      .transactional((tx) =>
-        copyHouseholdForMember(
-          tx,
-          { id: source, name, currency: Currency.EUR },
-          { user_id: memberId, display_name: displayName },
-        ),
-      );
+    return orm.em.fork().transactional(async (tx) =>
+      copyHouseholdForMember(
+        tx,
+        await buildCopyMaps(tx, {
+          id: source,
+          name,
+          currency: Currency.EUR,
+        }),
+        { user_id: memberId, display_name: displayName },
+      ),
+    );
   }
 
   /** Rows of every copied table that belong to household `h`. */
@@ -503,18 +506,22 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     });
   });
 
-  it('runs twice in one transaction', async () => {
+  it('copies twice from one set of maps', async () => {
     const s = await seedRichHousehold();
     const other = await member(s.h, 'Theirs');
 
     const [first, second] = await orm.em.fork().transactional(async (tx) => {
-      const src = { id: s.h, name: 'Shared', currency: Currency.EUR };
+      const maps = await buildCopyMaps(tx, {
+        id: s.h,
+        name: 'Shared',
+        currency: Currency.EUR,
+      });
       return [
-        await copyHouseholdForMember(tx, src, {
+        await copyHouseholdForMember(tx, maps, {
           user_id: s.b,
           display_name: 'Mine',
         }),
-        await copyHouseholdForMember(tx, src, {
+        await copyHouseholdForMember(tx, maps, {
           user_id: other,
           display_name: 'Theirs',
         }),

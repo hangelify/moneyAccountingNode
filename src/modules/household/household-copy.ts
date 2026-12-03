@@ -127,20 +127,22 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
 const MAPPED = ['categories', 'sub_categories', 'markets', 'bills'] as const;
 
 /**
- * Rows of each mapped table that the copy takes, as `where` over the table;
- * `?` is the source household. Sub-categories follow their categories.
+ * Fills every map in one statement, so all of them (and every copy made from
+ * them) see one snapshot of the source: a bill committed meanwhile is in no
+ * copy, never in some, nor without its new market. Sub-categories follow the
+ * source's categories; `?` is the source household.
  */
-const MAP_FILTERS: Readonly<
-  Record<(typeof MAPPED)[number], { where: string; bySource: boolean }>
-> = {
-  categories: { where: 'household_id = ?', bySource: true },
-  sub_categories: {
-    where: 'category_id in (select old_id from map_categories)',
-    bySource: false,
-  },
-  markets: { where: 'household_id = ?', bySource: true },
-  bills: { where: 'household_id = ? and deleted_at is null', bySource: true },
-};
+const FILL_MAPS = `with
+  c as (insert into map_categories (old_id, new_id)
+    select id, gen_random_uuid() from categories where household_id = ?),
+  sc as (insert into map_sub_categories (old_id, new_id)
+    select id, gen_random_uuid() from sub_categories
+    where category_id in (select id from categories where household_id = ?)),
+  mk as (insert into map_markets (old_id, new_id)
+    select id, gen_random_uuid() from markets where household_id = ?)
+insert into map_bills (old_id, new_id)
+  select id, gen_random_uuid() from bills
+  where household_id = ? and deleted_at is null`;
 
 interface TableCopy {
   /** `from` clause: source rows as `s`, joined to the maps they need. */
@@ -276,21 +278,52 @@ async function exec<T = unknown>(
     .execute(query, params, 'all', em.getTransactionContext())) as T[];
 }
 
+/** Rows of a source household that every copy takes; see `buildCopyMaps`. */
+export interface CopyMaps {
+  readonly source: { id: string; name: string; currency: Currency };
+}
+
 /**
- * Copies `source` into a new household owned by `member`; returns its id.
- * Categories, sub-categories and markets are copied with their deleted rows
- * (old bill lines may point at them), bills only live ones, with every link
- * remapped to the copy. Runs inside the caller's transaction and takes no
- * locks; it may run several times in one transaction.
+ * Picks, once, the rows of `source` that every copy takes: old id → new id
+ * maps (temporary tables dropped on commit) for categories, sub-categories,
+ * markets and bills. Categories, sub-categories and markets are taken with
+ * their deleted rows (old bill lines may point at them), bills only live
+ * ones. Runs inside the caller's transaction and takes no locks; a later
+ * call replaces the maps, so use the result before building another.
+ */
+export async function buildCopyMaps(
+  txEm: EntityManager,
+  source: { id: string; name: string; currency: Currency },
+): Promise<CopyMaps> {
+  if (!txEm.isInTransaction()) {
+    throw new Error('buildCopyMaps needs a transaction');
+  }
+  for (const table of MAPPED) {
+    await exec(
+      txEm,
+      `create temp table if not exists map_${table}
+         (old_id uuid primary key, new_id uuid not null) on commit drop`,
+    );
+    await exec(txEm, `truncate map_${table}`);
+  }
+  await exec(txEm, FILL_MAPS, [source.id, source.id, source.id, source.id]);
+  return { source };
+}
+
+/**
+ * Copies the rows picked by `maps` into a new household owned by `member`;
+ * returns its id. Every link is remapped to the copy, with new ids drawn
+ * for this copy, so it may run once per member on the same maps.
  */
 export async function copyHouseholdForMember(
   txEm: EntityManager,
-  source: { id: string; name: string; currency: Currency },
+  maps: CopyMaps,
   member: { user_id: string; display_name: string | null },
 ): Promise<string> {
   if (!txEm.isInTransaction()) {
     throw new Error('copyHouseholdForMember needs a transaction');
   }
+  const { source } = maps;
   const [created] = await exec<{ id: string }>(
     txEm,
     `insert into households (name, currency, created_by)
@@ -306,23 +339,8 @@ export async function copyHouseholdForMember(
   );
 
   for (const table of MAPPED) {
-    await exec(
-      txEm,
-      `create temp table if not exists map_${table}
-         (old_id uuid primary key, new_id uuid not null) on commit drop`,
-    );
-    await exec(txEm, `truncate map_${table}`);
+    await exec(txEm, `update map_${table} set new_id = gen_random_uuid()`);
   }
-  for (const table of MAPPED) {
-    const { where, bySource } = MAP_FILTERS[table];
-    await exec(
-      txEm,
-      `insert into map_${table} (old_id, new_id)
-         select id, gen_random_uuid() from ${table} where ${where}`,
-      bySource ? [source.id] : [],
-    );
-  }
-
   for (const table of COPY_ORDER) {
     const { query, params } = copyStatement(table, source.id, newId);
     await exec(txEm, query, params);

@@ -83,7 +83,7 @@
             "PROVIDER_ERROR",
             "UNKNOWN"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "ai_attempt_error_code_enum"
         },
         "error_message": {
@@ -292,7 +292,7 @@
             "SUCCESS",
             "FAILED"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "ai_attempt_status_enum"
         },
         "total_cost_usd": {
@@ -530,7 +530,7 @@
             "SUCCESS",
             "FAILED"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "ai_request_status_enum"
         },
         "task_name": {
@@ -641,15 +641,13 @@
           "unique": false
         },
         {
-          "columnNames": [
-            "created_at"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "ai_requests_pending_index",
           "primary": false,
           "unique": false,
-          "where": "status = 'PENDING'::ai_request_status_enum"
+          "expression": "create index \"ai_requests_pending_index\" on \"ai_requests\" (\"created_at\") where \"status\" = 'PENDING'"
         },
         {
           "columnNames": [
@@ -662,15 +660,13 @@
           "unique": true
         },
         {
-          "columnNames": [
-            "created_at"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "ai_requests_unscrubbed_created_index",
           "primary": false,
           "unique": false,
-          "where": "prompt IS NOT NULL"
+          "expression": "create index \"ai_requests_unscrubbed_created_index\" on \"ai_requests\" (\"created_at\") where \"prompt\" is not null"
         },
         {
           "columnNames": [
@@ -842,7 +838,7 @@
             "done",
             "failed"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "bill_batch_item_status_enum"
         },
         "updated_at": {
@@ -873,8 +869,7 @@
           "constraint": true,
           "keyName": "bill_batch_items_batch_id_position_unique",
           "primary": false,
-          "unique": true,
-          "expression": "CREATE UNIQUE INDEX bill_batch_items_batch_id_position_unique ON public.bill_batch_items USING btree (batch_id, \"position\")"
+          "unique": true
         },
         {
           "columnNames": [
@@ -1226,7 +1221,7 @@
             "other_bill_id"
           ],
           "composite": true,
-          "constraint": false,
+          "constraint": true,
           "keyName": "bill_duplicate_dismissals_pair_unique",
           "primary": false,
           "unique": true
@@ -1245,9 +1240,8 @@
       "checks": [
         {
           "name": "bill_duplicate_dismissals_order_check",
-          "expression": "bill_id < other_bill_id",
-          "definition": "CHECK ((bill_id < other_bill_id))",
-          "columnName": "bill_id"
+          "expression": "\"bill_id\" < \"other_bill_id\"",
+          "definition": "check (\"bill_id\" < \"other_bill_id\")"
         }
       ],
       "triggers": [],
@@ -1525,15 +1519,13 @@
           "unique": false
         },
         {
-          "columnNames": [
-            "category_id"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "bill_sub_categories_category_id_partial_index",
           "primary": false,
           "unique": false,
-          "where": "category_id IS NOT NULL"
+          "expression": "create index \"bill_sub_categories_category_id_partial_index\" on \"bill_sub_categories\" (\"category_id\") where \"category_id\" is not null"
         },
         {
           "columnNames": [
@@ -1546,15 +1538,13 @@
           "unique": true
         },
         {
-          "columnNames": [
-            "sub_category_id"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "bill_sub_categories_sub_category_id_partial_index",
           "primary": false,
           "unique": false,
-          "where": "sub_category_id IS NOT NULL"
+          "expression": "create index \"bill_sub_categories_sub_category_id_partial_index\" on \"bill_sub_categories\" (\"sub_category_id\") where \"sub_category_id\" is not null"
         }
       ],
       "checks": [],
@@ -1896,7 +1886,7 @@
             "GYD",
             "SRD"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "currency_enum"
         },
         "deleted_at": {
@@ -1991,7 +1981,7 @@
           "autoincrement": false,
           "primary": false,
           "nullable": false,
-          "unique": true,
+          "unique": false,
           "length": null,
           "precision": null,
           "scale": null,
@@ -2105,7 +2095,7 @@
             "ai_failed",
             "save_failed"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "bill_parse_error_enum"
         },
         "parse_error_message": {
@@ -2127,7 +2117,7 @@
         },
         "purchase_time": {
           "name": "purchase_time",
-          "type": "time(6)",
+          "type": "time",
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
@@ -2161,7 +2151,7 @@
             "manual",
             "bank"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "bill_source"
         },
         "status": {
@@ -2184,7 +2174,7 @@
             "duplicate",
             "failed"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "bill_status_enum"
         },
         "updated_at": {
@@ -2237,114 +2227,67 @@
           "unique": false
         },
         {
-          "columnNames": [
-            "duplicate_of_id"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "bills_duplicate_of_id_index",
           "primary": false,
           "unique": false,
-          "where": "duplicate_of_id IS NOT NULL"
+          "expression": "create index \"bills_duplicate_of_id_index\" on \"bills\" (\"duplicate_of_id\") where \"duplicate_of_id\" is not null"
         },
         {
-          "columnNames": [
-            "household_id",
-            "client_batch_id",
-            "client_batch_index"
-          ],
-          "composite": true,
+          "columnNames": [],
+          "composite": false,
           "constraint": false,
           "keyName": "bills_household_client_batch_unique",
           "primary": false,
-          "unique": true,
-          "where": "client_batch_id IS NOT NULL"
+          "unique": false,
+          "expression": "create unique index \"bills_household_client_batch_unique\" on \"bills\" (\"household_id\", \"client_batch_id\", \"client_batch_index\") where \"client_batch_id\" is not null"
         },
         {
-          "columnNames": [
-            "household_id",
-            "created_at",
-            "id"
-          ],
-          "composite": true,
+          "columnNames": [],
+          "composite": false,
           "constraint": false,
           "keyName": "bills_household_drafts_created_index",
           "primary": false,
           "unique": false,
-          "where": "(status = 'draft'::bill_status_enum) AND (deleted_at IS NULL)",
-          "columns": [
-            {
-              "name": "household_id"
-            },
-            {
-              "name": "created_at",
-              "sort": "DESC"
-            },
-            {
-              "name": "id"
-            }
-          ]
+          "expression": "create index \"bills_household_drafts_created_index\" on \"bills\" (\"household_id\", \"created_at\" desc, \"id\" desc) where \"status\" = 'draft' and \"deleted_at\" is null"
         },
         {
-          "columnNames": [
-            "household_id",
-            "fiscal_register_id",
-            "fiscal_receipt_number"
-          ],
-          "composite": true,
+          "columnNames": [],
+          "composite": false,
           "constraint": false,
           "keyName": "bills_household_fiscal_index",
           "primary": false,
           "unique": false,
-          "where": "(deleted_at IS NULL) AND (fiscal_receipt_number IS NOT NULL)"
+          "expression": "create index \"bills_household_fiscal_index\" on \"bills\" (\"household_id\", \"fiscal_register_id\", \"fiscal_receipt_number\") where \"deleted_at\" is null and \"fiscal_receipt_number\" is not null"
         },
         {
-          "columnNames": [
-            "household_id",
-            "image_sha256"
-          ],
-          "composite": true,
+          "columnNames": [],
+          "composite": false,
           "constraint": false,
           "keyName": "bills_household_image_sha256_draft_unique",
           "primary": false,
-          "unique": true,
-          "where": "(status = 'draft'::bill_status_enum) AND (deleted_at IS NULL) AND (image_sha256 IS NOT NULL)"
+          "unique": false,
+          "expression": "create unique index \"bills_household_image_sha256_draft_unique\" on \"bills\" (\"household_id\", \"image_sha256\") where \"status\" = 'draft' and \"deleted_at\" is null and \"image_sha256\" is not null"
         },
         {
-          "columnNames": [
-            "household_id",
-            "status",
-            "bill_date"
-          ],
-          "composite": true,
+          "columnNames": [],
+          "composite": false,
           "constraint": false,
           "keyName": "bills_household_status_date_index",
           "primary": false,
           "unique": false,
-          "where": "deleted_at IS NULL",
-          "columns": [
-            {
-              "name": "household_id"
-            },
-            {
-              "name": "status"
-            },
-            {
-              "name": "bill_date",
-              "sort": "DESC"
-            }
-          ]
+          "expression": "create index \"bills_household_status_date_index\" on \"bills\" (\"household_id\", \"status\", \"bill_date\" desc) where \"deleted_at\" is null"
         },
         {
-          "columnNames": [
-            "market_id"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "bills_market_id_index",
           "primary": false,
           "unique": false,
-          "where": "deleted_at IS NULL"
+          "expression": "create index \"bills_market_id_index\" on \"bills\" (\"market_id\") where \"deleted_at\" is null"
         },
         {
           "columnNames": [
@@ -2360,21 +2303,18 @@
       "checks": [
         {
           "name": "bills_client_batch_check",
-          "expression": "(client_batch_id IS NULL) = (client_batch_index IS NULL)",
-          "definition": "CHECK (((client_batch_id IS NULL) = (client_batch_index IS NULL)))",
-          "columnName": "client_batch_id"
+          "expression": "(client_batch_id is null) = (client_batch_index is null)",
+          "definition": "check ((client_batch_id is null) = (client_batch_index is null))"
         },
         {
           "name": "bills_duplicate_of_check",
-          "expression": "(status = 'duplicate'::text) = (duplicate_of_id IS NOT NULL)",
-          "definition": "CHECK ((((status)::text = 'duplicate'::text) = (duplicate_of_id IS NOT NULL)))",
-          "columnName": "duplicate_of_id"
+          "expression": "(status::text = 'duplicate') = (duplicate_of_id is not null)",
+          "definition": "check ((status::text = 'duplicate') = (duplicate_of_id is not null))"
         },
         {
           "name": "bills_parse_error_check",
-          "expression": "(status = 'failed'::text) = (parse_error_code IS NOT NULL)",
-          "definition": "CHECK ((((status)::text = 'failed'::text) = (parse_error_code IS NOT NULL)))",
-          "columnName": "parse_error_code"
+          "expression": "(status::text = 'failed') = (parse_error_code is not null)",
+          "definition": "check ((status::text = 'failed') = (parse_error_code is not null))"
         }
       ],
       "triggers": [],
@@ -2518,7 +2458,7 @@
           "autoincrement": false,
           "primary": false,
           "nullable": false,
-          "unique": true,
+          "unique": false,
           "length": null,
           "precision": null,
           "scale": null,
@@ -2592,16 +2532,13 @@
           "unique": false
         },
         {
-          "columnNames": [
-            "household_id",
-            "lower(name::text)"
-          ],
-          "composite": true,
+          "columnNames": [],
+          "composite": false,
           "constraint": false,
           "keyName": "categories_household_id_name_lower_unique",
           "primary": false,
-          "unique": true,
-          "expression": "CREATE UNIQUE INDEX categories_household_id_name_lower_unique ON public.categories USING btree (household_id, lower((name)::text)) WHERE (deleted_at IS NULL)"
+          "unique": false,
+          "expression": "create unique index \"categories_household_id_name_lower_unique\" on \"categories\" (\"household_id\", lower(\"name\")) where \"deleted_at\" is null"
         },
         {
           "columnNames": [
@@ -2643,7 +2580,7 @@
           "autoincrement": false,
           "primary": false,
           "nullable": false,
-          "unique": true,
+          "unique": false,
           "length": null,
           "precision": null,
           "scale": null,
@@ -2758,7 +2695,7 @@
             "SEMI_ANNUAL",
             "YEARLY"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "limit_period_type"
         }
       },
@@ -2882,7 +2819,7 @@
           "autoincrement": false,
           "primary": false,
           "nullable": false,
-          "unique": true,
+          "unique": false,
           "length": null,
           "precision": null,
           "scale": null,
@@ -3046,7 +2983,7 @@
             "GYD",
             "SRD"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "currency_enum"
         },
         "effective_from": {
@@ -3137,7 +3074,7 @@
             "SEMI_ANNUAL",
             "YEARLY"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "limit_period_type"
         },
         "updated_at": {
@@ -3160,15 +3097,13 @@
       },
       "indexes": [
         {
-          "columnNames": [
-            "category_id"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "category_limits_category_open_unique",
           "primary": false,
-          "unique": true,
-          "where": "effective_to IS NULL"
+          "unique": false,
+          "expression": "create unique index \"category_limits_category_open_unique\" on \"category_limits\" (\"category_id\") where \"effective_to\" is null"
         },
         {
           "columnNames": [
@@ -3207,14 +3142,12 @@
         {
           "name": "category_limits_amount_positive",
           "expression": "amount > 0",
-          "definition": "CHECK ((amount > (0)::numeric))",
-          "columnName": "amount"
+          "definition": "check (amount > 0)"
         },
         {
           "name": "category_limits_effective_range",
-          "expression": "(effective_to IS NULL) OR (effective_to > effective_from)",
-          "definition": "CHECK (((effective_to IS NULL) OR (effective_to > effective_from)))",
-          "columnName": "effective_from"
+          "expression": "effective_to is null or effective_to > effective_from",
+          "definition": "check (effective_to is null or effective_to > effective_from)"
         }
       ],
       "triggers": [],
@@ -3476,7 +3409,7 @@
             "GYD",
             "SRD"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "currency_enum"
         },
         "currency": {
@@ -3599,7 +3532,7 @@
             "GYD",
             "SRD"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "currency_enum"
         },
         "fetched_at": {
@@ -3717,28 +3650,13 @@
           "unique": true
         },
         {
-          "columnNames": [
-            "source",
-            "currency",
-            "rate_date"
-          ],
-          "composite": true,
+          "columnNames": [],
+          "composite": false,
           "constraint": false,
           "keyName": "exchange_rates_source_currency_date_index",
           "primary": false,
           "unique": false,
-          "columns": [
-            {
-              "name": "source"
-            },
-            {
-              "name": "currency"
-            },
-            {
-              "name": "rate_date",
-              "sort": "DESC"
-            }
-          ]
+          "expression": "create index \"exchange_rates_source_currency_date_index\" on \"exchange_rates\" (\"source\", \"currency\", \"rate_date\" desc)"
         },
         {
           "columnNames": [
@@ -4288,7 +4206,7 @@
             "GYD",
             "SRD"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "currency_enum"
         },
         "deleted_at": {
@@ -4520,7 +4438,7 @@
             "WARN",
             "ERROR"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "log_level_enum"
         },
         "message": {
@@ -4578,7 +4496,7 @@
             "AUTH",
             "DATABASE"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "log_source_enum"
         },
         "status_code": {
@@ -4810,7 +4728,7 @@
           "autoincrement": false,
           "primary": false,
           "nullable": false,
-          "unique": true,
+          "unique": false,
           "length": null,
           "precision": null,
           "scale": null,
@@ -4874,27 +4792,22 @@
       },
       "indexes": [
         {
-          "columnNames": [
-            "household_id"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "markets_household_id_index",
           "primary": false,
           "unique": false,
-          "where": "deleted_at IS NULL"
+          "expression": "create index \"markets_household_id_index\" on \"markets\" (\"household_id\") where \"deleted_at\" is null"
         },
         {
-          "columnNames": [
-            "household_id",
-            "lower(name::text)"
-          ],
-          "composite": true,
+          "columnNames": [],
+          "composite": false,
           "constraint": false,
           "keyName": "markets_household_id_lower_name_unique",
           "primary": false,
-          "unique": true,
-          "expression": "CREATE UNIQUE INDEX markets_household_id_lower_name_unique ON public.markets USING btree (household_id, lower((name)::text)) WHERE (deleted_at IS NULL)"
+          "unique": false,
+          "expression": "create unique index \"markets_household_id_lower_name_unique\" on \"markets\" (\"household_id\", lower(\"name\")) where \"deleted_at\" is null"
         },
         {
           "columnNames": [
@@ -5143,7 +5056,7 @@
             "jti"
           ],
           "composite": false,
-          "constraint": false,
+          "constraint": true,
           "keyName": "refresh_tokens_jti_unique",
           "primary": false,
           "unique": true
@@ -5173,7 +5086,7 @@
             "token_hash"
           ],
           "composite": false,
-          "constraint": false,
+          "constraint": true,
           "keyName": "refresh_tokens_token_hash_unique",
           "primary": false,
           "unique": true
@@ -5424,7 +5337,7 @@
           "autoincrement": false,
           "primary": false,
           "nullable": false,
-          "unique": true,
+          "unique": false,
           "length": null,
           "precision": null,
           "scale": null,
@@ -5549,16 +5462,13 @@
           "unique": false
         },
         {
-          "columnNames": [
-            "category_id",
-            "lower(name::text)"
-          ],
-          "composite": true,
+          "columnNames": [],
+          "composite": false,
           "constraint": false,
           "keyName": "sub_categories_category_id_name_lower_unique",
           "primary": false,
-          "unique": true,
-          "expression": "CREATE UNIQUE INDEX sub_categories_category_id_name_lower_unique ON public.sub_categories USING btree (category_id, lower((name)::text)) WHERE (deleted_at IS NULL)"
+          "unique": false,
+          "expression": "create unique index \"sub_categories_category_id_name_lower_unique\" on \"sub_categories\" (\"category_id\", lower(\"name\")) where \"deleted_at\" is null"
         },
         {
           "columnNames": [
@@ -5584,8 +5494,7 @@
             "id"
           ],
           "referencedTableName": "public.categories",
-          "updateRule": "cascade",
-          "deleteRule": "restrict"
+          "updateRule": "cascade"
         }
       },
       "comment": null
@@ -5731,7 +5640,7 @@
             "GYD",
             "SRD"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "currency_enum"
         },
         "deleted_at": {
@@ -5809,7 +5718,7 @@
           "autoincrement": false,
           "primary": false,
           "nullable": true,
-          "unique": true,
+          "unique": false,
           "length": 64,
           "precision": null,
           "scale": null,
@@ -5889,7 +5798,7 @@
             "EN",
             "RO"
           ],
-          "mappedType": "unknown",
+          "mappedType": "enum",
           "nativeEnumName": "language_code_enum"
         },
         "last_name": {
@@ -5963,26 +5872,22 @@
       },
       "indexes": [
         {
-          "columnNames": [
-            "lower(email::text)"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "users_email_lower_unique",
           "primary": false,
           "unique": true,
-          "expression": "CREATE UNIQUE INDEX users_email_lower_unique ON public.users USING btree (lower((email)::text))"
+          "expression": "create unique index \"users_email_lower_unique\" on \"users\" (lower(\"email\"))"
         },
         {
-          "columnNames": [
-            "email_verification_token_hash"
-          ],
+          "columnNames": [],
           "composite": false,
           "constraint": false,
           "keyName": "users_email_verification_token_hash_unique",
           "primary": false,
           "unique": true,
-          "where": "email_verification_token_hash IS NOT NULL"
+          "expression": "create unique index \"users_email_verification_token_hash_unique\" on \"users\" (\"email_verification_token_hash\") where \"email_verification_token_hash\" is not null"
         },
         {
           "columnNames": [

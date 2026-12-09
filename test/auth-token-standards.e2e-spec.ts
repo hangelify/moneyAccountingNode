@@ -46,11 +46,14 @@ describe('Auth token standards (e2e)', () => {
     return claims;
   };
 
-  const decodeComplete = (token: string) =>
-    jwt().decode<{
-      header: Record<string, unknown>;
-      payload: Record<string, unknown>;
-    }>(token, { complete: true });
+  // Our tokens always carry `typ`; fail loudly if one does not.
+  const decodeComplete = (token: string) => {
+    const { header, payload } = jwt().decode<Record<string, unknown>>(token, {
+      complete: true,
+    });
+    if (!header.typ) throw new Error('token has no typ header');
+    return { header: { ...header, typ: header.typ }, payload };
+  };
 
   // Re-signs the claims of a real access token with the access secret,
   // overriding claims and signing options.
@@ -63,7 +66,7 @@ describe('Auth token standards (e2e)', () => {
     return jwt().sign(withClaims(payload, overrides), {
       secret: process.env['JWT_SECRET'],
       expiresIn: 300,
-      header: { alg: 'HS256', typ: header['typ'] as string },
+      header: { alg: 'HS256', typ: header.typ },
       ...options,
     });
   }
@@ -172,9 +175,9 @@ describe('Auth token standards (e2e)', () => {
       const access = decodeComplete(tokens.access_token).header;
       const refresh = decodeComplete(tokens.refresh_token).header;
       expect(access).toMatchObject({ alg: 'HS256', typ: 'at+jwt' });
-      expect(refresh['alg']).toBe('HS256');
-      expect(refresh['typ']).toEqual(expect.any(String));
-      expect(refresh['typ']).not.toBe('at+jwt');
+      expect(refresh.alg).toBe('HS256');
+      expect(refresh.typ).toEqual(expect.any(String));
+      expect(refresh.typ).not.toBe('at+jwt');
     });
   });
 
@@ -234,7 +237,7 @@ describe('Auth token standards (e2e)', () => {
       const token = jwt().sign(withClaims(payload, overrides), {
         secret: process.env['JWT_REFRESH_SECRET'],
         expiresIn: 300,
-        header: { alg: 'HS256', typ: header['typ'] as string },
+        header: { alg: 'HS256', typ: header.typ },
         ...options,
       });
       // Points the stored row at the re-signed token, so only the token
@@ -268,7 +271,7 @@ describe('Auth token standards (e2e)', () => {
 
     it('rejects a refresh token signed with HS512', async () => {
       const tokens = await login();
-      const typ = decodeComplete(tokens.refresh_token).header['typ'] as string;
+      const typ = decodeComplete(tokens.refresh_token).header.typ;
       await refresh(
         await resignRefresh(
           {},

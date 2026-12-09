@@ -665,10 +665,11 @@ describe('Auth session flow (e2e)', () => {
     // only the changed option can make the token fail.
     async function resignAccess(options: object): Promise<string> {
       const tokens = await login();
-      const { header, payload } = app.get(JwtService).decode<{
-        header: { typ: string };
-        payload: Record<string, unknown>;
-      }>(tokens.access_token, { complete: true });
+      const { header, payload } = app
+        .get(JwtService)
+        .decode<
+          Record<string, unknown>
+        >(tokens.access_token, { complete: true });
       const claims = { ...payload };
       delete claims['exp'];
       return app.get(JwtService).sign(claims, {

@@ -79,9 +79,14 @@ export async function seedAiRequest(
     );
 }
 
-/** Drops every rate-limit counter of the app. */
+/**
+ * Drops every rate-limit counter of the app. Since @nestjs/throttler 6.8 the
+ * hit history lives apart from `storage` (and recomputes it on every hit), so
+ * clearing `storage` alone resets nothing; onApplicationShutdown clears both,
+ * and the idle sweep restarts on the next hit.
+ */
 export function resetThrottling(app: NestExpressApplication): void {
-  app.get<ThrottlerStorageService>(getStorageToken()).storage.clear();
+  app.get<ThrottlerStorageService>(getStorageToken()).onApplicationShutdown();
 }
 
 export interface TestUser {

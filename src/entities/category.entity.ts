@@ -11,6 +11,7 @@ import {
 import { BaseEntity } from './base.entity';
 import { SubCategory } from './sub-category.entity';
 import { Household } from './household.entity';
+import { CategoryGroup } from './category-group.entity';
 
 @Entity({ tableName: 'categories' })
 // Full, not partial on deleted_at. Chosen when the parse-photo sub-category
@@ -49,6 +50,16 @@ export class Category extends BaseEntity {
     foreignKeyName: 'categories_household_id_fkey',
   })
   household!: Rel<Household>;
+
+  /** At most one group per category (HAN-164); null = "no group". */
+  @ManyToOne(() => CategoryGroup, {
+    nullable: true,
+    fieldName: 'group_id',
+    deleteRule: 'set null',
+    updateRule: 'no action',
+    foreignKeyName: 'categories_group_id_fkey',
+  })
+  group?: Rel<CategoryGroup> | null;
 
   @BeforeCreate()
   beforeCreate() {

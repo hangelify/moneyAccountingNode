@@ -2,12 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { Currency } from '../../types/currency.enum';
-import {
-  COPIED_COLUMNS,
-  buildCopyMaps,
-  copyHouseholdForMember,
-  type CopiedTable,
-} from './household-copy';
+import { COPIED_COLUMNS, type CopiedTable } from './household-copy-columns';
+import { buildCopyMaps, copyHouseholdForMember } from './household-copy';
 
 jest.setTimeout(30_000);
 
@@ -304,7 +300,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
       const listed = [...columns].sort();
       if (JSON.stringify(actual) !== JSON.stringify(listed)) {
         throw new Error(
-          `${table}: schema columns ${JSON.stringify(actual)} differ from COPIED_COLUMNS ${JSON.stringify(listed)}; update household-copy.ts`,
+          `${table}: schema columns ${JSON.stringify(actual)} differ from COPIED_COLUMNS ${JSON.stringify(listed)}; update household-copy-columns.ts`,
         );
       }
     }
@@ -346,6 +342,28 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     expect(members).toEqual([
       { user_id: s.b, role: 'owner', display_name: null },
     ]);
+  });
+
+  // Groups are not copied yet (HAN-164): a copy's categories have none
+  // rather than one from the source budget.
+  it('leaves copied categories without a group', async () => {
+    const s = await seedRichHousehold();
+    const g = await one<{ id: string }>(
+      `insert into category_groups (household_id, name) values (?, 'Food') returning id`,
+      [s.h],
+    );
+    await sql(`update categories set group_id = ? where household_id = ?`, [
+      g.id,
+      s.h,
+    ]);
+
+    const c = await copy(s.h, s.b, 'Mine');
+
+    const grouped = await one<{ n: number }>(
+      `select count(*)::int as n from categories where household_id = ? and group_id is not null`,
+      [c],
+    );
+    expect(grouped.n).toBe(0);
   });
 
   it('remaps links inside the copy', async () => {

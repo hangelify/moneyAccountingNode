@@ -11,6 +11,7 @@ import { CreateSubCategoryDto } from './dto/create-sub-category.dto';
 import { BulkCreateSubCategoryDto } from './dto/bulk-create-sub-category.dto';
 import { UpdateSubCategoryDto } from './dto/update-sub-category.dto';
 import { SubCategoryResponseDto } from './dto/sub-category-response.dto';
+import { toSubCategoryDto } from './sub-category-mapper';
 import { assertUniqueNames } from '../../common/utils/unique-names.util';
 
 @Injectable()
@@ -30,11 +31,10 @@ export class SubCategoryService {
     categoryId: string,
     householdId: string,
   ): Promise<Category> {
-    const category = await this.categoryRepository.findOne({
-      id: categoryId,
-      household: { id: householdId },
-      deleted_at: null,
-    });
+    const category = await this.categoryRepository.findOne(
+      { id: categoryId, household: { id: householdId }, deleted_at: null },
+      { populate: ['group'] },
+    );
 
     if (!category) {
       throw new NotFoundException(`Category with ID ${categoryId} not found`);
@@ -64,15 +64,7 @@ export class SubCategoryService {
 
     await this.em.persist(subCategory).flush();
 
-    return {
-      id: subCategory.id,
-      name: subCategory.name,
-      description: subCategory.description,
-      category_id: subCategory.category.id,
-      category_name: subCategory.category.name,
-      created_at: subCategory.created_at,
-      updated_at: subCategory.updated_at,
-    };
+    return toSubCategoryDto(subCategory);
   }
 
   /**
@@ -105,15 +97,7 @@ export class SubCategoryService {
 
     await this.em.persist(subCategories).flush();
 
-    return subCategories.map((subCategory) => ({
-      id: subCategory.id,
-      name: subCategory.name,
-      description: subCategory.description,
-      category_id: subCategory.category.id,
-      category_name: subCategory.category.name,
-      created_at: subCategory.created_at,
-      updated_at: subCategory.updated_at,
-    }));
+    return subCategories.map(toSubCategoryDto);
   }
 
   /**
@@ -131,7 +115,7 @@ export class SubCategoryService {
         deleted_at: null,
       },
       {
-        populate: ['category'],
+        populate: ['category.group'],
       },
     );
 
@@ -139,15 +123,7 @@ export class SubCategoryService {
       throw new NotFoundException(`Sub-category with ID ${id} not found`);
     }
 
-    return {
-      id: subCategory.id,
-      name: subCategory.name,
-      description: subCategory.description,
-      category_id: subCategory.category.id,
-      category_name: subCategory.category.name,
-      created_at: subCategory.created_at,
-      updated_at: subCategory.updated_at,
-    };
+    return toSubCategoryDto(subCategory);
   }
 
   /**
@@ -163,19 +139,11 @@ export class SubCategoryService {
         deleted_at: null,
       },
       {
-        populate: ['category'],
+        populate: ['category.group'],
       },
     );
 
-    return subCategories.map((subCategory) => ({
-      id: subCategory.id,
-      name: subCategory.name,
-      description: subCategory.description,
-      category_id: subCategory.category.id,
-      category_name: subCategory.category.name,
-      created_at: subCategory.created_at,
-      updated_at: subCategory.updated_at,
-    }));
+    return subCategories.map(toSubCategoryDto);
   }
 
   /**
@@ -194,7 +162,7 @@ export class SubCategoryService {
         deleted_at: null,
       },
       {
-        populate: ['category'],
+        populate: ['category.group'],
       },
     );
 
@@ -213,15 +181,7 @@ export class SubCategoryService {
 
     await this.em.persist(subCategory).flush();
 
-    return {
-      id: subCategory.id,
-      name: subCategory.name,
-      description: subCategory.description,
-      category_id: subCategory.category.id,
-      category_name: subCategory.category.name,
-      created_at: subCategory.created_at,
-      updated_at: subCategory.updated_at,
-    };
+    return toSubCategoryDto(subCategory);
   }
 
   /**

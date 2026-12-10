@@ -4,4 +4,5 @@
 // loading this barrel never pulls the module graph (and its cycles) in.
 
 export { SubCategoryResponseDto } from './dto/sub-category-response.dto';
+export { toSubCategoryDto } from './sub-category-mapper';
 export { SubCategoryService } from './sub-category.service';

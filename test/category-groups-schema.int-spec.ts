@@ -207,20 +207,22 @@ describe('categories.group_id index migration (PostgreSQL)', () => {
     await orm.close();
   });
 
-  // Outside the per-test transaction: concurrent index builds cannot run in
-  // one. A run that failed midway leaves an INVALID index; the migration
-  // drops it first, so running it again ends with one valid index.
-  it('index migration is re-runnable', async () => {
+  // A concurrent build that failed midway leaves an INVALID index of the
+  // same name; `if not exists` alone would keep it. The migration drops it
+  // first, so a rerun ends with one valid index. Outside any transaction:
+  // concurrent builds cannot run in one.
+  it('replaces an INVALID index left by a failed run', async () => {
+    const conn = orm.em.getConnection();
+    await conn.execute(
+      `update pg_index set indisvalid = false where indexrelid = 'categories_group_id_index'::regclass`,
+    );
     const migration = new Migration20261210120002_AddCategoriesGroupIdIndex(
       orm.em.getDriver(),
       orm.config,
     );
-    for (let run = 0; run < 2; run++) {
-      migration.reset();
-      migration.up();
-      for (const query of migration.getQueries()) {
-        await orm.em.getConnection().execute(query);
-      }
+    migration.up();
+    for (const query of migration.getQueries()) {
+      await conn.execute(query);
     }
     await orm.em.getConnection().execute('reset lock_timeout');
     await orm.em.getConnection().execute('reset statement_timeout');

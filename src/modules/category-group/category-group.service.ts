@@ -1,9 +1,10 @@
-import { Injectable } from '@nestjs/common';
-import { EntityManager } from '@mikro-orm/core';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { EntityManager, LockMode } from '@mikro-orm/core';
 import { CategoryGroup } from '../../entities/category-group.entity';
 import { Category } from '../../entities/category.entity';
 import { Household } from '../../entities/household.entity';
 import { CreateCategoryGroupDto } from './dto/create-category-group.dto';
+import { UpdateCategoryGroupDto } from './dto/update-category-group.dto';
 import {
   CategoryGroupDto,
   CategoryGroupListDto,
@@ -55,6 +56,45 @@ export class CategoryGroupService {
     return { groups: [...byGroup.values()], ungrouped };
   }
 
+  /** Rename and/or move a live group of the household. */
+  async update(
+    id: string,
+    householdId: string,
+    dto: UpdateCategoryGroupDto,
+  ): Promise<CategoryGroupDto> {
+    const group = await this.em.findOne(CategoryGroup, {
+      id,
+      household: householdId,
+      deleted_at: null,
+    });
+    if (!group) throw notFound(id);
+    if (dto.name !== undefined) group.name = dto.name;
+    if (dto.sort_order !== undefined) group.sort_order = dto.sort_order;
+    await this.em.flush();
+    return this.toDto(group);
+  }
+
+  /**
+   * Soft delete a live group. Its categories become ungrouped in the same
+   * transaction: `on delete set null` only fires on a real delete.
+   */
+  async remove(
+    id: string,
+    householdId: string,
+    now: Date = new Date(),
+  ): Promise<void> {
+    await this.em.fork().transactional(async (tx) => {
+      const group = await tx.findOne(
+        CategoryGroup,
+        { id, household: householdId, deleted_at: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+      );
+      if (!group) throw notFound(id);
+      await tx.nativeUpdate(Category, { group: id }, { group: null });
+      group.deleted_at = now;
+    });
+  }
+
   private async nextSortOrder(householdId: string): Promise<number> {
     const rows = (await this.em.getConnection().execute(
       `SELECT coalesce(max(sort_order) + 1, 0) AS next
@@ -79,4 +119,8 @@ export class CategoryGroupService {
       updated_at: group.updated_at,
     };
   }
+}
+
+function notFound(id: string): NotFoundException {
+  return new NotFoundException(`Category group with ID ${id} not found`);
 }

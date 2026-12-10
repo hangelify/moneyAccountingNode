@@ -18,6 +18,9 @@ const badRequest = (): MethodDecorator & ClassDecorator =>
       'Invalid input: name of 1–40 characters without line breaks, control or invisible characters; sort_order an integer ≥ 0',
   });
 
+const notFound = (): MethodDecorator & ClassDecorator =>
+  ApiResponse({ status: 404, description: 'Category group not found' });
+
 const conflict = (): MethodDecorator & ClassDecorator =>
   ApiResponse({
     status: 409,
@@ -47,6 +50,33 @@ export const ApiCreateCategoryGroupResponses = (): MethodDecorator &
     }),
     badRequest(),
     conflict(),
+    unauthorized(),
+    forbidden(),
+  );
+
+export const ApiUpdateCategoryGroupResponses = (): MethodDecorator &
+  ClassDecorator =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      description: 'Group updated',
+      type: CategoryGroupDto,
+    }),
+    badRequest(),
+    notFound(),
+    conflict(),
+    unauthorized(),
+    forbidden(),
+  );
+
+export const ApiDeleteCategoryGroupResponses = (): MethodDecorator &
+  ClassDecorator =>
+  applyDecorators(
+    ApiResponse({
+      status: 204,
+      description: 'Group deleted; its categories are now ungrouped',
+    }),
+    notFound(),
     unauthorized(),
     forbidden(),
   );

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { MikroORM } from '@mikro-orm/postgresql';
 import request from 'supertest';
@@ -29,6 +30,17 @@ describe('Category groups (e2e)', () => {
 
   function postGroup(body: object): Test {
     return http().post(groupsUrl()).set('Authorization', auth()).send(body);
+  }
+
+  function putGroup(id: string, body: object): Test {
+    return http()
+      .put(`${groupsUrl()}/${id}`)
+      .set('Authorization', auth())
+      .send(body);
+  }
+
+  function deleteGroup(id: string): Test {
+    return http().delete(`${groupsUrl()}/${id}`).set('Authorization', auth());
   }
 
   async function createGroup(name: string): Promise<CategoryGroupDto> {
@@ -184,6 +196,97 @@ describe('Category groups (e2e)', () => {
       const { groups, ungrouped } = await list();
       expect(defined(groups[0]).categories).toEqual([]);
       expect(ungrouped.map((c) => c.id)).not.toContain(gone);
+    });
+  });
+
+  describe('PUT', () => {
+    it('renames a group and keeps its sort_order', async () => {
+      await createGroup('Groceries');
+      const home = await createGroup('Home');
+      const res = await putGroup(home.id, { name: 'Food' }).expect(200);
+      expect(res.body).toMatchObject({
+        id: home.id,
+        name: 'Food',
+        sort_order: 1,
+      });
+    });
+
+    it('moves a group and keeps its name', async () => {
+      const groceries = await createGroup('Groceries');
+      await createGroup('Home');
+      const res = await putGroup(groceries.id, { sort_order: 5 }).expect(200);
+      expect(res.body).toMatchObject({ name: 'Groceries', sort_order: 5 });
+      expect((await list()).groups.map((g) => g.name)).toEqual([
+        'Home',
+        'Groceries',
+      ]);
+    });
+
+    it('stores a new name trimmed', async () => {
+      const food = await createGroup('Food');
+      const res = await putGroup(food.id, { name: '  Pets ' }).expect(200);
+      expect((res.body as CategoryGroupDto).name).toBe('Pets');
+    });
+
+    it('renames a group to its own name in another case', async () => {
+      const food = await createGroup('Food');
+      const res = await putGroup(food.id, { name: 'FOOD' }).expect(200);
+      expect((res.body as CategoryGroupDto).name).toBe('FOOD');
+    });
+
+    it("answers 409 for another group's name", async () => {
+      await createGroup('Home');
+      const food = await createGroup('Food');
+      await putGroup(food.id, { name: 'home' }).expect(409);
+    });
+
+    it('changes nothing for an empty body', async () => {
+      const food = await createGroup('Food');
+      const res = await putGroup(food.id, {}).expect(200);
+      expect(res.body).toMatchObject({ name: 'Food', sort_order: 0 });
+    });
+
+    it('answers 400 for a name with a line break', async () => {
+      const food = await createGroup('Food');
+      await putGroup(food.id, { name: 'a\nb' }).expect(400);
+    });
+
+    it('answers 404 for an unknown or deleted group', async () => {
+      const food = await createGroup('Food');
+      await deleteGroup(food.id).expect(204);
+      await putGroup(food.id, { name: 'x' }).expect(404);
+      await putGroup(randomUUID(), { name: 'x' }).expect(404);
+    });
+  });
+
+  describe('DELETE', () => {
+    it('removes the group and leaves its categories ungrouped', async () => {
+      const group = await createGroup('Groceries');
+      const bread = await postCategory('Bread X');
+      await setGroup(bread, group.id);
+
+      await deleteGroup(group.id).expect(204);
+
+      const { groups, ungrouped } = await list();
+      expect(groups).toEqual([]);
+      expect(ungrouped).toContainEqual({ id: bread, name: 'Bread X' });
+      const rows = (await sql('select group_id from categories where id = ?', [
+        bread,
+      ])) as { group_id: string | null }[];
+      expect(rows).toEqual([{ group_id: null }]);
+    });
+
+    it('frees the name of a deleted group', async () => {
+      const group = await createGroup('Groceries');
+      await deleteGroup(group.id).expect(204);
+      await postGroup({ name: 'Groceries' }).expect(201);
+    });
+
+    it('answers 404 for an unknown or deleted group', async () => {
+      const group = await createGroup('Groceries');
+      await deleteGroup(group.id).expect(204);
+      await deleteGroup(group.id).expect(404);
+      await deleteGroup(randomUUID()).expect(404);
     });
   });
 });

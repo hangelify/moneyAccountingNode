@@ -3,7 +3,7 @@ import { MikroORM, EntityManager, LockMode } from '@mikro-orm/core';
 import { PostgreSqlDriver } from '@mikro-orm/postgresql';
 import { MikroOrmModule } from '@mikro-orm/nestjs';
 import { Test } from '@nestjs/testing';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { Bill } from '../../../entities/bill.entity';
 import { BillBatch } from '../../../entities/bill-batch.entity';
@@ -619,6 +619,18 @@ describe('BillBatchService (PostgreSQL)', () => {
     } => ({
       fiscal_register_id: `REG-${randomUUID()}`,
       fiscal_receipt_number: '42',
+    });
+
+    it('possibleDuplicateOf answers false when the bill cannot be read', async () => {
+      const em = orm.em.fork();
+      jest.spyOn(orm.em, 'fork').mockReturnValueOnce(em);
+      jest.spyOn(em, 'findOne').mockRejectedValueOnce(new Error('pool'));
+      jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await expect(
+        service.possibleDuplicateOf(householdId, randomUUID()),
+      ).resolves.toBe(false);
+      jest.restoreAllMocks();
     });
 
     it('a queued item has bill_status null and no possible duplicate', async () => {

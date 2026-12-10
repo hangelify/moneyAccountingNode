@@ -30,8 +30,9 @@ export class BillBatchItemDto {
   bill_status!: BatchItemBillStatus | null;
 
   @ApiProperty({
+    type: Boolean,
     description:
-      'A draft that may be the same purchase as a confirmed bill; see possible_duplicates of the bill',
+      'A draft that may be the same purchase as a confirmed bill; see possible_duplicates of the bill. Always false unless bill_status is draft',
   })
   possible_duplicate!: boolean;
 

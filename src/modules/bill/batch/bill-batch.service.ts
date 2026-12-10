@@ -186,7 +186,6 @@ export class BillBatchService {
     };
   }
 
-  /** Parses a failed bill's photo again in a new one-item batch. */
   /**
    * What became of an item's bill. A live draft is checked against the
    * household's confirmed bills on every read, so the answer follows later
@@ -222,16 +221,26 @@ export class BillBatchService {
     householdId: string,
     billId: string,
   ): Promise<boolean> {
-    const bill = await this.em
-      .fork()
-      .findOne(
-        Bill,
-        { id: billId, household: householdId },
-        { populate: ['market'] },
+    try {
+      const bill = await this.em
+        .fork()
+        .findOne(
+          Bill,
+          { id: billId, household: householdId },
+          { populate: ['market'] },
+        );
+      return (await this.billStateOf(householdId, bill)).possible_duplicate;
+    } catch (err) {
+      // The item is already done: its events must still go out.
+      this.log.error(
+        `Checking bill ${billId} for possible duplicates failed`,
+        err instanceof Error ? err.stack : String(err),
       );
-    return (await this.billStateOf(householdId, bill)).possible_duplicate;
+      return false;
+    }
   }
 
+  /** Parses a failed bill's photo again in a new one-item batch. */
   async retry(
     householdId: string,
     userId: string,

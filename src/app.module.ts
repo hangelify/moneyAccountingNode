@@ -11,6 +11,7 @@ import { AppService } from './app.service';
 import { AuthModule } from './modules/auth/auth.module';
 import { MailModule } from './modules/mail/mail.module';
 import { CategoryModule } from './modules/category/category.module';
+import { CategoryGroupModule } from './modules/category-group/category-group.module';
 import { SubCategoryModule } from './modules/sub-category/sub-category.module';
 import { StorageModule } from './modules/storage/storage.module';
 import { AiGatewayModule } from './modules/ai-gateway/ai-gateway.module';
@@ -35,6 +36,7 @@ export const APP_THROTTLERS = [{ name: 'default', ttl: 60_000, limit: 100 }];
     MailModule,
     AuthModule,
     CategoryModule,
+    CategoryGroupModule,
     SubCategoryModule,
     StorageModule,
     AiGatewayModule.forRoot({

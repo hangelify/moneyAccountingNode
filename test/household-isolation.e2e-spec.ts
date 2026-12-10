@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { MikroORM } from '@mikro-orm/core';
 import request from 'supertest';
 import { createTestApp, registerUser, TestUser } from './utils/app';
+import type { CategoryGroupListDto } from '../src/modules/category-group';
 import type { JwtPayload } from '../src/modules/auth';
 import { Bill } from '../src/entities/bill.entity';
 import { BillStatus } from '../src/types/bill-status.enum';
@@ -15,6 +16,7 @@ interface Resources {
   subCategory: string;
   market: string;
   bill: string;
+  group: string;
 }
 
 // Two users, each alone in their own household. Neither may read or change
@@ -62,7 +64,10 @@ describe('Household isolation (e2e)', () => {
       market_id: market,
       items: [{ sub_category_id: subCategory, product_count: 1, amount: 10 }],
     });
-    return { category, subCategory, market, bill };
+    const group = await create(user, `${h}/category-groups`, {
+      name: 'Group',
+    });
+    return { category, subCategory, market, bill, group };
   }
 
   // Every household-scoped route, with the ids filled in from `r`.
@@ -90,6 +95,10 @@ describe('Household isolation (e2e)', () => {
       ['get', `${h}/category-limits`],
       ['put', `${h}/category-limits/${r.category}`],
       ['delete', `${h}/category-limits/${r.category}`],
+      ['post', `${h}/category-groups`],
+      ['get', `${h}/category-groups`],
+      ['put', `${h}/category-groups/${r.group}`],
+      ['delete', `${h}/category-groups/${r.group}`],
       ['post', `${h}/sub-categories/bulk`],
       ...crud('sub-categories', r.subCategory),
       ...crud('markets', r.market),
@@ -127,6 +136,10 @@ describe('Household isolation (e2e)', () => {
       const res = await call(bob, 'get', `${h}/${base}/${id}`).expect(200);
       expect((res.body as { name: string }).name).toBe(name);
     }
+    const groups = await call(bob, 'get', `${h}/category-groups`).expect(200);
+    expect(
+      (groups.body as CategoryGroupListDto).groups.map((g) => [g.id, g.name]),
+    ).toEqual([[bobs.group, 'Group']]);
     const bill = await call(bob, 'get', `${h}/bills/${bobs.bill}`).expect(200);
     expect((bill.body as { total_amount: number }).total_amount).toBe(10);
     const household = await call(bob, 'get', h).expect(200);
@@ -184,6 +197,19 @@ describe('Household isolation (e2e)', () => {
         amount: 10,
       }).expect(404);
       await call(alice, 'delete', path).expect(404);
+      await expectBobsDataIntact();
+    });
+
+    it('category-groups: PUT and DELETE of a foreign group id answer 404', async () => {
+      const path = `${own()}/category-groups/${bobs.group}`;
+      await call(alice, 'put', path, { name: 'x' }).expect(404);
+      await call(alice, 'delete', path).expect(404);
+      const res = await call(alice, 'get', `${own()}/category-groups`).expect(
+        200,
+      );
+      expect(
+        (res.body as CategoryGroupListDto).groups.map((g) => g.id),
+      ).not.toContain(bobs.group);
       await expectBobsDataIntact();
     });
 

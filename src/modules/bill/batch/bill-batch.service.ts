@@ -17,8 +17,10 @@ import { Household } from '../../../entities/household.entity';
 import { User } from '../../../entities/user.entity';
 import { BillStatus } from '../../../types/bill-status.enum';
 import { BillBatchItemStatus } from '../../../types/bill-batch-item-status.enum';
+import { BatchItemBillStatus } from '../../../types/batch-item-bill-status.enum';
 import { BillParseErrorCode } from '../../../types/bill-parse-error.enum';
 import { BillCrudService } from '../bill-crud.service';
+import { BillDuplicatesService } from '../bill-duplicates.service';
 import { STORAGE_SERVICE } from '../../storage';
 import type { ImageMediaType, StorageService } from '../../storage';
 import { AiUserQuota } from '../../ai-gateway';
@@ -54,6 +56,13 @@ const LIVE_JOB_STATES = new Set([
 export const DUPLICATE_PHOTO_DELAY_MS = 30_000;
 const JOB_RETENTION_SEC = 86_400;
 const BACKOFF_MS = 5_000;
+const BILL_STATUS_OF: Record<BillStatus, BatchItemBillStatus> = {
+  [BillStatus.DRAFT]: BatchItemBillStatus.DRAFT,
+  [BillStatus.CONFIRMED]: BatchItemBillStatus.CONFIRMED,
+  [BillStatus.DUPLICATE]: BatchItemBillStatus.DUPLICATE,
+  [BillStatus.FAILED]: BatchItemBillStatus.FAILED,
+};
+
 const UNFINISHED = [BillBatchItemStatus.QUEUED, BillBatchItemStatus.PROCESSING];
 
 export interface BillPhotoJob {
@@ -101,6 +110,7 @@ export class BillBatchService {
   constructor(
     private readonly em: EntityManager,
     private readonly crud: BillCrudService,
+    private readonly duplicates: BillDuplicatesService,
     @Inject(STORAGE_SERVICE) private readonly storage: StorageService,
     private readonly quota: AiUserQuota,
     private readonly gateway: AiGatewayService,
@@ -149,21 +159,24 @@ export class BillBatchService {
       BillBatch,
       { id: batchId, household: householdId },
       {
-        populate: ['items.bill'],
+        populate: ['items.bill', 'items.bill.market'],
         orderBy: { items: { position: 'asc' } },
       },
     );
     if (!batch) {
       throw new NotFoundException(`Bill batch with ID ${batchId} not found`);
     }
-    const items = batch.items.getItems().map((item) => ({
-      id: item.id,
-      position: item.position,
-      status: item.status,
-      bill_id: item.bill?.id ?? null,
-      parse_error_code: item.bill?.parse_error_code ?? null,
-      parse_error_message: item.bill?.parse_error_message ?? null,
-    }));
+    const items = await Promise.all(
+      batch.items.getItems().map(async (item) => ({
+        id: item.id,
+        position: item.position,
+        status: item.status,
+        bill_id: item.bill?.id ?? null,
+        ...(await this.billStateOf(householdId, item.bill ?? null)),
+        parse_error_code: item.bill?.parse_error_code ?? null,
+        parse_error_message: item.bill?.parse_error_message ?? null,
+      })),
+    );
     return {
       batch_id: batch.id,
       created_at: batch.created_at.toISOString(),
@@ -174,6 +187,33 @@ export class BillBatchService {
   }
 
   /** Parses a failed bill's photo again in a new one-item batch. */
+  /**
+   * What became of an item's bill. A live draft is checked against the
+   * household's confirmed bills on every read, so the answer follows later
+   * confirms and dismissals; nothing is stored.
+   */
+  async billStateOf(
+    householdId: string,
+    bill: Bill | null,
+  ): Promise<{
+    bill_status: BatchItemBillStatus | null;
+    possible_duplicate: boolean;
+  }> {
+    if (!bill) return { bill_status: null, possible_duplicate: false };
+    if (bill.deleted_at) {
+      return {
+        bill_status: BatchItemBillStatus.DISCARDED,
+        possible_duplicate: false,
+      };
+    }
+    const status = BILL_STATUS_OF[bill.status];
+    const possible_duplicate =
+      bill.status === BillStatus.DRAFT &&
+      (await this.duplicates.candidatesForBill(householdId, bill, { limit: 1 }))
+        .length > 0;
+    return { bill_status: status, possible_duplicate };
+  }
+
   async retry(
     householdId: string,
     userId: string,

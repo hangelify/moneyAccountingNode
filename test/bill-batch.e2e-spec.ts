@@ -419,6 +419,13 @@ describe('Batch photo parsing with the queue enabled (e2e)', () => {
     expect([state.items[0]?.bill_id, state.items[2]?.bill_id].sort()).toEqual(
       doneIds.sort(),
     );
+    expect(
+      state.items.map((i) => [i.bill_status, i.possible_duplicate]),
+    ).toEqual([
+      ['draft', false],
+      ['failed', false],
+      ['draft', false],
+    ]);
 
     const drafts = (await api(alice).get('bills/drafts').expect(200)).body as {
       data: BillDetailResponseDto[];

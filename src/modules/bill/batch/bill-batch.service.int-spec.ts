@@ -3,7 +3,7 @@ import { MikroORM, EntityManager, LockMode } from '@mikro-orm/core';
 import { PostgreSqlDriver } from '@mikro-orm/postgresql';
 import { MikroOrmModule } from '@mikro-orm/nestjs';
 import { Test } from '@nestjs/testing';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { Bill } from '../../../entities/bill.entity';
 import { BillBatch } from '../../../entities/bill-batch.entity';
@@ -102,6 +102,11 @@ describe('BillBatchService (PostgreSQL)', () => {
       'DELETE FROM bill_batches WHERE household_id IN (?, ?)',
       hids,
     );
+    await conn.execute(
+      `DELETE FROM bill_duplicate_dismissals
+        WHERE bill_id IN (SELECT id FROM bills WHERE household_id IN (?, ?))`,
+      hids,
+    );
     await conn.execute('DELETE FROM bills WHERE household_id IN (?, ?)', hids);
     await conn.execute('DELETE FROM households WHERE id IN (?, ?)', hids);
     await conn.execute('DELETE FROM users WHERE id = ?', [userId]);
@@ -142,6 +147,7 @@ describe('BillBatchService (PostgreSQL)', () => {
     service = new BillBatchService(
       orm.em,
       crud(),
+      new BillDuplicatesService(orm.em),
       storage as never,
       quota as never,
       gateway as never,
@@ -511,6 +517,7 @@ describe('BillBatchService (PostgreSQL)', () => {
         [householdId, 'item.failed'],
         [householdId, 'batch.completed'],
       ]);
+      expect(events[0]?.[1].data).toMatchObject({ bill_status: 'failed' });
     });
 
     it('fails a stale item whose job already failed or completed', async () => {
@@ -564,6 +571,177 @@ describe('BillBatchService (PostgreSQL)', () => {
       await expect(
         service.getBatch(otherHouseholdId, res.batch_id),
       ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    async function billWith(fields: Record<string, unknown>): Promise<string> {
+      const em = orm.em.fork();
+      const bill = em.create(Bill, {
+        household: householdId,
+        created_by: userId,
+        status: BillStatus.DRAFT,
+        bill_date: '2026-11-02',
+        amount: 0,
+        bill_date_inferred: true,
+        ...fields,
+      } as never);
+      await em.flush();
+      return bill.id;
+    }
+
+    /** A one-photo batch whose item is done with `billId`. */
+    async function batchOf(billId: string, photos = 1): Promise<string> {
+      const res = await service.createBatch({
+        householdId,
+        userId,
+        images: images(photos),
+      });
+      for (const item of res.items) {
+        if (item.status === BillBatchItemStatus.QUEUED) {
+          await service.markItemDone(item.id, billId);
+        }
+      }
+      return res.batch_id;
+    }
+
+    async function stateOf(
+      batchId: string,
+    ): Promise<{ bill_status: string | null; possible_duplicate: boolean }[]> {
+      const batch = await service.getBatch(householdId, batchId);
+      return batch.items.map((i) => ({
+        bill_status: i.bill_status,
+        possible_duplicate: i.possible_duplicate,
+      }));
+    }
+
+    const receipt = (): {
+      fiscal_register_id: string;
+      fiscal_receipt_number: string;
+    } => ({
+      fiscal_register_id: `REG-${randomUUID()}`,
+      fiscal_receipt_number: '42',
+    });
+
+    it('possibleDuplicateOf answers false when the bill cannot be read', async () => {
+      const em = orm.em.fork();
+      jest.spyOn(orm.em, 'fork').mockReturnValueOnce(em);
+      jest.spyOn(em, 'findOne').mockRejectedValueOnce(new Error('pool'));
+      jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+      await expect(
+        service.possibleDuplicateOf(householdId, randomUUID()),
+      ).resolves.toBe(false);
+      jest.restoreAllMocks();
+    });
+
+    it('a queued item has bill_status null and no possible duplicate', async () => {
+      const res = await service.createBatch({
+        householdId,
+        userId,
+        images: images(1),
+      });
+      expect(await stateOf(res.batch_id)).toEqual([
+        { bill_status: null, possible_duplicate: false },
+      ]);
+    });
+
+    it('a draft reads draft', async () => {
+      const batchId = await batchOf(await billWith({}));
+      expect(await stateOf(batchId)).toEqual([
+        { bill_status: 'draft', possible_duplicate: false },
+      ]);
+    });
+
+    it('a confirmed bill reads confirmed', async () => {
+      const batchId = await batchOf(
+        await billWith({ status: BillStatus.CONFIRMED }),
+      );
+      expect(await stateOf(batchId)).toEqual([
+        { bill_status: 'confirmed', possible_duplicate: false },
+      ]);
+    });
+
+    it('a failed item reads failed', async () => {
+      const batchId = await batchOf(await makeBill(BillStatus.FAILED));
+      expect(await stateOf(batchId)).toEqual([
+        { bill_status: 'failed', possible_duplicate: false },
+      ]);
+    });
+
+    it('a deleted draft reads discarded', async () => {
+      const id = await billWith({});
+      const batchId = await batchOf(id);
+      await crud().softDeleteBill(id, householdId);
+      expect(await stateOf(batchId)).toEqual([
+        { bill_status: 'discarded', possible_duplicate: false },
+      ]);
+    });
+
+    it('a retried failed item reads discarded', async () => {
+      const key = `ai/images/${householdId}/${randomUUID()}.jpg`;
+      const id = await makeBill(BillStatus.FAILED, key);
+      const batchId = await batchOf(id);
+      await service.retry(householdId, userId, id);
+      expect(await stateOf(batchId)).toEqual([
+        { bill_status: 'discarded', possible_duplicate: false },
+      ]);
+    });
+
+    it('a draft with the fiscal ids of a confirmed bill is a possible duplicate', async () => {
+      const ids = receipt();
+      await billWith({ status: BillStatus.CONFIRMED, amount: 5, ...ids });
+      const batchId = await batchOf(await billWith({ amount: 5, ...ids }));
+      expect(await stateOf(batchId)).toEqual([
+        { bill_status: 'draft', possible_duplicate: true },
+      ]);
+    });
+
+    it('a dismissed pair is not a possible duplicate', async () => {
+      const ids = receipt();
+      const original = await billWith({
+        status: BillStatus.CONFIRMED,
+        amount: 5,
+        ...ids,
+      });
+      const draft = await billWith({ amount: 5, ...ids });
+      await new BillDuplicatesService(orm.em.fork()).dismiss(
+        draft,
+        householdId,
+        userId,
+        original,
+      );
+      const batchId = await batchOf(draft);
+      expect(await stateOf(batchId)).toEqual([
+        { bill_status: 'draft', possible_duplicate: false },
+      ]);
+    });
+
+    it('a draft confirmed as a duplicate reads duplicate', async () => {
+      const ids = receipt();
+      const original = await billWith({
+        status: BillStatus.CONFIRMED,
+        amount: 5,
+        ...ids,
+      });
+      const batchId = await batchOf(
+        await billWith({
+          status: BillStatus.DUPLICATE,
+          duplicate_of: original,
+          amount: 5,
+          ...ids,
+        }),
+      );
+      expect(await stateOf(batchId)).toEqual([
+        { bill_status: 'duplicate', possible_duplicate: false },
+      ]);
+    });
+
+    it('two items of one photo report the same bill state', async () => {
+      const id = await billWith({ status: BillStatus.CONFIRMED });
+      const batchId = await batchOf(id, 2);
+      expect(await stateOf(batchId)).toEqual([
+        { bill_status: 'confirmed', possible_duplicate: false },
+        { bill_status: 'confirmed', possible_duplicate: false },
+      ]);
     });
   });
 

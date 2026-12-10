@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { BillBatchItemStatus } from '../../../../types/bill-batch-item-status.enum';
 import { BillParseErrorCode } from '../../../../types/bill-parse-error.enum';
+import { BatchItemBillStatus } from '../../../../types/batch-item-bill-status.enum';
 
 export class BillBatchItemDto {
   @ApiProperty({ format: 'uuid' })
@@ -19,6 +20,21 @@ export class BillBatchItemDto {
     description: 'The draft or failed bill; null while queued or processing',
   })
   bill_id!: string | null;
+
+  @ApiProperty({
+    enum: BatchItemBillStatus,
+    nullable: true,
+    description:
+      'What became of the bill: discarded when it was deleted; null while queued or processing',
+  })
+  bill_status!: BatchItemBillStatus | null;
+
+  @ApiProperty({
+    type: Boolean,
+    description:
+      'A draft that may be the same purchase as a confirmed bill; see possible_duplicates of the bill. Always false unless bill_status is draft',
+  })
+  possible_duplicate!: boolean;
 
   @ApiProperty({ enum: BillParseErrorCode, nullable: true })
   parse_error_code!: BillParseErrorCode | null;

@@ -28,6 +28,7 @@ import type {
 } from './bill-batch.service';
 import { BillEventsPublisher } from './bill-events.publisher';
 import type { ItemEvent } from './bill-events.types';
+import { BatchItemBillStatus } from '../../../types/batch-item-bill-status.enum';
 
 const NOT_A_RECEIPT_MESSAGE =
   'The photo is not a receipt or no items were recognized on it';
@@ -204,6 +205,11 @@ export class BillPhotoProcessor
     await this.publishItem(item, 'item.done', {
       status: BillBatchItemStatus.DONE,
       bill_id: billId,
+      bill_status: BatchItemBillStatus.DRAFT,
+      possible_duplicate: await this.batches.possibleDuplicateOf(
+        item.householdId,
+        billId,
+      ),
     });
     await this.publishIfComplete(item, res.completion);
   }
@@ -223,6 +229,7 @@ export class BillPhotoProcessor
     await this.publishItem(item, 'item.failed', {
       status: BillBatchItemStatus.FAILED,
       bill_id: res.billId!,
+      bill_status: BatchItemBillStatus.FAILED,
       parse_error_code: code,
       parse_error_message: message,
     });

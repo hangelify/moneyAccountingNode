@@ -82,7 +82,6 @@ import {
   DraftListResponseDto,
 } from './dto/bill-detail-response.dto';
 import { ListDraftsQueryDto } from './dto/list-drafts-query.dto';
-import { PossibleDuplicateDto } from './dto/bill-duplicates.dto';
 import { BillDuplicatesService } from './bill-duplicates.service';
 import { ExchangeRateService } from '../exchange-rate';
 import {
@@ -831,40 +830,12 @@ export class BillCrudService {
       };
     }
     return {
-      possible_duplicates: await this.candidatesOf(householdId, bill),
+      possible_duplicates: await this.duplicates.candidatesForBill(
+        householdId,
+        bill,
+      ),
       duplicate_of: null,
     };
-  }
-
-  /**
-   * Never throws: the write stands even if the look-alike lookup fails. A
-   * draft whose date was inferred has no reliable date, so only its receipt
-   * ids can match. A failed bill always has an inferred date, so the same
-   * applies to it.
-   */
-  private async candidatesOf(
-    householdId: string,
-    bill: Bill,
-  ): Promise<PossibleDuplicateDto[]> {
-    try {
-      return await this.duplicates.findCandidates(
-        householdId,
-        this.duplicates.probeOf(bill),
-        {
-          excludeBillId: bill.id,
-          fiscalOnly:
-            (bill.status === BillStatus.DRAFT ||
-              bill.status === BillStatus.FAILED) &&
-            bill.bill_date_inferred,
-        },
-      );
-    } catch (err) {
-      this.log.error(
-        `Looking up possible duplicates of bill ${bill.id} failed`,
-        err instanceof Error ? err.stack : String(err),
-      );
-      return [];
-    }
   }
 
   /**

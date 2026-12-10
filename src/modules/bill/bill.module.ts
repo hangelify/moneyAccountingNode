@@ -68,6 +68,11 @@ import { BILL_ITEM_TOLERANCE, readBillItemTolerance } from './bill-totals';
     { provide: BILL_ITEM_TOLERANCE, useFactory: readBillItemTolerance },
   ],
   // Batch parsing (BillBatchModule) reuses the bill writes and the ingest core.
-  exports: [BillAiOrchestrator, BillCrudService, BillPhotoIngestService],
+  exports: [
+    BillAiOrchestrator,
+    BillCrudService,
+    BillDuplicatesService,
+    BillPhotoIngestService,
+  ],
 })
 export class BillModule {}

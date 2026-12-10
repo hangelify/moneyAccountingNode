@@ -72,6 +72,7 @@ describe('BillPhotoProcessor', () => {
         billId: 'failed-bill',
         completion: null,
       }),
+      possibleDuplicateOf: jest.fn().mockResolvedValue(false),
     };
     ingest = { ingest: jest.fn() };
     storage = {
@@ -168,8 +169,38 @@ describe('BillPhotoProcessor', () => {
     expect(batches['markItemDone']).toHaveBeenCalledWith('item-1', 'draft-1');
     expect(events.publish.mock.calls).toEqual([
       itemEvent('item.processing', { status: 'processing' }),
-      itemEvent('item.done', { status: 'done', bill_id: 'draft-1' }),
+      itemEvent('item.done', {
+        status: 'done',
+        bill_id: 'draft-1',
+        bill_status: 'draft',
+        possible_duplicate: false,
+      }),
     ]);
+  });
+
+  it('item.done says possible_duplicate when the draft looks like a confirmed bill', async () => {
+    ingest.ingest.mockResolvedValue({
+      kind: 'existing',
+      billId: 'draft-old',
+      parsed: {},
+      requestId: null,
+    });
+    defined(batches['possibleDuplicateOf']).mockResolvedValue(true);
+
+    await processor.process(asJob(fakeJob()), 'tok');
+
+    expect(batches['possibleDuplicateOf']).toHaveBeenCalledWith(
+      'hh-1',
+      'draft-old',
+    );
+    expect(events.publish).toHaveBeenLastCalledWith(
+      ...itemEvent('item.done', {
+        status: 'done',
+        bill_id: 'draft-old',
+        bill_status: 'draft',
+        possible_duplicate: true,
+      }),
+    );
   });
 
   it('points an item at the existing open draft of the same photo', async () => {
@@ -184,7 +215,12 @@ describe('BillPhotoProcessor', () => {
 
     expect(batches['markItemDone']).toHaveBeenCalledWith('item-1', 'draft-old');
     expect(events.publish).toHaveBeenLastCalledWith(
-      ...itemEvent('item.done', { status: 'done', bill_id: 'draft-old' }),
+      ...itemEvent('item.done', {
+        status: 'done',
+        bill_id: 'draft-old',
+        bill_status: 'draft',
+        possible_duplicate: false,
+      }),
     );
   });
 
@@ -207,7 +243,12 @@ describe('BillPhotoProcessor', () => {
     );
     expect(batches['markItemFailed']).not.toHaveBeenCalled();
     expect(events.publish).toHaveBeenLastCalledWith(
-      ...itemEvent('item.done', { status: 'done', bill_id: 'draft-first' }),
+      ...itemEvent('item.done', {
+        status: 'done',
+        bill_id: 'draft-first',
+        bill_status: 'draft',
+        possible_duplicate: false,
+      }),
     );
   });
 
@@ -228,6 +269,7 @@ describe('BillPhotoProcessor', () => {
     });
     expect(events.publish).toHaveBeenLastCalledWith(
       ...itemEvent('item.failed', {
+        bill_status: 'failed',
         status: 'failed',
         bill_id: 'failed-bill',
         parse_error_code: 'not_a_receipt',
@@ -254,6 +296,7 @@ describe('BillPhotoProcessor', () => {
     });
     expect(events.publish).toHaveBeenLastCalledWith(
       ...itemEvent('item.failed', {
+        bill_status: 'failed',
         status: 'failed',
         bill_id: 'failed-bill',
         parse_error_code: 'save_failed',
@@ -307,6 +350,7 @@ describe('BillPhotoProcessor', () => {
     });
     expect(events.publish).toHaveBeenLastCalledWith(
       ...itemEvent('item.failed', {
+        bill_status: 'failed',
         status: 'failed',
         bill_id: 'failed-bill',
         parse_error_code: 'ai_failed',

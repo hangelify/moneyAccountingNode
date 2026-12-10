@@ -214,6 +214,24 @@ export class BillBatchService {
     return { bill_status: status, possible_duplicate };
   }
 
+  /**
+   * Whether a fresh draft may be a confirmed bill again, for `item.done`.
+   * False when the bill is gone; never throws.
+   */
+  async possibleDuplicateOf(
+    householdId: string,
+    billId: string,
+  ): Promise<boolean> {
+    const bill = await this.em
+      .fork()
+      .findOne(
+        Bill,
+        { id: billId, household: householdId },
+        { populate: ['market'] },
+      );
+    return (await this.billStateOf(householdId, bill)).possible_duplicate;
+  }
+
   async retry(
     householdId: string,
     userId: string,
@@ -569,6 +587,7 @@ export class BillBatchService {
         status: BillBatchItemStatus.FAILED,
         created_by_user_id: item.createdById,
         bill_id: res.billId!,
+        bill_status: BatchItemBillStatus.FAILED,
         parse_error_code: BillParseErrorCode.AI_FAILED,
         parse_error_message: message,
       },

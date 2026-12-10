@@ -1,5 +1,6 @@
 import type { BillBatchItemStatus } from '../../../types/bill-batch-item-status.enum';
 import type { BillParseErrorCode } from '../../../types/bill-parse-error.enum';
+import type { BatchItemBillStatus } from '../../../types/batch-item-bill-status.enum';
 
 export const BILL_EVENTS_PATTERN = 'bill-events:*';
 const CHANNEL_PREFIX = 'bill-events:';
@@ -22,6 +23,10 @@ export interface ItemEvent {
   status: BillBatchItemStatus;
   created_by_user_id: string | null;
   bill_id?: string;
+  /** On item.done and item.failed: what the bill is now. */
+  bill_status?: BatchItemBillStatus;
+  /** On item.done: the draft may be the same purchase as a confirmed bill. */
+  possible_duplicate?: boolean;
   parse_error_code?: BillParseErrorCode;
   parse_error_message?: string;
 }

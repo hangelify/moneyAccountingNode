@@ -517,6 +517,7 @@ describe('BillBatchService (PostgreSQL)', () => {
         [householdId, 'item.failed'],
         [householdId, 'batch.completed'],
       ]);
+      expect(events[0]?.[1].data).toMatchObject({ bill_status: 'failed' });
     });
 
     it('fails a stale item whose job already failed or completed', async () => {

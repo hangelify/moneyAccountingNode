@@ -78,6 +78,9 @@ function makeService() {
     probeOf: jest.fn().mockReturnValue({}),
     originalOf: jest.fn(),
     promoteAfterDelete: jest.fn().mockResolvedValue(undefined),
+    // The real rule over the mocked look-up, so its failure handling is kept.
+    candidatesForBill: BillDuplicatesService.prototype.candidatesForBill,
+    log: new Logger('BillDuplicatesService'),
   };
   const markets = { findOrCreate: jest.fn() };
   return {

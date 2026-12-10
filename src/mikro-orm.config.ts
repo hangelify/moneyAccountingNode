@@ -31,6 +31,12 @@ export function createMikroOrmConfig() {
       // One committed snapshot whatever DB_NAME is (CI, e2e and drift
       // checks use other database names).
       snapshotName: '.snapshot-accounting',
+      // Each migration in its own transaction (HAN-190). With one shared
+      // transaction a non-transactional migration (create index
+      // concurrently) runs on another pooled connection and waits for locks
+      // an earlier pending migration holds until the shared commit: the run
+      // hangs. Trade-off: a failed run leaves the earlier migrations applied.
+      allOrNothing: false,
     },
     seeder: {
       path: './src/seeders',

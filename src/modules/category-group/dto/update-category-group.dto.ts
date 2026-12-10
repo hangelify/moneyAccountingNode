@@ -1,7 +1,35 @@
-import { PartialType } from '@nestjs/swagger';
-import { CreateCategoryGroupDto } from './create-category-group.dto';
+import { ValidateIf } from 'class-validator';
+import { ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  GROUP_NAME_MAX_LENGTH,
+  GroupNameRules,
+  SortOrderRules,
+} from './category-group-fields';
 
-/** Name and/or position; the omitted fields stay as they are. */
-export class UpdateCategoryGroupDto extends PartialType(
-  CreateCategoryGroupDto,
-) {}
+// Omitted fields stay as they are; null is not "omitted" and is rejected
+// (IsOptional would let null through to a NOT NULL column).
+const unlessOmitted = (): PropertyDecorator =>
+  ValidateIf((_dto: object, value: unknown) => value !== undefined);
+
+/** Name and/or position. */
+export class UpdateCategoryGroupDto {
+  @ApiPropertyOptional({
+    description:
+      'New name, trimmed; unique case-insensitively in the household',
+    example: 'Food',
+    minLength: 1,
+    maxLength: GROUP_NAME_MAX_LENGTH,
+  })
+  @unlessOmitted()
+  @GroupNameRules()
+  name?: string;
+
+  @ApiPropertyOptional({
+    description: 'New position in the list (ascending, ties by name)',
+    example: 2,
+    minimum: 0,
+  })
+  @unlessOmitted()
+  @SortOrderRules()
+  sort_order?: number;
+}

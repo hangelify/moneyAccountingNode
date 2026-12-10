@@ -145,6 +145,14 @@ describe('Category groups (e2e)', () => {
       await postGroup(body).expect(400);
     });
 
+    it('answers 400 for 41 code points that end in an emoji variation sequence', async () => {
+      await postGroup({ name: 'a'.repeat(39) + '\u2764\uFE0F' }).expect(400);
+    });
+
+    it('accepts 40 code points that end in an emoji variation sequence', async () => {
+      await postGroup({ name: 'a'.repeat(38) + '\u2764\uFE0F' }).expect(201);
+    });
+
     it('accepts a 40-character name', async () => {
       await postGroup({ name: 'a'.repeat(40) }).expect(201);
     });
@@ -244,6 +252,14 @@ describe('Category groups (e2e)', () => {
       const food = await createGroup('Food');
       const res = await putGroup(food.id, {}).expect(200);
       expect(res.body).toMatchObject({ name: 'Food', sort_order: 0 });
+    });
+
+    it.each([
+      ['a null name', { name: null }],
+      ['a null sort_order', { sort_order: null }],
+    ])('answers 400 for %s', async (_label, body) => {
+      const food = await createGroup('Food');
+      await putGroup(food.id, body).expect(400);
     });
 
     it('answers 400 for a name with a line break', async () => {

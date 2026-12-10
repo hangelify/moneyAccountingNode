@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../src/mikro-orm.config';
+import { Migration20261210120002_AddCategoriesGroupIdIndex } from '../src/migrations/Migration20261210120002_AddCategoriesGroupIdIndex';
 
 // category_groups and categories.group_id (HAN-190): the database enforces
 // the group name rules and the template key, and keeps categories when their
@@ -191,5 +192,44 @@ describe('category groups schema (PostgreSQL)', () => {
       `select convalidated from pg_constraint where conname = 'categories_group_id_fkey'`,
     )) as { convalidated: boolean }[];
     expect(rows).toEqual([{ convalidated: true }]);
+  });
+});
+
+// The index migration runs outside any transaction (HAN-190).
+describe('categories.group_id index migration (PostgreSQL)', () => {
+  let orm: MikroORM;
+
+  beforeAll(async () => {
+    orm = await MikroORM.init(createMikroOrmConfig());
+  });
+
+  afterAll(async () => {
+    await orm.close();
+  });
+
+  // Outside the per-test transaction: concurrent index builds cannot run in
+  // one. A run that failed midway leaves an INVALID index; the migration
+  // drops it first, so running it again ends with one valid index.
+  it('index migration is re-runnable', async () => {
+    const migration = new Migration20261210120002_AddCategoriesGroupIdIndex(
+      orm.em.getDriver(),
+      orm.config,
+    );
+    for (let run = 0; run < 2; run++) {
+      migration.reset();
+      migration.up();
+      for (const query of migration.getQueries()) {
+        await orm.em.getConnection().execute(query);
+      }
+    }
+    await orm.em.getConnection().execute('reset lock_timeout');
+    await orm.em.getConnection().execute('reset statement_timeout');
+
+    const rows = await orm.em
+      .getConnection()
+      .execute<
+        { indisvalid: boolean }[]
+      >(`select i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = 'categories_group_id_index'`);
+    expect(rows).toEqual([{ indisvalid: true }]);
   });
 });

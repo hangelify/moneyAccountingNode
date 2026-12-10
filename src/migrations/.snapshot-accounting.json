@@ -2540,6 +2540,16 @@
       "indexes": [
         {
           "columnNames": [
+            "group_id"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "categories_group_id_index",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
             "household_id"
           ],
           "composite": false,

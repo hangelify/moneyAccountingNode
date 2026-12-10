@@ -48,6 +48,10 @@ describe('database indexes (PostgreSQL)', () => {
       'ON public.categories USING btree (household_id)',
     ],
     [
+      'categories_group_id_index',
+      'ON public.categories USING btree (group_id)',
+    ],
+    [
       'bills_household_status_date_index',
       'ON public.bills USING btree (household_id, status, bill_date DESC) WHERE (deleted_at IS NULL)',
     ],

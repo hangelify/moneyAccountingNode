@@ -18,6 +18,7 @@ import { CategoryGroup } from './category-group.entity';
 // load did not filter categories.deleted_at; it does now, so a partial index
 // would also be used, but switching needs a migration.
 @Index({ name: 'categories_household_id_index', properties: ['household'] })
+@Index({ name: 'categories_group_id_index', properties: ['group'] })
 // Case-insensitive unique name among a household's live categories.
 @Index({
   name: 'categories_household_id_name_lower_unique',

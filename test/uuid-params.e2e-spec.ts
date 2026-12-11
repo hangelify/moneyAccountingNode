@@ -49,6 +49,8 @@ describe('UUID route params (e2e)', () => {
     }
     routes.push(['put', `${h}/category-limits/abc`]);
     routes.push(['delete', `${h}/category-limits/abc`]);
+    routes.push(['put', `${h}/category-limits/groups/abc`]);
+    routes.push(['delete', `${h}/category-limits/groups/abc`]);
     routes.push(['delete', `${h}/members/abc`]);
 
     for (const [method, path] of routes) {

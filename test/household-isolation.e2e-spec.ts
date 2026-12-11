@@ -95,6 +95,9 @@ describe('Household isolation (e2e)', () => {
       ['get', `${h}/category-limits`],
       ['put', `${h}/category-limits/${r.category}`],
       ['delete', `${h}/category-limits/${r.category}`],
+      ['post', `${h}/category-limits/groups/${r.group}`],
+      ['put', `${h}/category-limits/groups/${r.group}`],
+      ['delete', `${h}/category-limits/groups/${r.group}`],
       ['post', `${h}/category-groups`],
       ['get', `${h}/category-groups`],
       ['put', `${h}/category-groups/${r.group}`],
@@ -199,6 +202,27 @@ describe('Household isolation (e2e)', () => {
         amount: 10,
       }).expect(404);
       await call(alice, 'delete', path).expect(404);
+      await expectBobsDataIntact();
+    });
+
+    it('category-limits: a foreign group id answers 404', async () => {
+      const path = `${own()}/category-limits/groups/${bobs.group}`;
+      const body = { period_type: 'MONTHLY', amount: 10 };
+      const message = `Category group with ID ${bobs.group} not found`;
+      for (const [method, sent] of [
+        ['post', body],
+        ['put', body],
+        ['delete', undefined],
+      ] as const) {
+        const res = await call(alice, method, path, sent).expect(404);
+        expect(res.body).toMatchObject({ message });
+      }
+      const limits = await call(
+        bob,
+        'get',
+        `/households/${bob.householdId}/category-limits?include_history=true`,
+      ).expect(200);
+      expect(limits.body).toEqual([]);
       await expectBobsDataIntact();
     });
 

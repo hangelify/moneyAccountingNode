@@ -51,6 +51,12 @@ const CATEGORY_ID_PARAM = {
   example: '123e4567-e89b-12d3-a456-426614174000',
 };
 
+const GROUP_ID_PARAM = {
+  name: 'groupId',
+  description: 'Category group whose limit is addressed',
+  example: '123e4567-e89b-12d3-a456-426614174000',
+};
+
 @ApiTags('category-limits')
 @Controller('households/:hid/category-limits')
 @UseGuards(JwtAuthGuard, HouseholdMemberGuard)
@@ -62,7 +68,7 @@ export class CategoryLimitController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'List category spending limits' })
+  @ApiOperation({ summary: 'List spending limits of groups and categories' })
   @ApiListCategoryLimitsResponses()
   list(
     @CurrentHousehold() ctx: HouseholdContext,
@@ -140,5 +146,48 @@ export class CategoryLimitController {
     @Param('categoryId', ParseUUIDPipe) categoryId: string,
   ): Promise<CategoryLimitDto> {
     return this.limits.remove(ctx.householdId, user.id, categoryId);
+  }
+
+  @Post('groups/:groupId')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Set a limit on a category group that has none' })
+  @ApiParam(GROUP_ID_PARAM)
+  @ApiCreateCategoryLimitResponses()
+  createForGroup(
+    @CurrentHousehold() { householdId }: HouseholdContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Body() dto: UpdateCategoryLimitDto,
+  ): Promise<CategoryLimitDto> {
+    return this.limits.createForGroup({ householdId, groupId }, user.id, dto);
+  }
+
+  @Put('groups/:groupId')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Replace a category group's limit" })
+  @ApiParam(GROUP_ID_PARAM)
+  @ApiUpdateCategoryLimitResponses()
+  updateForGroup(
+    @CurrentHousehold() { householdId }: HouseholdContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Body() dto: UpdateCategoryLimitDto,
+  ): Promise<CategoryLimitDto> {
+    return this.limits.updateForGroup({ householdId, groupId }, user.id, dto);
+  }
+
+  @Delete('groups/:groupId')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: "Remove a category group's limit at the end of its period",
+  })
+  @ApiParam(GROUP_ID_PARAM)
+  @ApiDeleteCategoryLimitResponses()
+  removeForGroup(
+    @CurrentHousehold() { householdId }: HouseholdContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+  ): Promise<CategoryLimitDto> {
+    return this.limits.removeForGroup({ householdId, groupId }, user.id);
   }
 }

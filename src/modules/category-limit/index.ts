@@ -4,7 +4,7 @@
 // loading this barrel never pulls the module graph (and its cycles) in.
 
 export type { LimitChange } from './limit-versions';
-export { writeCategoryLimit } from './category-limit-write';
+export { writeCategoryLimit, writeLimit } from './category-limit-write';
 export { CategoryLimitService } from './category-limit.service';
 export {
   CategoryLimitDto,

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { NotFoundException } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/core';
 import { PostgreSqlDriver } from '@mikro-orm/postgresql';
 import { MikroOrmModule } from '@mikro-orm/nestjs';
@@ -8,6 +9,8 @@ import { CategoryGroup } from '../../entities/category-group.entity';
 import { Household } from '../../entities/household.entity';
 import { User } from '../../entities/user.entity';
 import { Currency } from '../../types/currency.enum';
+import { LimitPeriodType } from '../../types/limit-period-type.enum';
+import { writeLimit } from '../category-limit';
 import { CategoryGroupService } from './category-group.service';
 
 jest.setTimeout(30_000);
@@ -227,5 +230,77 @@ describe('category group membership under concurrency (PostgreSQL)', () => {
     await service().remove(groupId, householdId);
 
     expect(await groupIdOf(a)).toBeNull();
+  });
+
+  // The limit is closed before the categories are locked (HAN-194).
+  it('a failed delete leaves the limit and the group', async () => {
+    const { groupId, a } = await makeGroup(true);
+    await sql(
+      `insert into category_limits
+         (household_id, group_id, period_type, amount, currency, effective_from)
+       values (?, ?, 'MONTHLY', 100, 'EUR', '2026-01-01')`,
+      [householdId, groupId],
+    );
+    let outcome: Promise<unknown> | undefined;
+
+    await whileLocked(a, async () => {
+      outcome = service()
+        .remove(groupId, householdId)
+        .then(
+          () => 'deleted',
+          (error: unknown) => error,
+        );
+      await waitingOnLock();
+      await sql(
+        `select pg_cancel_backend(pid) from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'`,
+      );
+      await outcome;
+    });
+
+    expect(await outcome).toMatchObject({ code: '57014' });
+    expect(
+      await sql('select effective_to from category_limits where group_id = ?', [
+        groupId,
+      ]),
+    ).toEqual([{ effective_to: null }]);
+    expect(
+      await sql(
+        'select id from category_limit_carry_stops where group_id = ?',
+        [groupId],
+      ),
+    ).toEqual([]);
+    expect(await groupIdOf(a)).toBe(groupId);
+    const group = await orm.em.fork().findOneOrFail(CategoryGroup, groupId);
+    expect(group.deleted_at).toBeNull();
+  });
+
+  it('a limit set during the delete never stays open on the deleted group', async () => {
+    const { groupId } = await makeGroup(true);
+
+    const [removed, written] = await Promise.allSettled([
+      service().remove(groupId, householdId),
+      orm.em
+        .fork()
+        .transactional((tx) =>
+          writeLimit(
+            tx,
+            { householdId, target: { type: 'group', id: groupId } },
+            { kind: 'set', period_type: LimitPeriodType.MONTHLY, amount: 100 },
+            { userId: null, today: '2026-11-15' },
+          ),
+        ),
+    ]);
+
+    expect(removed.status).toBe('fulfilled');
+    if (written.status === 'rejected') {
+      expect(written.reason).toBeInstanceOf(NotFoundException);
+    }
+    expect(
+      await sql(
+        'select id from category_limits where group_id = ? and effective_to is null',
+        [groupId],
+      ),
+    ).toEqual([]);
   });
 });

@@ -3,6 +3,8 @@ import { EntityManager, LockMode } from '@mikro-orm/core';
 import { CategoryGroup } from '../../entities/category-group.entity';
 import { Category } from '../../entities/category.entity';
 import { Household } from '../../entities/household.entity';
+import { todayIsoDate } from '../../common/utils/calendar-date';
+import { writeLimit } from '../category-limit';
 import { changeCategoriesGroup } from './category-group-membership';
 import { CreateCategoryGroupDto } from './dto/create-category-group.dto';
 import { UpdateCategoryGroupDto } from './dto/update-category-group.dto';
@@ -77,7 +79,8 @@ export class CategoryGroupService {
 
   /**
    * Soft delete a live group. Its categories become ungrouped in the same
-   * transaction: `on delete set null` only fires on a real delete.
+   * transaction: `on delete set null` only fires on a real delete. Its open
+   * limit runs to the end of the current period.
    */
   async remove(
     id: string,
@@ -86,6 +89,13 @@ export class CategoryGroupService {
   ): Promise<void> {
     await this.em.fork().transactional(async (tx) => {
       const group = await this.lockGroup(tx, id, householdId);
+      // Before deleted_at is set: the write only finds a live group.
+      await writeLimit(
+        tx,
+        { householdId, target: { type: 'group', id } },
+        { kind: 'remove' },
+        { userId: null, today: todayIsoDate(now) },
+      );
       await changeCategoriesGroup(tx, { group: id }, null);
       group.deleted_at = now;
     });

@@ -333,9 +333,11 @@ export class HouseholdService {
 
   /**
    * Gives every member in `members` (ascending user_id) their own copy of the
-   * household. Bills and categories are locked FOR SHARE first, so edits of
-   * existing rows either finished before or wait for the whole copy; the
-   * rows to copy are then picked once, so every copy holds the same rows.
+   * household. Bills, category groups and categories are locked FOR SHARE
+   * first, so edits of existing rows (and of their limits) either finished
+   * before or wait for the whole copy; the rows to copy are then picked once,
+   * so every copy holds the same rows. Groups go before categories, as when a
+   * group is deleted or given categories.
    */
   private async copyForMembers(
     txEm: EntityManager,
@@ -346,6 +348,12 @@ export class HouseholdService {
     const ctx: unknown = txEm.getTransactionContext();
     await conn.execute(
       'select 1 from "bills" where "household_id" = ? and "deleted_at" is null order by "id" for share',
+      [source.id],
+      'all',
+      ctx,
+    );
+    await conn.execute(
+      'select 1 from "category_groups" where "household_id" = ? order by "id" for share',
       [source.id],
       'all',
       ctx,

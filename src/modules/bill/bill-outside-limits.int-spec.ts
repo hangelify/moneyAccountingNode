@@ -263,6 +263,28 @@ describe('bills outside limits (PostgreSQL)', () => {
     expect(ids(await list())).toContain(b.o1);
   });
 
+  // A limit of a group has no category; NOT IN with a null would drop every
+  // line that has one (HAN-193).
+  it('a limit of a group does not hide outside lines', async () => {
+    const groupId = randomUUID();
+    await sql(
+      `insert into category_groups (id, household_id, name) values (?, ?, 'Group')`,
+      [groupId, hid],
+    );
+    try {
+      await sql(
+        `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
+         values (?, ?, 'MONTHLY', 400, 'EUR', '2026-09-01')`,
+        [hid, groupId],
+      );
+      const r = await list();
+      expect(ids(r)).toEqual([b.o5, b.o2, b.o1]);
+      expect(r.other_total).toBe(57.5);
+    } finally {
+      await sql('delete from category_groups where id = ?', [groupId]);
+    }
+  });
+
   it('a bill with limited lines only is not listed', async () => {
     expect(ids(await list())).not.toContain(b.o3);
   });

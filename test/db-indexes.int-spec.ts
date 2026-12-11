@@ -52,6 +52,18 @@ describe('database indexes (PostgreSQL)', () => {
       'ON public.categories USING btree (group_id)',
     ],
     [
+      'category_limits_group_open_unique',
+      'CREATE UNIQUE INDEX category_limits_group_open_unique ON public.category_limits USING btree (group_id) WHERE (effective_to IS NULL)',
+    ],
+    [
+      'category_limits_household_group_from_index',
+      'ON public.category_limits USING btree (household_id, group_id, effective_from)',
+    ],
+    [
+      'category_limit_carry_stops_group_unique',
+      'CREATE UNIQUE INDEX category_limit_carry_stops_group_unique ON public.category_limit_carry_stops USING btree (group_id, period_type, period_start)',
+    ],
+    [
       'bills_household_status_date_index',
       'ON public.bills USING btree (household_id, status, bill_date DESC) WHERE (deleted_at IS NULL)',
     ],

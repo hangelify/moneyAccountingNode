@@ -59,7 +59,8 @@ const pgArray = (values: string[]): string =>
  * Versions of all types starting on or before `end` with their category (the
  * one starting on `end` gives `carries_to`), the "do not carry over" marks of
  * all types up to `start`, and the categories with a version of any type
- * overlapping `[start, end)`.
+ * overlapping `[start, end)`. Limits and marks of groups are left out until
+ * HAN-197 reports them.
  */
 export async function readLimits(
   tx: EntityManager,
@@ -82,7 +83,8 @@ export async function readLimits(
     tx,
     `SELECT category_id, period_start::text AS period_start, period_type
      FROM   category_limit_carry_stops
-     WHERE  household_id = ? AND period_start <= ?`,
+     WHERE  household_id = ? AND category_id IS NOT NULL
+       AND  period_start <= ?`,
     [householdId, start],
   );
   const limitedSql = limitedCategoryIdsSql(householdId, { start, end });

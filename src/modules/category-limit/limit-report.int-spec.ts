@@ -11,6 +11,7 @@ import { EXCHANGE_RATE_PROVIDER, ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { SpendingBreakdownService } from '../bill';
 import { CategoryLimitService } from './category-limit.service';
+import { readLimits } from './limit-report.queries';
 import { LimitReportService } from './limit-report.service';
 import type {
   LimitReportCategoryDto,
@@ -644,6 +645,50 @@ describe('limits report (PostgreSQL)', () => {
 
     expect(r.categories.map((c) => c.category_id)).toEqual([monthly]);
     expect(r.other_spent).toBe(120);
+  });
+
+  // Groups get their own rows in HAN-197.
+  it('a limit and a mark of a group do not change the report', async () => {
+    const hid = await household();
+    const food = await category(hid);
+    const other = await category(hid);
+    await limit(food, MONTHLY, 100, '2026-09-05');
+    await bill(hid, '2026-10-10', [[food, 80]]);
+    await bill(hid, '2026-11-10', [
+      [food, 30],
+      [other, 20],
+      [null, 5],
+    ]);
+    const before = await report(hid, MONTHLY, '2026-11-15');
+    expect(before.categories).toHaveLength(1);
+    expect(before.other_spent).toBe(25);
+
+    const groupId = randomUUID();
+    await sql(
+      `insert into category_groups (id, household_id, name) values (?, ?, 'Group')`,
+      [groupId, hid],
+    );
+    await sql(
+      `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
+       values (?, ?, 'MONTHLY', 400, 'EUR', '2026-09-01')`,
+      [hid, groupId],
+    );
+    await sql(
+      `insert into category_limit_carry_stops (household_id, group_id, period_type, period_start)
+       values (?, ?, 'MONTHLY', '2026-10-01')`,
+      [hid, groupId],
+    );
+
+    expect(await report(hid, MONTHLY, '2026-11-15')).toEqual(before);
+    // The mark and the limit are not even read: without a category they match
+    // nothing in the report, so its output alone would not show them.
+    const read = await orm.em
+      .fork()
+      .transactional((tx) =>
+        readLimits(tx, hid, { start: '2026-11-01', end: '2026-12-01' }),
+      );
+    expect(read.stops).toEqual([]);
+    expect([...read.limitedCategoryIds]).toEqual([food]);
   });
 
   it('archived category with a limit in force is listed', async () => {

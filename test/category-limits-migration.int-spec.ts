@@ -75,7 +75,7 @@ describe('ReplaceBudgetsWithCategoryLimits migration (PostgreSQL)', () => {
       (household_id, category_id, period_type, amount, currency, effective_from, effective_to, created_by_id)
       values (?, ?, 'MONTHLY', ?, 'EUR', ?, ?, ?)`;
 
-    it('exists with both checks and the partial unique index', async () => {
+    it('exists with its checks and the partial unique index', async () => {
       const checks = await sql(
         `select conname from pg_constraint
          where conrelid = 'category_limits'::regclass and contype = 'c'
@@ -84,6 +84,7 @@ describe('ReplaceBudgetsWithCategoryLimits migration (PostgreSQL)', () => {
       expect(checks.map((r) => String(r['conname']))).toEqual([
         'category_limits_amount_positive',
         'category_limits_effective_range',
+        'category_limits_one_target',
       ]);
 
       const [index] = await sql(

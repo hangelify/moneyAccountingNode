@@ -10,7 +10,8 @@ export interface SqlFragment {
 
 /**
  * `SELECT category_id` of the household's categories with a limit version of
- * any period type overlapping `[start, end)`; rows may repeat.
+ * any period type overlapping `[start, end)`; rows may repeat. Limits of
+ * groups have no category and are left out until HAN-196 counts them.
  */
 export function limitedCategoryIdsSql(
   householdId: string,
@@ -19,7 +20,8 @@ export function limitedCategoryIdsSql(
   return {
     sql: `SELECT category_id
           FROM   category_limits
-          WHERE  household_id = ? AND effective_from < ?
+          WHERE  household_id = ? AND category_id IS NOT NULL
+            AND  effective_from < ?
             AND  (effective_to IS NULL OR effective_to > ?)`,
     params: [householdId, range.end, range.start],
   };
@@ -28,7 +30,7 @@ export function limitedCategoryIdsSql(
 /**
  * True for a bill line `line` (a code alias, never input) outside limits in
  * `[start, end)`: no category, or a category without a limit in the period.
- * `category_limits.category_id` is NOT NULL, so `NOT IN` is safe.
+ * `limitedCategoryIdsSql` returns no nulls, so `NOT IN` is safe.
  */
 export function outsideLimitsLine(
   line: string,

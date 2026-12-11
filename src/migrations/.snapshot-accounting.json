@@ -2823,7 +2823,7 @@
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
           "unique": true,
           "length": null,
           "precision": null,
@@ -2853,6 +2853,23 @@
         },
         "created_by_id": {
           "name": "created_by_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "group_id": {
+          "name": "group_id",
           "type": "uuid",
           "unsigned": false,
           "autoincrement": false,
@@ -2955,6 +2972,15 @@
           "unique": false
         },
         {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "category_limit_carry_stops_group_unique",
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"category_limit_carry_stops_group_unique\" on \"category_limit_carry_stops\" (\"group_id\", \"period_type\", \"period_start\")"
+        },
+        {
           "columnNames": [
             "household_id",
             "period_type",
@@ -2990,7 +3016,13 @@
           "unique": true
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "category_limit_carry_stops_one_target",
+          "expression": "num_nonnulls(category_id, group_id) = 1",
+          "definition": "check (num_nonnulls(category_id, group_id) = 1)"
+        }
+      ],
       "triggers": [],
       "foreignKeys": {
         "category_limit_carry_stops_category_id_fkey": {
@@ -3018,6 +3050,18 @@
           "referencedTableName": "public.users",
           "updateRule": "cascade",
           "deleteRule": "set null"
+        },
+        "category_limit_carry_stops_group_id_fkey": {
+          "columnNames": [
+            "group_id"
+          ],
+          "constraintName": "category_limit_carry_stops_group_id_fkey",
+          "localTableName": "public.category_limit_carry_stops",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.category_groups",
+          "deleteRule": "cascade"
         },
         "category_limit_carry_stops_household_id_fkey": {
           "columnNames": [
@@ -3062,7 +3106,7 @@
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -3264,6 +3308,23 @@
           "enumItems": [],
           "mappedType": "date"
         },
+        "group_id": {
+          "name": "group_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "household_id": {
           "name": "household_id",
           "type": "uuid",
@@ -3360,6 +3421,15 @@
           "unique": false
         },
         {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "category_limits_group_open_unique",
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"category_limits_group_open_unique\" on \"category_limits\" (\"group_id\") where \"effective_to\" is null"
+        },
+        {
           "columnNames": [
             "household_id",
             "category_id",
@@ -3368,6 +3438,18 @@
           "composite": true,
           "constraint": false,
           "keyName": "category_limits_household_category_from_index",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "household_id",
+            "group_id",
+            "effective_from"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "category_limits_household_group_from_index",
           "primary": false,
           "unique": false
         },
@@ -3392,6 +3474,11 @@
           "name": "category_limits_effective_range",
           "expression": "effective_to is null or effective_to > effective_from",
           "definition": "check (effective_to is null or effective_to > effective_from)"
+        },
+        {
+          "name": "category_limits_one_target",
+          "expression": "num_nonnulls(category_id, group_id) = 1",
+          "definition": "check (num_nonnulls(category_id, group_id) = 1)"
         }
       ],
       "triggers": [],
@@ -3421,6 +3508,18 @@
           "referencedTableName": "public.users",
           "updateRule": "cascade",
           "deleteRule": "set null"
+        },
+        "category_limits_group_id_fkey": {
+          "columnNames": [
+            "group_id"
+          ],
+          "constraintName": "category_limits_group_id_fkey",
+          "localTableName": "public.category_limits",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.category_groups",
+          "deleteRule": "cascade"
         },
         "category_limits_household_id_fkey": {
           "columnNames": [

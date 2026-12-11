@@ -6,21 +6,29 @@ import {
   ManyToOne,
   Index,
   Unique,
+  Check,
 } from '@mikro-orm/decorators/legacy';
 import { BaseEntity } from './base.entity';
 import { Household } from './household.entity';
 import { Category } from './category.entity';
+import { CategoryGroup } from './category-group.entity';
 import { User } from './user.entity';
 import { LimitPeriodType } from '../types/limit-period-type.enum';
 
 /**
  * "Do not carry this period's limit balance over to the next period":
- * one mark per category and period (HAN-25).
+ * one mark per target and period (HAN-25). The target is a category or a
+ * group of categories (HAN-164), exactly one of the two.
  */
 @Entity({ tableName: 'category_limit_carry_stops' })
 @Unique({
   name: 'category_limit_carry_stops_unique',
   properties: ['category', 'period_type', 'period_start'],
+})
+@Index({
+  name: 'category_limit_carry_stops_group_unique',
+  expression:
+    'create unique index "category_limit_carry_stops_group_unique" on "category_limit_carry_stops" ("group_id", "period_type", "period_start")',
 })
 // Report: a household's marks by period type, category and period start.
 @Index({
@@ -31,6 +39,10 @@ import { LimitPeriodType } from '../types/limit-period-type.enum';
   name: 'category_limit_carry_stops_created_by_id_index',
   properties: ['created_by'],
 })
+@Check({
+  name: 'category_limit_carry_stops_one_target',
+  expression: 'num_nonnulls(category_id, group_id) = 1',
+})
 export class CategoryLimitCarryStop extends BaseEntity {
   @ManyToOne(() => Household, {
     nullable: false,
@@ -40,11 +52,20 @@ export class CategoryLimitCarryStop extends BaseEntity {
   household!: Rel<Household>;
 
   @ManyToOne(() => Category, {
-    nullable: false,
+    nullable: true,
     deleteRule: 'cascade',
     foreignKeyName: 'category_limit_carry_stops_category_id_fkey',
   })
-  category!: Rel<Category>;
+  category?: Rel<Category> | null;
+
+  @ManyToOne(() => CategoryGroup, {
+    nullable: true,
+    fieldName: 'group_id',
+    deleteRule: 'cascade',
+    updateRule: 'no action',
+    foreignKeyName: 'category_limit_carry_stops_group_id_fkey',
+  })
+  group?: Rel<CategoryGroup> | null;
 
   @Enum({
     items: () => LimitPeriodType,

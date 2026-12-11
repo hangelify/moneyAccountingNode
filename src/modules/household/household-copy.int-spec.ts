@@ -366,6 +366,29 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     expect(grouped.n).toBe(0);
   });
 
+  // Until HAN-237 copies groups, their limits would point at the source's.
+  it('leaves out limits and marks of groups', async () => {
+    const s = await seedRichHousehold();
+    const g = await one<{ id: string }>(
+      `insert into category_groups (household_id, name) values (?, 'Food') returning id`,
+      [s.h],
+    );
+    await sql(
+      `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
+       values (?, ?, 'MONTHLY', 400, 'EUR', '2026-01-01')`,
+      [s.h, g.id],
+    );
+    await sql(
+      `insert into category_limit_carry_stops (household_id, group_id, period_type, period_start)
+       values (?, ?, 'MONTHLY', '2026-10-01')`,
+      [s.h, g.id],
+    );
+
+    const copyId = await copy(s.h, s.b, 'Mine');
+
+    expect(await counts(copyId)).toEqual(richCounts);
+  });
+
   it('remaps links inside the copy', async () => {
     const s = await seedRichHousehold();
     const c = await copy(s.h, s.b, 'Mine');

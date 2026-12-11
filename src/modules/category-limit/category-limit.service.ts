@@ -14,17 +14,23 @@ import {
   UpdateCategoryLimitDto,
 } from './dto/category-limit.dto';
 
-const toDto = (row: CategoryLimit): CategoryLimitDto => ({
-  id: row.id,
-  category_id: row.category.id,
-  category_name: row.category.name,
-  category_archived: row.category.deleted_at != null,
-  period_type: row.period_type,
-  amount: decimalToNumber(row.amount),
-  currency: row.currency,
-  effective_from: row.effective_from,
-  effective_to: row.effective_to,
-});
+const toDto = (row: CategoryLimit): CategoryLimitDto => {
+  // `list` and the writes only meet limits of categories until HAN-195.
+  if (!row.category) {
+    throw new InternalServerErrorException(`Limit ${row.id} has no category`);
+  }
+  return {
+    id: row.id,
+    category_id: row.category.id,
+    category_name: row.category.name,
+    category_archived: row.category.deleted_at != null,
+    period_type: row.period_type,
+    amount: decimalToNumber(row.amount),
+    currency: row.currency,
+    effective_from: row.effective_from,
+    effective_to: row.effective_to,
+  };
+};
 
 /** Versioned per-category spending limits of a household. */
 @Injectable()
@@ -34,6 +40,7 @@ export class CategoryLimitService {
   /**
    * Without history: the versions in force today, at most one per category,
    * by category name. With history: every version, by category and start.
+   * Limits of groups are left out until HAN-195.
    */
   async list(
     householdId: string,
@@ -42,9 +49,10 @@ export class CategoryLimitService {
   ): Promise<CategoryLimitDto[]> {
     const today = todayIsoDate(now);
     const where: FilterQuery<CategoryLimit> = includeHistory
-      ? { household: householdId }
+      ? { household: householdId, category: { $ne: null } }
       : {
           household: householdId,
+          category: { $ne: null },
           effective_from: { $lte: today },
           $or: [{ effective_to: null }, { effective_to: { $gt: today } }],
         };

@@ -507,6 +507,11 @@ describe('the group or category rule of limits (PostgreSQL)', () => {
           'fulfilled',
           'fulfilled',
         ]);
+        // Replaced, or closed by the delete: never left open.
+        expect((await versions(member)).map(([, to]) => to)).not.toContain(
+          null,
+        );
+        expect(await versions(groupId)).toEqual([['2026-11-01', null]]);
       }
     });
   });

@@ -1086,6 +1086,65 @@ describe('limits report (PostgreSQL)', () => {
       );
     });
   });
+  describe('after a replacement by the limit of the group (HAN-169)', () => {
+    /** A category whose MONTHLY 100, unspent, a group limit replaced on `day`. */
+    async function replaced(
+      from: string,
+      day: string,
+    ): Promise<{ hid: string; cat: string; ofGroup: string }> {
+      const hid = await household();
+      const cat = await category(hid);
+      const groupId = randomUUID();
+      await sql(
+        'insert into category_groups (id, name, household_id) values (?, ?, ?)',
+        [groupId, groupId, hid],
+      );
+      await sql('update categories set group_id = ? where id = ?', [
+        groupId,
+        cat,
+      ]);
+      const id = await limit(cat, MONTHLY, 100, from);
+      const ofGroup = await limits.createForGroup(
+        { householdId: hid, groupId },
+        userId,
+        { period_type: MONTHLY, amount: 400, replace_limit_ids: [id] },
+        at(day),
+      );
+      return { hid, cat, ofGroup: ofGroup.id };
+    }
+
+    it('going back in the same period continues the balance', async () => {
+      const { hid, cat, ofGroup } = await replaced('2026-10-05', '2026-11-10');
+      await limits.create(
+        hid,
+        userId,
+        {
+          category_id: cat,
+          period_type: MONTHLY,
+          amount: 100,
+          replace_limit_ids: [ofGroup],
+        },
+        at('2026-11-15'),
+      );
+
+      expect(row(await report(hid, MONTHLY, '2026-11-15'), cat)).toMatchObject({
+        carried_in: 100,
+        limit: 200,
+      });
+    });
+
+    it('a limit set months later starts from zero, even one that reaches back', async () => {
+      const { hid, cat } = await replaced('2025-10-05', '2026-01-10');
+      await sql('update categories set group_id = null where id = ?', [cat]);
+      await limit(cat, YEARLY, 1200, '2026-06-10');
+
+      expect(row(await report(hid, YEARLY, '2026-06-10'), cat)).toMatchObject({
+        carried_in: 0,
+        carried_from: null,
+        limit: 1200,
+      });
+    });
+  });
   describe('across period types (HAN-157)', () => {
     /** Changes the category's limit as if on `day`. */
     const upd = (

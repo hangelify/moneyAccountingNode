@@ -121,9 +121,11 @@ export interface RestartStop {
  * on S. `u` is taken from `versions` (the ones `plan` was made from), not
  * from `plan.update`: after an amount or type change `u` may already end on
  * S, and the plan then leaves it alone. Null when nothing to mark, and when
- * `u` is the latest version and ends exactly on S: it ended by a `DELETE`,
- * whose own mark already sits on its last period, so a mark the user removed
- * stays removed.
+ * `u` is the latest version, ends exactly on S and today is still in the
+ * period after it: no period was missed. Then a version ended by a `DELETE`
+ * has its own mark on its last period, so a mark the user removed stays
+ * removed, and one ended by a replacement (HAN-169) has none, so going back
+ * at once continues its balance.
  */
 export function restartStop(
   versions: LimitVersion[],
@@ -142,7 +144,8 @@ export function restartStop(
   const u = versions.find(inForceOn(dayBefore));
   if (!u) return null;
   const ended = !versions.some((x) => x.effective_from >= start);
-  if (ended && u.effective_to === start) return null;
+  const noneMissed = limitPeriodStart(u.period_type, today) === start;
+  if (ended && u.effective_to === start && noneMissed) return null;
   // Overlapping periods break the chain anyway.
   if (limitPeriodEnd(u.period_type, dayBefore) !== start) return null;
   return {

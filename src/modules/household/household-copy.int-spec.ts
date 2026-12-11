@@ -376,8 +376,8 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     ]);
   });
 
-  /** The copy's live and deleted group: both are named Kitchen. */
-  async function copiedGroups(
+  /** A rich household's live and deleted group: both are named Kitchen. */
+  async function kitchens(
     h: string,
   ): Promise<{ live: string; deleted: string }> {
     const byState = (state: string): Promise<string> =>
@@ -411,7 +411,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
         deleted: false,
       },
     ]);
-    const { live } = await copiedGroups(c);
+    const { live } = await kitchens(c);
     expect(
       await sql(
         `select name, group_id from categories where household_id = ? order by name`,
@@ -424,12 +424,42 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     ]);
   });
 
+  it('copies manual groups of lines', async () => {
+    const s = await seedRichHousehold();
+    const source = await kitchens(s.h);
+    await sql(
+      `insert into bill_sub_categories (bill_id, amount, raw_name, category_id, group_id)
+       values (?, 4, 'item', null, ?), (?, 3, 'item', ?, ?)`,
+      [s.c2, source.live, s.c2, s.food, source.deleted],
+    );
+
+    const c = await copy(s.h, s.b, 'Mine');
+
+    const { live, deleted } = await kitchens(c);
+    expect(
+      await sql(
+        `select l.amount::int as amount, cat.name as category, cat.household_id, l.group_id
+           from bill_sub_categories l
+           join bills b on b.id = l.bill_id
+           join markets m on m.id = b.market_id
+           left join categories cat on cat.id = l.category_id
+          where b.household_id = ? and m.name = 'Closed'
+          order by l.amount`,
+        [c],
+      ),
+    ).toEqual([
+      { amount: 3, category: 'Food', household_id: c, group_id: deleted },
+      { amount: 4, category: null, household_id: null, group_id: live },
+      { amount: 17, category: 'Old', household_id: c, group_id: null },
+    ]);
+  });
+
   it('copies limits and marks of groups', async () => {
     const s = await seedRichHousehold();
 
     const c = await copy(s.h, s.b, 'Mine');
 
-    const { live, deleted } = await copiedGroups(c);
+    const { live, deleted } = await kitchens(c);
     const limit = {
       category_id: null,
       period_type: 'MONTHLY',

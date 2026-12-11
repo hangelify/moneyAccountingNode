@@ -91,12 +91,14 @@ const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
     from: `bill_sub_categories s
       join map_bills b on b.old_id = s.bill_id
       left join map_categories c on c.old_id = s.category_id
-      left join map_sub_categories sc on sc.old_id = s.sub_category_id`,
+      left join map_sub_categories sc on sc.old_id = s.sub_category_id
+      left join map_category_groups g on g.old_id = s.group_id`,
     remap: {
       id: 'gen_random_uuid()',
       bill_id: 'b.new_id',
       category_id: 'c.new_id',
       sub_category_id: 'sc.new_id',
+      group_id: 'g.new_id',
     },
   },
   bill_duplicate_dismissals: {

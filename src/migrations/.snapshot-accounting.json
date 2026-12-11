@@ -1387,6 +1387,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "group_id": {
+          "name": "group_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "id": {
           "name": "id",
           "type": "uuid",
@@ -1528,6 +1545,15 @@
           "expression": "create index \"bill_sub_categories_category_id_partial_index\" on \"bill_sub_categories\" (\"category_id\") where \"category_id\" is not null"
         },
         {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "bill_sub_categories_group_id_partial_index",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"bill_sub_categories_group_id_partial_index\" on \"bill_sub_categories\" (\"group_id\") where \"group_id\" is not null"
+        },
+        {
           "columnNames": [
             "id"
           ],
@@ -1575,6 +1601,18 @@
           "referencedTableName": "public.categories",
           "updateRule": "cascade",
           "deleteRule": "restrict"
+        },
+        "bill_sub_categories_group_id_fkey": {
+          "columnNames": [
+            "group_id"
+          ],
+          "constraintName": "bill_sub_categories_group_id_fkey",
+          "localTableName": "public.bill_sub_categories",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.category_groups",
+          "deleteRule": "set null"
         },
         "bill_sub_categories_sub_category_id_foreign": {
           "columnNames": [

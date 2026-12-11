@@ -99,6 +99,7 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'category_confidence',
       'category_reasoning',
       'category_id',
+      'group_id',
     ],
     bill_duplicate_dismissals: [
       'id',

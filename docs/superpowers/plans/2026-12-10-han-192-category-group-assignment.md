@@ -16,7 +16,7 @@
 - `PUT …/categories` **adds**: categories already in the group and not in the list stay.
 - All or nothing: one foreign, deleted or unknown category → 404 and no category moves.
 - `category_ids`: 1–100 uuids, no repeats, else 400.
-- Lock order: the group row, then its categories by ascending `id`, all `FOR UPDATE`.
+- Lock order: the group row `FOR UPDATE`, then its categories by ascending `id` `FOR NO KEY UPDATE` (was `FOR UPDATE`; changed after the final review, see the spec).
 - `group: { id: string; name: string } | null`; `null` also when the group is deleted. `GET /categories/recent` does not change.
 - No limit check (HAN-169), no bill line update (HAN-200), no `group_id` in category create/update bodies.
 - Modules import each other only through `index.ts`; no import cycles; knip forbids unused exports.
@@ -81,7 +81,7 @@ it('GET /categories/recent has no group')
 
 **Interfaces:**
 - Consumes: `CategoryGroupWithCategoriesDto` (HAN-191); `group` in `GET /categories` (Task 1).
-- Produces: `changeCategoriesGroup(tx: EntityManager, where: FilterQuery<Category>, group: CategoryGroup | null): Promise<Category[]>` — loads the matching categories `FOR UPDATE` ordered by `id`, sets `group` on each, returns them. Runs in the caller's transaction, does not flush. Its comment says that every change of a category's group goes through it, and that the caller locks the group first.
+- Produces: `changeCategoriesGroup(tx: EntityManager, where: FilterQuery<Category>, group: CategoryGroup | null): Promise<Category[]>` — locks the matching categories in `id` order (see Global Constraints), sets `group` on each, returns them. Runs in the caller's transaction, does not flush. Its comment says that every change of a category's group goes through it, and that the caller locks the group first.
 - Produces: `AssignCategoriesDto { category_ids: string[] }` — `@IsArray @ArrayMinSize(1) @ArrayMaxSize(100) @ArrayUnique() @IsUUID('4', { each: true })`, Swagger as `MoveBillsDto.bill_ids`.
 - Produces in `CategoryGroupService`:
   - `assignCategories(id: string, householdId: string, categoryIds: string[]): Promise<CategoryGroupWithCategoriesDto>`

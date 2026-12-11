@@ -92,12 +92,13 @@ describe('category group membership under concurrency (PostgreSQL)', () => {
   async function whileLocked(
     categoryId: string,
     during: () => Promise<void>,
+    lock: 'for update' | 'for key share' = 'for update',
   ): Promise<void> {
     await orm.em.fork().transactional(async (tx) => {
       await tx
         .getConnection()
         .execute(
-          'select id from categories where id = ? for update',
+          `select id from categories where id = ? ${lock}`,
           [categoryId],
           'all',
           tx.getTransactionContext(),
@@ -171,6 +172,53 @@ describe('category group membership under concurrency (PostgreSQL)', () => {
     });
     await running;
   });
+
+  // Saving a bill line locks its category FOR KEY SHARE, in line order: if a
+  // group change waited for that lock, the two could deadlock.
+  it.each([
+    [
+      'a move',
+      (groupId: string, id: string): Promise<unknown> =>
+        service().assignCategories(groupId, householdId, [id]),
+      false,
+    ],
+    [
+      'taking a category out',
+      (groupId: string, id: string): Promise<unknown> =>
+        service().removeCategory(groupId, householdId, id),
+      true,
+    ],
+    [
+      'a group delete',
+      (groupId: string): Promise<unknown> =>
+        service().remove(groupId, householdId),
+      true,
+    ],
+  ])(
+    '%s does not wait for a bill being saved with the category',
+    async (_label, run, inside) => {
+      const { groupId, a } = await makeGroup(inside);
+      let running: Promise<unknown> | undefined;
+      let finished = false;
+
+      await whileLocked(
+        a,
+        async () => {
+          running = run(groupId, a).then(() => {
+            finished = true;
+          });
+          const deadline = Date.now() + 2_000;
+          while (!finished && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          expect(finished).toBe(true);
+        },
+        'for key share',
+      ).finally(() => running);
+
+      expect(await groupIdOf(a)).toBe(inside ? null : groupId);
+    },
+  );
 
   it('ungroups deleted categories of a deleted group too', async () => {
     const { groupId, a } = await makeGroup(true);

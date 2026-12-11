@@ -40,8 +40,9 @@ Linear: HAN-194 (часть 2/3 HAN-167, эпик HAN-164). Размер: неб
 
 ```ts
 type LimitTarget = { type: 'category' | 'group'; id: string };
+type LimitScope = { householdId: string; target: LimitTarget };
 
-writeLimit(tx, householdId, target, change, opts): Promise<CategoryLimit | null>
+writeLimit(tx, scope, change, opts): Promise<CategoryLimit | null>
 ```
 
 Это нынешняя `writeCategoryLimit`, где категория заменена целью. Порядок шагов,
@@ -61,7 +62,7 @@ writeLimit(tx, householdId, target, change, opts): Promise<CategoryLimit | null>
 
 ## Отметки «не переносить»
 
-`CarryStopKey` хранит `target` вместо `categoryId`. Запись, снятие и
+`CarryStopKey` хранит `target` вместо `categoryId` (расширяет `LimitScope`). Запись, снятие и
 `assertLimitAt` (проверка, что лимит этого типа действует на начало периода)
 работают для обеих целей. У записи `ON CONFLICT` указывает на уникальный индекс
 своей колонки.
@@ -112,7 +113,8 @@ writeLimit(tx, householdId, target, change, opts): Promise<CategoryLimit | null>
 
 ## Мои решения
 
-Обёртка `writeCategoryLimit`; сервис без методов групп до HAN-195; 404 на
+Обёртка `writeCategoryLimit`; бюджет и цель одним параметром `scope` (правило
+проекта: не больше четырёх параметров); сервис без методов групп до HAN-195; 404 на
 отметку удалённой группы; автор `null` при удалении группы.
 
 ## Оставлено исполнителю

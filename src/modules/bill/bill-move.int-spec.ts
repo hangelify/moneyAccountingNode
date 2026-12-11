@@ -24,15 +24,20 @@ import { MoveBillsResponseDto, MoveConflictReason } from './dto/move-bills.dto';
 
 jest.setTimeout(30_000);
 
-/** A line to put in a bill: its category and sub-category ids, or null. */
+/**
+ * A line to put in a bill: its category and sub-category ids, or null, and
+ * the id of the group picked by hand, if any.
+ */
 interface LineSpec {
   category: string | null;
   sub: string | null;
+  group?: string;
 }
 
 interface LineRow {
   category_id: string | null;
   sub_category_id: string | null;
+  group_id: string | null;
   category_confidence: string | null;
   category_reasoning: string | null;
 }
@@ -63,6 +68,11 @@ describe('bill move (PostgreSQL)', () => {
   const bBread = randomUUID();
   const bTransport = randomUUID();
   const bLidl = randomUUID();
+  // Groups picked by hand: B has live pets, deleted PETS and Gifts, no Trips.
+  const aPets = randomUUID();
+  const aGifts = randomUUID();
+  const aTrips = randomUUID();
+  const bPets = randomUUID();
 
   const sql = <T = unknown>(
     query: string,
@@ -129,6 +139,15 @@ describe('bill move (PostgreSQL)', () => {
          (?, 'Kaufland', 'Balti', 'MD', 'Str. 1', ?),
          (?, 'LIDL', null, null, null, ?)`,
       [aLidl, a, aKaufland, a, bLidl, b],
+    );
+    await sql(
+      `insert into category_groups (id, name, household_id, deleted_at) values
+         (?, 'Pets', ?, null), (?, 'Gifts', ?, null), (?, 'Trips', ?, null),
+         (?, 'pets', ?, null), (?, 'PETS', ?, now()), (?, 'Gifts', ?, now())`,
+      [
+        ...[aPets, a, aGifts, a, aTrips, a, bPets, b],
+        ...[randomUUID(), b, randomUUID(), b],
+      ],
     );
   });
 
@@ -233,9 +252,16 @@ describe('bill move (PostgreSQL)', () => {
       await sql(
         `insert into bill_sub_categories
            (id, bill_id, raw_name, product_count, amount, price_per_unit,
-            sub_category_id, category_id, category_confidence, category_reasoning)
-         values (?, ?, ?, 1, 1, 1, ?, ?, 0.9, 'x')`,
-        [randomUUID(), id, `line ${String(i)}`, line.sub, line.category],
+            sub_category_id, category_id, group_id, category_confidence, category_reasoning)
+         values (?, ?, ?, 1, 1, 1, ?, ?, ?, 0.9, 'x')`,
+        [
+          randomUUID(),
+          id,
+          `line ${String(i)}`,
+          line.sub,
+          line.category,
+          line.group ?? null,
+        ],
       );
     }
     return id;
@@ -243,7 +269,7 @@ describe('bill move (PostgreSQL)', () => {
 
   const linesOf = (id: string): Promise<LineRow[]> =>
     sql<LineRow[]>(
-      `select category_id, sub_category_id, category_confidence, category_reasoning
+      `select category_id, sub_category_id, group_id, category_confidence, category_reasoning
        from bill_sub_categories where bill_id = ? order by raw_name`,
       [id],
     );
@@ -257,6 +283,20 @@ describe('bill move (PostgreSQL)', () => {
     if (!row) throw new Error(`No bill ${id}`);
     return row;
   };
+
+  /** Resolves once some transaction waits for a lock; fails after 5 s. */
+  async function someoneWaitsForALock(): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      const waiting = await sql<unknown[]>(
+        `select 1 from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'`,
+      );
+      if (waiting.length > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('nothing waited for a lock');
+  }
 
   const move = (ids: string[]): Promise<MoveBillsResponseDto> =>
     mover().move(a, userId, { bill_ids: ids, target_household_id: b });
@@ -308,6 +348,65 @@ describe('bill move (PostgreSQL)', () => {
       [0.9, 'x'],
     ]);
     expect((await billRow(id)).household_id).toBe(b);
+  });
+
+  it('remaps the manual group by name', async () => {
+    const id = await makeBill([
+      { category: aFood, sub: null, group: aPets },
+      { category: null, sub: null, group: aPets },
+      { category: aMisc, sub: null, group: aPets },
+      { category: aFood, sub: null, group: aGifts },
+      { category: aFood, sub: null, group: aTrips },
+      { category: aFood, sub: null },
+    ]);
+
+    const res = await move([id]);
+
+    const lines = await linesOf(id);
+    expect(lines.map((l) => [l.category_id, l.group_id])).toEqual([
+      [bFood, bPets],
+      [null, bPets],
+      [null, bPets],
+      [bFood, null],
+      [bFood, null],
+      [bFood, null],
+    ]);
+    expect(res.bills[0]).toMatchObject({
+      lines_total: 6,
+      lines_lost_sub_category: 0,
+      lines_lost_category: 1,
+    });
+    // Losing a group says nothing about the category.
+    expect(Number(lines[4]?.category_confidence)).toBe(0.9);
+  });
+
+  it('a group deleted during the move is not taken', async () => {
+    const id = await makeBill([{ category: aFood, sub: null, group: aPets }]);
+    const deleting = orm.em.fork();
+    const inDelete = (query: string): Promise<unknown> =>
+      deleting
+        .getConnection()
+        .execute(query, [bPets], 'all', deleting.getTransactionContext());
+    let moving: Promise<unknown> = Promise.resolve();
+    await deleting.begin();
+    try {
+      await inDelete('select 1 from category_groups where id = ? for update');
+      moving = move([id]);
+      await someoneWaitsForALock();
+      await inDelete(
+        'update category_groups set deleted_at = now() where id = ?',
+      );
+      await deleting.commit();
+      await moving;
+
+      expect((await linesOf(id))[0]?.group_id).toBeNull();
+    } finally {
+      if (deleting.isInTransaction()) await deleting.rollback();
+      await moving.catch(() => undefined);
+      await sql('update category_groups set deleted_at = null where id = ?', [
+        bPets,
+      ]);
+    }
   });
 
   it('matches a deleted source category by name', async () => {

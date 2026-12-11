@@ -36,7 +36,7 @@ The application is organized into feature modules under `src/modules/`:
 | `auth` | Session-based authentication with JWT: registration, login, logout, access/refresh tokens backed by server-side sessions |
 | `user` | User profile management |
 | `household` | Multi-user households, member invites, household-scoped data access |
-| `category-limit` | Versioned per-category spending limits: `GET`/`POST /households/:hid/category-limits`, `PUT`/`DELETE …/:categoryId` |
+| `category-limit` | Versioned spending limits of categories and category groups: `GET`/`POST /households/:hid/category-limits`, `PUT`/`DELETE …/:categoryId`, `POST`/`PUT`/`DELETE …/groups/:groupId` |
 | `category` | Expense categories (per-user) |
 | `sub-category` | Sub-categories under categories |
 | `bill` | Bill CRUD, AI-assisted parsing from photos, draft/approval workflow, dashboard stats |

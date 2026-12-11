@@ -2,7 +2,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { createTestApp, registerUser, TestUser } from './utils/app';
 
-type Method = 'get' | 'put' | 'delete';
+type Method = 'get' | 'post' | 'put' | 'delete';
 
 // Malformed ids must never reach Postgres (which answers "invalid input
 // syntax for type uuid" and used to surface as a 500).
@@ -26,7 +26,7 @@ describe('UUID route params (e2e)', () => {
     const req = request(app.getHttpServer())
       [method](path)
       .set('Authorization', `Bearer ${user.accessToken}`);
-    return method === 'put' && path.includes('/category-limits/')
+    return method !== 'delete' && path.includes('/category-limits/')
       ? req.send(LIMIT_BODY)
       : req;
   };
@@ -49,6 +49,9 @@ describe('UUID route params (e2e)', () => {
     }
     routes.push(['put', `${h}/category-limits/abc`]);
     routes.push(['delete', `${h}/category-limits/abc`]);
+    routes.push(['post', `${h}/category-limits/groups/abc`]);
+    routes.push(['put', `${h}/category-limits/groups/abc`]);
+    routes.push(['delete', `${h}/category-limits/groups/abc`]);
     routes.push(['delete', `${h}/members/abc`]);
 
     for (const [method, path] of routes) {

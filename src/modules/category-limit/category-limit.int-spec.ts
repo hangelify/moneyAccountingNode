@@ -157,6 +157,7 @@ describe('category limits (PostgreSQL)', () => {
 
     const { id, ...rest } = dto;
     expect(rest).toEqual({
+      target: { type: 'category', id: cat, name: 'Food limits' },
       category_id: cat,
       category_name: 'Food limits',
       category_archived: false,
@@ -329,30 +330,6 @@ describe('category limits (PostgreSQL)', () => {
     );
 
     expect(dto?.category_archived).toBe(true);
-  });
-
-  // Until HAN-195 the answers describe categories only.
-  it('list leaves out limits of groups, with and without history', async () => {
-    const read = async (): Promise<CategoryLimitDto[][]> => [
-      await service.list(a, false, NOW),
-      await service.list(a, true, NOW),
-    ];
-    const before = await read();
-    const groupId = randomUUID();
-    await sql(
-      `insert into category_groups (id, household_id, name) values (?, ?, 'Group')`,
-      [groupId, a],
-    );
-    try {
-      await sql(
-        `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
-         values (?, ?, 'MONTHLY', 400, 'EUR', '2026-11-01')`,
-        [a, groupId],
-      );
-      expect(await read()).toEqual(before);
-    } finally {
-      await sql('delete from category_groups where id = ?', [groupId]);
-    }
   });
 
   it('household currency changed: next update writes MDL, old version stays EUR', async () => {

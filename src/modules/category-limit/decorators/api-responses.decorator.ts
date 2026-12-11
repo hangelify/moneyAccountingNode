@@ -17,7 +17,7 @@ const ApiForbiddenResponse = (): Decorator =>
 const ApiBadRequestResponse = (description: string): Decorator =>
   ApiResponse({ status: 400, description });
 
-const ApiCategoryNotFoundResponse = (description: string): Decorator =>
+const ApiNotFoundResponse = (description: string): Decorator =>
   ApiResponse({ status: 404, description });
 
 export const ApiListCategoryLimitsResponses = (): Decorator =>
@@ -25,7 +25,7 @@ export const ApiListCategoryLimitsResponses = (): Decorator =>
     ApiResponse({
       status: 200,
       description:
-        'Limits in force today (one per category), or every version with include_history=true',
+        'Limits in force today (one per target), or every version with include_history=true; groups first, then categories. Limits of deleted groups are left out',
       type: [CategoryLimitDto],
     }),
     ApiBadRequestResponse('include_history is not true or false'),
@@ -42,12 +42,15 @@ export const ApiCreateCategoryLimitResponses = (): Decorator =>
       type: CategoryLimitDto,
     }),
     ApiBadRequestResponse(
-      'Invalid amount (positive, at most 2 decimals) or period_type, or an unknown field such as currency',
+      'Invalid amount (positive, at most 2 decimals) or period_type, an unknown field such as currency, or malformed id',
     ),
-    ApiCategoryNotFoundResponse('Category not found in the household'),
+    ApiNotFoundResponse(
+      'Category or category group not found in the household',
+    ),
     ApiResponse({
       status: 409,
-      description: 'The category already has a limit; use PUT',
+      description:
+        'The category or category group already has a limit; use PUT',
     }),
     ApiUnauthorizedResponse(),
     ApiForbiddenResponse(),
@@ -61,8 +64,8 @@ export const ApiUpdateCategoryLimitResponses = (): Decorator =>
       type: CategoryLimitDto,
     }),
     ApiBadRequestResponse('Invalid amount or period_type, or malformed id'),
-    ApiCategoryNotFoundResponse(
-      'Category not found in the household, or it has no open limit',
+    ApiNotFoundResponse(
+      'Category or category group not found in the household, or it has no open limit',
     ),
     ApiUnauthorizedResponse(),
     ApiForbiddenResponse(),
@@ -77,8 +80,8 @@ export const ApiDeleteCategoryLimitResponses = (): Decorator =>
       type: CategoryLimitDto,
     }),
     ApiBadRequestResponse('Malformed id'),
-    ApiCategoryNotFoundResponse(
-      'Category not found in the household, or it has no open limit',
+    ApiNotFoundResponse(
+      'Category or category group not found in the household, or it has no open limit',
     ),
     ApiUnauthorizedResponse(),
     ApiForbiddenResponse(),
@@ -110,7 +113,7 @@ export const ApiSetCarryOverResponses = (): Decorator =>
     ApiBadRequestResponse(
       'Invalid body or malformed id; period_start is not the start of a period of the type, or is a future period',
     ),
-    ApiCategoryNotFoundResponse(
+    ApiNotFoundResponse(
       'Category not found in the household, or it has no limit of the type in that period',
     ),
     ApiUnauthorizedResponse(),

@@ -38,9 +38,11 @@ function makeService() {
       ),
   } as unknown as EntityManager;
   const categoryDefaults = {
-    seedForHousehold: jest
-      .fn()
-      .mockResolvedValue({ categoriesCreated: 0, subCategoriesCreated: 0 }),
+    seedForHousehold: jest.fn().mockResolvedValue({
+      groupsCreated: 0,
+      categoriesCreated: 0,
+      subCategoriesCreated: 0,
+    }),
   } as unknown as CategoryDefaultsService;
   (em.findOneOrFail as jest.Mock).mockResolvedValue({
     currency: Currency.MDL,

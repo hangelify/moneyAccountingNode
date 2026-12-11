@@ -3,7 +3,12 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { JwtService } from '@nestjs/jwt';
 import { MikroORM } from '@mikro-orm/core';
 import request from 'supertest';
-import { createTestApp, registerUser, TestUser } from './utils/app';
+import {
+  createTestApp,
+  registerUser,
+  removeDefaultGroups,
+  TestUser,
+} from './utils/app';
 import type { CategoryGroupListDto } from '../src/modules/category-group';
 import type { JwtPayload } from '../src/modules/auth';
 import { Bill } from '../src/entities/bill.entity';
@@ -120,6 +125,9 @@ describe('Household isolation (e2e)', () => {
     app = await createTestApp();
     alice = await registerUser(app, 'alice');
     bob = await registerUser(app, 'bob');
+    for (const { householdId } of [alice, bob]) {
+      await removeDefaultGroups(app, householdId);
+    }
     bobId = app.get(JwtService).decode<JwtPayload>(bob.accessToken).sub;
     alices = await createResources(alice);
     bobs = await createResources(bob);

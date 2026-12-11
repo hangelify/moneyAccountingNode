@@ -6,6 +6,7 @@ import type { Test } from 'supertest';
 import {
   createTestApp,
   registerUser,
+  removeDefaultGroups,
   resetThrottling,
   TestUser,
 } from './utils/app';
@@ -121,6 +122,7 @@ describe('Category groups (e2e)', () => {
     // A fresh household per test; registration is rate-limited.
     resetThrottling(app);
     user = await registerUser(app, 'groups');
+    await removeDefaultGroups(app, user.householdId);
   });
 
   afterAll(async () => {

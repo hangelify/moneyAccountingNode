@@ -59,7 +59,7 @@ export class CategoryController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary:
-      'Seed (or restore) the default category tree for the household. Idempotent.',
+      'Seed (or restore) the default categories and their groups for the household. Idempotent.',
   })
   @ApiSeedDefaultCategoriesResponses()
   async seedDefaults(@CurrentHousehold() ctx: HouseholdContext): Promise<void> {

@@ -144,3 +144,16 @@ export async function registerUser(
     householdId: household.household_id,
   };
 }
+
+/** Leaves the household without groups; its categories become ungrouped. */
+export async function removeDefaultGroups(
+  app: NestExpressApplication,
+  householdId: string,
+): Promise<void> {
+  await app
+    .get(MikroORM)
+    .em.getConnection()
+    .execute('delete from category_groups where household_id = ?', [
+      householdId,
+    ]);
+}

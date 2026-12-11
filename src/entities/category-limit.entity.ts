@@ -29,6 +29,15 @@ import { LimitPeriodType } from '../types/limit-period-type.enum';
   expression:
     'create unique index "category_limits_category_open_unique" on "category_limits" ("category_id") where "effective_to" is null',
 })
+@Index({
+  name: 'category_limits_group_open_unique',
+  expression:
+    'create unique index "category_limits_group_open_unique" on "category_limits" ("group_id") where "effective_to" is null',
+})
+@Index({
+  name: 'category_limits_household_group_from_index',
+  properties: ['household', 'group', 'effective_from'],
+})
 // Report and GET: a household's limit versions by category and start.
 @Index({
   name: 'category_limits_household_category_from_index',

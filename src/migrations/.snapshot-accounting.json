@@ -2972,6 +2972,15 @@
           "unique": false
         },
         {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "category_limit_carry_stops_group_unique",
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"category_limit_carry_stops_group_unique\" on \"category_limit_carry_stops\" (\"group_id\", \"period_type\", \"period_start\")"
+        },
+        {
           "columnNames": [
             "household_id",
             "period_type",
@@ -3412,6 +3421,15 @@
           "unique": false
         },
         {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "category_limits_group_open_unique",
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"category_limits_group_open_unique\" on \"category_limits\" (\"group_id\") where \"effective_to\" is null"
+        },
+        {
           "columnNames": [
             "household_id",
             "category_id",
@@ -3420,6 +3438,18 @@
           "composite": true,
           "constraint": false,
           "keyName": "category_limits_household_category_from_index",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "household_id",
+            "group_id",
+            "effective_from"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "category_limits_household_group_from_index",
           "primary": false,
           "unique": false
         },

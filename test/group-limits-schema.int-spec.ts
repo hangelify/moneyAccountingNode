@@ -7,6 +7,7 @@ import {
   Migration20261211120000_AddGroupLimitTarget,
 } from '../src/migrations/Migration20261211120000_AddGroupLimitTarget';
 import { Migration20261211120001_ValidateGroupLimitTarget } from '../src/migrations/Migration20261211120001_ValidateGroupLimitTarget';
+import { Migration20261211120002_AddGroupLimitIndexes } from '../src/migrations/Migration20261211120002_AddGroupLimitIndexes';
 
 /** What a limit or a mark points at; the database wants exactly one. */
 interface Target {
@@ -165,6 +166,25 @@ describe('group limits schema (PostgreSQL)', () => {
     await expect(mark({ groupId })).resolves.toBeDefined();
   });
 
+  it('allows one open version per group', async () => {
+    await limit({ groupId }, '2026-01-01', '2026-02-01');
+    await limit({ groupId }, '2026-02-01');
+
+    const err = await failure(() => limit({ groupId }, '2026-03-01'));
+    expect(err.code).toBe('23505');
+    expect(err.message).toContain('category_limits_group_open_unique');
+  });
+
+  it('allows one mark per group and period', async () => {
+    await mark({ groupId }, 'MONTHLY', '2026-01-01');
+    await mark({ groupId }, 'MONTHLY', '2026-02-01');
+    await mark({ groupId }, 'QUARTERLY', '2026-01-01');
+
+    const err = await failure(() => mark({ groupId }, 'MONTHLY', '2026-01-01'));
+    expect(err.code).toBe('23505');
+    expect(err.message).toContain('category_limit_carry_stops_group_unique');
+  });
+
   it('deleting a group row deletes its limits and marks', async () => {
     const kept = await limit({ categoryId });
     await limit({ groupId });
@@ -210,6 +230,7 @@ describe('group limits schema (PostgreSQL)', () => {
 
     it.each([
       ['AddGroupLimitTarget', Migration20261211120000_AddGroupLimitTarget],
+      ['AddGroupLimitIndexes', Migration20261211120002_AddGroupLimitIndexes],
     ])(
       'of %s checks group rows before dropping anything',
       (_name, migration) => {
@@ -254,5 +275,52 @@ describe('group limits schema (PostgreSQL)', () => {
         ]);
       }
     });
+  });
+});
+
+// The index migration runs outside any transaction (HAN-193).
+describe('group limits index migration (PostgreSQL)', () => {
+  const INDEXES = [
+    'category_limit_carry_stops_group_unique',
+    'category_limits_group_open_unique',
+    'category_limits_household_group_from_index',
+  ];
+  let orm: MikroORM;
+
+  beforeAll(async () => {
+    orm = await MikroORM.init(createMikroOrmConfig());
+  });
+
+  afterAll(async () => {
+    await orm.close();
+  });
+
+  // As for categories.group_id (HAN-190): `if not exists` alone would keep
+  // the INVALID index a failed concurrent build leaves behind.
+  it('replaces INVALID indexes left by a failed run', async () => {
+    const conn = orm.em.getConnection();
+    const names = `{${INDEXES.join(',')}}`;
+    await conn.execute(
+      `update pg_index set indisvalid = false
+       where indexrelid in (select oid from pg_class where relname = any(?::text[]))`,
+      [names],
+    );
+    const migration = new Migration20261211120002_AddGroupLimitIndexes(
+      orm.em.getDriver(),
+      orm.config,
+    );
+    migration.up();
+    for (const query of migration.getQueries()) await conn.execute(query);
+    await conn.execute('reset lock_timeout');
+    await conn.execute('reset statement_timeout');
+
+    const rows = await conn.execute<Row[]>(
+      `select c.relname, i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid
+       where c.relname = any(?::text[]) order by c.relname`,
+      [names],
+    );
+    expect(rows).toEqual(
+      INDEXES.map((relname) => ({ relname, indisvalid: true })),
+    );
   });
 });

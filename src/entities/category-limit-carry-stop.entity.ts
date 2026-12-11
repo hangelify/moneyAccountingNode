@@ -25,6 +25,11 @@ import { LimitPeriodType } from '../types/limit-period-type.enum';
   name: 'category_limit_carry_stops_unique',
   properties: ['category', 'period_type', 'period_start'],
 })
+@Index({
+  name: 'category_limit_carry_stops_group_unique',
+  expression:
+    'create unique index "category_limit_carry_stops_group_unique" on "category_limit_carry_stops" ("group_id", "period_type", "period_start")',
+})
 // Report: a household's marks by period type, category and period start.
 @Index({
   name: 'category_limit_carry_stops_household_index',

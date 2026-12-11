@@ -142,7 +142,7 @@ export class LimitReportService {
 
     const key: CarryStopKey = {
       householdId,
-      categoryId,
+      target: { type: 'category', id: categoryId },
       periodType: type,
       periodStart,
     };

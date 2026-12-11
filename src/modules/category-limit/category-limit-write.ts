@@ -8,6 +8,7 @@ import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import { decimalToNumber } from '../../common/utils/money.util';
 import { limitPeriodStart } from '../../common/utils/period-range';
 import { deleteCarryStop, insertCarryStop } from './carry-stops';
+import { LimitScope } from './limit-target';
 import {
   LimitChange,
   LimitPlan,
@@ -139,7 +140,7 @@ async function applyPlan(
  */
 async function clearCarryStop(
   tx: EntityManager,
-  scope: { householdId: string; categoryId: string },
+  scope: LimitScope,
   change: CategoryLimitChange,
   today: string,
 ): Promise<void> {
@@ -169,8 +170,12 @@ export async function writeCategoryLimit(
   change: CategoryLimitChange,
   opts: WriteCategoryLimitOptions,
 ): Promise<CategoryLimit | null> {
+  const scope: LimitScope = {
+    householdId,
+    target: { type: 'category', id: categoryId },
+  };
   const category = await lockCategory(tx, householdId, categoryId);
-  await clearCarryStop(tx, { householdId, categoryId }, change, opts.today);
+  await clearCarryStop(tx, scope, change, opts.today);
   const rows = await loadVersions(tx, categoryId, opts.today);
 
   const open = rows.find((r) => r.effective_to === null);
@@ -206,8 +211,7 @@ export async function writeCategoryLimit(
     await insertCarryStop(
       tx,
       {
-        householdId,
-        categoryId,
+        ...scope,
         periodType: restart.period_type,
         periodStart: restart.period_start,
       },
@@ -220,8 +224,7 @@ export async function writeCategoryLimit(
     await insertCarryStop(
       tx,
       {
-        householdId,
-        categoryId,
+        ...scope,
         periodType: open.period_type,
         periodStart: limitPeriodStart(open.period_type, opts.today),
       },

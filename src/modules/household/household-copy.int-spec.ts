@@ -191,6 +191,35 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
        values (?, ?, 'MONTHLY', '2026-10-01', ?)`,
       [h, food, a],
     );
+    // A live group and a deleted one of the same name; Home is in none.
+    const kitchen = await insertId(
+      `insert into category_groups (household_id, name, sort_order, template_key)
+       values (?, 'Kitchen', 2, 'groceries')`,
+      [h],
+    );
+    const kitchenOld = await insertId(
+      `insert into category_groups (household_id, name, sort_order, deleted_at)
+       values (?, 'Kitchen', 1, now())`,
+      [h],
+    );
+    await sql(`update categories set group_id = ? where id in (?, ?)`, [
+      kitchen,
+      food,
+      old,
+    ]);
+    await sql(
+      `insert into category_limits (household_id, group_id, period_type, amount, currency,
+         effective_from, effective_to, created_by_id)
+       values (?, ?, 'MONTHLY', 400, 'EUR', '2026-01-01', '2026-06-01', ?),
+              (?, ?, 'MONTHLY', 450, 'EUR', '2026-06-01', null, ?),
+              (?, ?, 'MONTHLY', 50, 'EUR', '2026-01-01', '2026-02-01', ?)`,
+      [h, kitchen, a, h, kitchen, a, h, kitchenOld, a],
+    );
+    await sql(
+      `insert into category_limit_carry_stops (household_id, group_id, period_type, period_start, created_by_id)
+       values (?, ?, 'MONTHLY', '2026-09-01', ?)`,
+      [h, kitchen, a],
+    );
     return {
       h,
       a,
@@ -235,6 +264,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
   async function counts(h: string): Promise<Record<CopiedTable, number>> {
     const r = await one<Record<CopiedTable, number>>(
       `select
+         (select count(*)::int from category_groups where household_id = ?) as category_groups,
          (select count(*)::int from categories where household_id = ?) as categories,
          (select count(*)::int from sub_categories s join categories c on c.id = s.category_id
            where c.household_id = ?) as sub_categories,
@@ -245,7 +275,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
          (select count(*)::int from bill_duplicate_dismissals where household_id = ?) as bill_duplicate_dismissals,
          (select count(*)::int from category_limits where household_id = ?) as category_limits,
          (select count(*)::int from category_limit_carry_stops where household_id = ?) as category_limit_carry_stops`,
-      [h, h, h, h, h, h, h, h],
+      [h, h, h, h, h, h, h, h, h],
     );
     return r;
   }
@@ -253,7 +283,8 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
   /** Ids of every copied table's rows that belong to household `h`. */
   async function ids(h: string): Promise<string[]> {
     const rows = await sql<{ id: string }[]>(
-      `select id from categories where household_id = ?
+      `select id from category_groups where household_id = ?
+       union all select id from categories where household_id = ?
        union all select s.id from sub_categories s join categories c on c.id = s.category_id where c.household_id = ?
        union all select id from markets where household_id = ?
        union all select id from bills where household_id = ?
@@ -261,7 +292,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
        union all select id from bill_duplicate_dismissals where household_id = ?
        union all select id from category_limits where household_id = ?
        union all select id from category_limit_carry_stops where household_id = ?`,
-      [h, h, h, h, h, h, h, h],
+      [h, h, h, h, h, h, h, h, h],
     );
     return rows.map((r) => r.id);
   }
@@ -271,14 +302,15 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     (await one<{ id: string }>(query, params)).id;
 
   const richCounts: Record<CopiedTable, number> = {
+    category_groups: 2,
     categories: 3,
     sub_categories: 2,
     markets: 2,
     bills: 5,
     bill_sub_categories: 4,
     bill_duplicate_dismissals: 1,
-    category_limits: 2,
-    category_limit_carry_stops: 1,
+    category_limits: 5,
+    category_limit_carry_stops: 2,
   };
 
   beforeAll(async () => {
@@ -344,49 +376,145 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     ]);
   });
 
-  // Groups are not copied yet (HAN-164): a copy's categories have none
-  // rather than one from the source budget.
-  it('leaves copied categories without a group', async () => {
+  /** The copy's live and deleted group: both are named Kitchen. */
+  async function copiedGroups(
+    h: string,
+  ): Promise<{ live: string; deleted: string }> {
+    const byState = (state: string): Promise<string> =>
+      idBy(
+        `select id from category_groups where household_id = ? and deleted_at ${state}`,
+        [h],
+      );
+    return {
+      live: await byState('is null'),
+      deleted: await byState('is not null'),
+    };
+  }
+
+  it('copies groups with their categories', async () => {
     const s = await seedRichHousehold();
-    const g = await one<{ id: string }>(
-      `insert into category_groups (household_id, name) values (?, 'Food') returning id`,
-      [s.h],
-    );
-    await sql(`update categories set group_id = ? where household_id = ?`, [
-      g.id,
-      s.h,
-    ]);
 
     const c = await copy(s.h, s.b, 'Mine');
 
-    const grouped = await one<{ n: number }>(
-      `select count(*)::int as n from categories where household_id = ? and group_id is not null`,
-      [c],
-    );
-    expect(grouped.n).toBe(0);
+    expect(
+      await sql(
+        `select name, sort_order::int as sort_order, template_key, deleted_at is not null as deleted
+           from category_groups where household_id = ? order by category_groups.sort_order`,
+        [c],
+      ),
+    ).toEqual([
+      { name: 'Kitchen', sort_order: 1, template_key: null, deleted: true },
+      {
+        name: 'Kitchen',
+        sort_order: 2,
+        template_key: 'groceries',
+        deleted: false,
+      },
+    ]);
+    const { live } = await copiedGroups(c);
+    expect(
+      await sql(
+        `select name, group_id from categories where household_id = ? order by name`,
+        [c],
+      ),
+    ).toEqual([
+      { name: 'Food', group_id: live },
+      { name: 'Home', group_id: null },
+      { name: 'Old', group_id: live },
+    ]);
   });
 
-  // Until HAN-237 copies groups, their limits would point at the source's.
-  it('leaves out limits and marks of groups', async () => {
+  it('copies limits and marks of groups', async () => {
     const s = await seedRichHousehold();
-    const g = await one<{ id: string }>(
-      `insert into category_groups (household_id, name) values (?, 'Food') returning id`,
-      [s.h],
-    );
-    await sql(
-      `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
-       values (?, ?, 'MONTHLY', 400, 'EUR', '2026-01-01')`,
-      [s.h, g.id],
-    );
-    await sql(
-      `insert into category_limit_carry_stops (household_id, group_id, period_type, period_start)
-       values (?, ?, 'MONTHLY', '2026-10-01')`,
-      [s.h, g.id],
-    );
 
-    const copyId = await copy(s.h, s.b, 'Mine');
+    const c = await copy(s.h, s.b, 'Mine');
 
-    expect(await counts(copyId)).toEqual(richCounts);
+    const { live, deleted } = await copiedGroups(c);
+    const limit = {
+      category_id: null,
+      period_type: 'MONTHLY',
+      currency: 'EUR',
+      created_by_id: s.a,
+    };
+    expect(
+      await sql(
+        `select group_id, category_id, period_type, amount::int as amount, currency,
+                effective_from::text as effective_from, effective_to::text as effective_to, created_by_id
+           from category_limits where household_id = ? and group_id is not null
+          order by category_limits.effective_from, category_limits.amount`,
+        [c],
+      ),
+    ).toEqual([
+      {
+        ...limit,
+        group_id: deleted,
+        amount: 50,
+        effective_from: '2026-01-01',
+        effective_to: '2026-02-01',
+      },
+      {
+        ...limit,
+        group_id: live,
+        amount: 400,
+        effective_from: '2026-01-01',
+        effective_to: '2026-06-01',
+      },
+      {
+        ...limit,
+        group_id: live,
+        amount: 450,
+        effective_from: '2026-06-01',
+        effective_to: null,
+      },
+    ]);
+    expect(
+      await sql(
+        `select group_id, category_id, period_type, period_start::text as period_start, created_by_id
+           from category_limit_carry_stops where household_id = ? and group_id is not null`,
+        [c],
+      ),
+    ).toEqual([
+      {
+        group_id: live,
+        category_id: null,
+        period_type: 'MONTHLY',
+        period_start: '2026-09-01',
+        created_by_id: s.a,
+      },
+    ]);
+  });
+
+  it('skips a limit whose target is in no map', async () => {
+    const s = await seedRichHousehold();
+
+    const c = await orm.em.fork().transactional(async (tx) => {
+      const maps = await buildCopyMaps(tx, {
+        id: s.h,
+        name: 'Shared',
+        currency: Currency.EUR,
+      });
+      // Committed by another connection after the rows to copy were picked.
+      const late = await insertId(
+        `insert into category_groups (household_id, name) values (?, 'Late')`,
+        [s.h],
+      );
+      await sql(
+        `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
+         values (?, ?, 'MONTHLY', 10, 'EUR', '2026-01-01')`,
+        [s.h, late],
+      );
+      await sql(
+        `insert into category_limit_carry_stops (household_id, group_id, period_type, period_start)
+         values (?, ?, 'MONTHLY', '2026-01-01')`,
+        [s.h, late],
+      );
+      return copyHouseholdForMember(tx, maps, {
+        user_id: s.b,
+        display_name: 'Mine',
+      });
+    });
+
+    expect(await counts(c)).toEqual(richCounts);
   });
 
   it('remaps links inside the copy', async () => {
@@ -493,7 +621,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     const limits = await sql<Record<string, unknown>[]>(
       `select category_id, period_type, amount::int as amount, currency,
               effective_from::text as effective_from, effective_to::text as effective_to, created_by_id
-         from category_limits where household_id = ? order by effective_from`,
+         from category_limits where household_id = ? and category_id is not null order by effective_from`,
       [c],
     );
     const limit = {
@@ -518,7 +646,8 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     ]);
     expect(
       await one(
-        `select category_id, period_start::text as period_start from category_limit_carry_stops where household_id = ?`,
+        `select category_id, period_start::text as period_start from category_limit_carry_stops
+          where household_id = ? and category_id is not null`,
         [c],
       ),
     ).toEqual({ category_id: food, period_start: '2026-10-01' });
@@ -546,6 +675,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     const c = await copy(h, b, 'Solo');
 
     expect(await counts(c)).toEqual({
+      category_groups: 0,
       categories: 1,
       sub_categories: 0,
       markets: 0,

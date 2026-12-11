@@ -43,6 +43,26 @@ describe('Category groups (e2e)', () => {
     return http().delete(`${groupsUrl()}/${id}`).set('Authorization', auth());
   }
 
+  function putCategories(groupId: string, category_ids: unknown): Test {
+    return http()
+      .put(`${groupsUrl()}/${groupId}/categories`)
+      .set('Authorization', auth())
+      .send({ category_ids });
+  }
+
+  function takeOut(groupId: string, categoryId: string): Test {
+    return http()
+      .delete(`${groupsUrl()}/${groupId}/categories/${categoryId}`)
+      .set('Authorization', auth());
+  }
+
+  async function deleteCategory(id: string): Promise<void> {
+    await http()
+      .delete(`/households/${user.householdId}/categories/${id}`)
+      .set('Authorization', auth())
+      .expect(204);
+  }
+
   async function createGroup(name: string): Promise<CategoryGroupDto> {
     const res = await postGroup({ name }).expect(201);
     return res.body as CategoryGroupDto;
@@ -71,6 +91,17 @@ describe('Category groups (e2e)', () => {
       .send({ name })
       .expect(201);
     return (res.body as { id: string }).id;
+  }
+
+  /** The category as GET /categories shows it. */
+  async function category(id: string): Promise<CategoryBaseResponseDto> {
+    return defined((await categories()).find((c) => c.id === id));
+  }
+
+  /** The ids of a group's categories. */
+  async function members(groupId: string): Promise<string[]> {
+    const group = (await list()).groups.find((g) => g.id === groupId);
+    return defined(group).categories.map((c) => c.id);
   }
 
   const setGroup = (
@@ -292,6 +323,17 @@ describe('Category groups (e2e)', () => {
       expect(rows).toEqual([{ group_id: null }]);
     });
 
+    it('changes updated_at of the categories it ungroups', async () => {
+      const group = await createGroup('Groceries');
+      const bread = await postCategory('Bread X');
+      await setGroup(bread, group.id);
+      const before = (await category(bread)).updated_at;
+
+      await deleteGroup(group.id).expect(204);
+
+      expect((await category(bread)).updated_at).not.toBe(before);
+    });
+
     it('frees the name of a deleted group', async () => {
       const group = await createGroup('Groceries');
       await deleteGroup(group.id).expect(204);
@@ -303,6 +345,179 @@ describe('Category groups (e2e)', () => {
       await deleteGroup(group.id).expect(204);
       await deleteGroup(group.id).expect(404);
       await deleteGroup(randomUUID()).expect(404);
+    });
+  });
+
+  describe('PUT :id/categories', () => {
+    it('adds ungrouped categories and keeps the ones already there', async () => {
+      const group = await createGroup('Groceries');
+      const dairy = await postCategory('Dairy X');
+      const fruits = await postCategory('Fruits X');
+      const bread = await postCategory('Bread X');
+      await setGroup(dairy, group.id);
+
+      const res = await putCategories(group.id, [fruits, bread]).expect(200);
+
+      const body = res.body as CategoryGroupListDto['groups'][number];
+      expect(body).toEqual({
+        id: group.id,
+        name: 'Groceries',
+        sort_order: 0,
+        template_key: null,
+        created_at: group.created_at,
+        updated_at: group.updated_at,
+        categories: [
+          { id: bread, name: 'Bread X' },
+          { id: dairy, name: 'Dairy X' },
+          { id: fruits, name: 'Fruits X' },
+        ],
+      });
+      expect((await list()).groups).toEqual([body]);
+    });
+
+    it('moves a category out of its old group', async () => {
+      const food = await createGroup('Food');
+      const pets = await createGroup('Pets');
+      const bread = await postCategory('Bread X');
+      await putCategories(food.id, [bread]).expect(200);
+
+      await putCategories(pets.id, [bread]).expect(200);
+
+      expect(await members(food.id)).toEqual([]);
+      expect(await members(pets.id)).toEqual([bread]);
+    });
+
+    it('changes updated_at of a moved category only', async () => {
+      const group = await createGroup('Groceries');
+      const bread = await postCategory('Bread X');
+      const fruits = await postCategory('Fruits X');
+      const created = (await category(bread)).updated_at;
+
+      await putCategories(group.id, [bread]).expect(200);
+      const moved = (await category(bread)).updated_at;
+      expect(moved).not.toBe(created);
+
+      await putCategories(group.id, [bread, fruits]).expect(200);
+      expect((await category(bread)).updated_at).toBe(moved);
+      expect((await members(group.id)).sort()).toEqual([bread, fruits].sort());
+    });
+
+    it('accepts an id in upper case', async () => {
+      const group = await createGroup('Groceries');
+      const bread = await postCategory('Bread X');
+      await putCategories(group.id, [bread.toUpperCase()]).expect(200);
+      expect(await members(group.id)).toEqual([bread]);
+    });
+
+    it.each([
+      ['an unknown', (): Promise<string> => Promise.resolve(randomUUID())],
+      [
+        'a deleted',
+        async (): Promise<string> => {
+          const id = await postCategory('Gone X');
+          await deleteCategory(id);
+          return id;
+        },
+      ],
+      [
+        "another household's",
+        async (): Promise<string> => {
+          const mine = user;
+          user = await registerUser(app, 'groups-stranger');
+          const id = await postCategory('Foreign X');
+          user = mine;
+          return id;
+        },
+      ],
+    ])('answers 404 for %s category and moves nothing', async (_l, make) => {
+      const group = await createGroup('Groceries');
+      const bread = await postCategory('Bread X');
+      const bad = await make();
+
+      const res = await putCategories(group.id, [bread, bad]).expect(404);
+
+      const { message } = res.body as { message: string };
+      expect(message).toContain(bad);
+      expect(message).not.toContain(bread);
+      expect(await members(group.id)).toEqual([]);
+    });
+
+    it('answers 404 for an unknown or deleted group', async () => {
+      const bread = await postCategory('Bread X');
+      const group = await createGroup('Groceries');
+      await deleteGroup(group.id).expect(204);
+      for (const id of [group.id, randomUUID()]) {
+        const res = await putCategories(id, [bread]).expect(404);
+        expect((res.body as { message: string }).message).toBe(
+          `Category group with ID ${id} not found`,
+        );
+      }
+    });
+
+    const repeated = randomUUID();
+    it.each([
+      ['an empty list', []],
+      ['101 ids', Array.from({ length: 101 }, () => randomUUID())],
+      ['a repeated id', [repeated, repeated]],
+      ['a non-uuid', ['abc']],
+      ['no list', undefined],
+    ])('answers 400 for %s', async (_label, ids) => {
+      const group = await createGroup('Groceries');
+      await putCategories(group.id, ids).expect(400);
+    });
+  });
+
+  describe('DELETE :id/categories/:categoryId', () => {
+    it('makes the category ungrouped and keeps the others', async () => {
+      const group = await createGroup('Groceries');
+      const bread = await postCategory('Bread X');
+      const dairy = await postCategory('Dairy X');
+      await putCategories(group.id, [bread, dairy]).expect(200);
+
+      await takeOut(group.id, bread).expect(204);
+
+      expect(await members(group.id)).toEqual([dairy]);
+      expect((await list()).ungrouped.map((c) => c.id)).toContain(bread);
+    });
+
+    it('answers 404 for a category of another group and leaves it there', async () => {
+      const food = await createGroup('Food');
+      const pets = await createGroup('Pets');
+      const bread = await postCategory('Bread X');
+      await putCategories(food.id, [bread]).expect(200);
+
+      const res = await takeOut(pets.id, bread).expect(404);
+
+      expect((res.body as { message: string }).message).toBe(
+        `Category with ID ${bread} is not in this group`,
+      );
+      expect(await members(food.id)).toEqual([bread]);
+    });
+
+    it('answers 404 for an ungrouped, unknown or deleted category', async () => {
+      const group = await createGroup('Groceries');
+      const loose = await postCategory('Loose X');
+      const gone = await postCategory('Gone X');
+      await putCategories(group.id, [gone]).expect(200);
+      await deleteCategory(gone);
+      for (const id of [loose, randomUUID(), gone]) {
+        const res = await takeOut(group.id, id).expect(404);
+        expect((res.body as { message: string }).message).toBe(
+          `Category with ID ${id} is not in this group`,
+        );
+      }
+    });
+
+    it('answers 404 for an unknown or deleted group', async () => {
+      const group = await createGroup('Groceries');
+      const bread = await postCategory('Bread X');
+      await deleteGroup(group.id).expect(204);
+      for (const id of [group.id, randomUUID()]) {
+        const res = await takeOut(id, bread).expect(404);
+        expect((res.body as { message: string }).message).toBe(
+          `Category group with ID ${id} not found`,
+        );
+      }
     });
   });
 });

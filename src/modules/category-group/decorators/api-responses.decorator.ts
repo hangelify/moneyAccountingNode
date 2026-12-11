@@ -3,6 +3,7 @@ import { ApiResponse } from '@nestjs/swagger';
 import {
   CategoryGroupDto,
   CategoryGroupListDto,
+  CategoryGroupWithCategoriesDto,
 } from '../dto/category-group-response.dto';
 
 const unauthorized = (): MethodDecorator & ClassDecorator =>
@@ -77,6 +78,40 @@ export const ApiDeleteCategoryGroupResponses = (): MethodDecorator &
       description: 'Group deleted; its categories are now ungrouped',
     }),
     notFound(),
+    unauthorized(),
+    forbidden(),
+  );
+
+export const ApiAssignCategoriesResponses = (): MethodDecorator &
+  ClassDecorator =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      description: 'The group with all its categories',
+      type: CategoryGroupWithCategoriesDto,
+    }),
+    ApiResponse({
+      status: 400,
+      description: 'category_ids is not a list of 1–100 different uuids',
+    }),
+    ApiResponse({
+      status: 404,
+      description:
+        'The group or some categories were not found; nothing was moved',
+    }),
+    unauthorized(),
+    forbidden(),
+  );
+
+export const ApiRemoveCategoryResponses = (): MethodDecorator &
+  ClassDecorator =>
+  applyDecorators(
+    ApiResponse({ status: 204, description: 'The category is now ungrouped' }),
+    ApiResponse({ status: 400, description: 'An id is not a uuid' }),
+    ApiResponse({
+      status: 404,
+      description: 'Group not found, or the category is not in it',
+    }),
     unauthorized(),
     forbidden(),
   );

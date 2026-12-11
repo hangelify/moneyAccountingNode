@@ -3,6 +3,7 @@ import { EntityManager, LockMode } from '@mikro-orm/core';
 import { CategoryGroup } from '../../entities/category-group.entity';
 import { Category } from '../../entities/category.entity';
 import { Household } from '../../entities/household.entity';
+import { changeCategoriesGroup } from './category-group-membership';
 import { CreateCategoryGroupDto } from './dto/create-category-group.dto';
 import { UpdateCategoryGroupDto } from './dto/update-category-group.dto';
 import {
@@ -84,15 +85,84 @@ export class CategoryGroupService {
     now: Date = new Date(),
   ): Promise<void> {
     await this.em.fork().transactional(async (tx) => {
-      const group = await tx.findOne(
-        CategoryGroup,
-        { id, household: householdId, deleted_at: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
-      );
-      if (!group) throw notFound(id);
-      await tx.nativeUpdate(Category, { group: id }, { group: null });
+      const group = await this.lockGroup(tx, id, householdId);
+      await changeCategoriesGroup(tx, { group: id }, null);
       group.deleted_at = now;
     });
+  }
+
+  /**
+   * Put categories into a live group, out of any other; the ones already in it
+   * stay. All or nothing: one category that is not live in the household → 404.
+   */
+  async assignCategories(
+    id: string,
+    householdId: string,
+    categoryIds: string[],
+  ): Promise<CategoryGroupWithCategoriesDto> {
+    // The database answers lower-case ids.
+    const ids = categoryIds.map((c) => c.toLowerCase());
+    return this.em.fork().transactional(async (tx) => {
+      const group = await this.lockGroup(tx, id, householdId);
+      const moved = await changeCategoriesGroup(
+        tx,
+        { id: { $in: ids }, household: householdId, deleted_at: null },
+        group,
+      );
+      const found = new Set(moved.map((c) => c.id));
+      const missing = ids.filter((c) => !found.has(c));
+      if (missing.length > 0) {
+        throw new NotFoundException(
+          `Categories not found: ${missing.join(', ')}`,
+        );
+      }
+      await tx.flush();
+
+      const categories = await tx.find(
+        Category,
+        { group: id, deleted_at: null },
+        { orderBy: { name: 'asc' } },
+      );
+      const dto = this.withCategories(group);
+      dto.categories = categories.map((c) => ({ id: c.id, name: c.name }));
+      return dto;
+    });
+  }
+
+  /** Take a live category out of a live group; not in this group → 404. */
+  async removeCategory(
+    id: string,
+    householdId: string,
+    categoryId: string,
+  ): Promise<void> {
+    await this.em.fork().transactional(async (tx) => {
+      await this.lockGroup(tx, id, householdId);
+      const removed = await changeCategoriesGroup(
+        tx,
+        { id: categoryId, household: householdId, group: id, deleted_at: null },
+        null,
+      );
+      if (removed.length === 0) {
+        throw new NotFoundException(
+          `Category with ID ${categoryId} is not in this group`,
+        );
+      }
+    });
+  }
+
+  /** The live group of the household, locked FOR UPDATE; else 404. */
+  private async lockGroup(
+    tx: EntityManager,
+    id: string,
+    householdId: string,
+  ): Promise<CategoryGroup> {
+    const group = await tx.findOne(
+      CategoryGroup,
+      { id, household: householdId, deleted_at: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    );
+    if (!group) throw notFound(id);
+    return group;
   }
 
   private async nextSortOrder(householdId: string): Promise<number> {

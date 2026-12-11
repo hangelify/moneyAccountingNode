@@ -99,6 +99,8 @@ describe('Household isolation (e2e)', () => {
       ['get', `${h}/category-groups`],
       ['put', `${h}/category-groups/${r.group}`],
       ['delete', `${h}/category-groups/${r.group}`],
+      ['put', `${h}/category-groups/${r.group}/categories`],
+      ['delete', `${h}/category-groups/${r.group}/categories/${r.category}`],
       ['post', `${h}/sub-categories/bulk`],
       ...crud('sub-categories', r.subCategory),
       ...crud('markets', r.market),
@@ -210,6 +212,22 @@ describe('Household isolation (e2e)', () => {
       expect(
         (res.body as CategoryGroupListDto).groups.map((g) => g.id),
       ).not.toContain(bobs.group);
+      await expectBobsDataIntact();
+    });
+
+    it('category-groups: foreign groups and categories answer 404', async () => {
+      const groups = `${own()}/category-groups`;
+      await call(alice, 'put', `${groups}/${bobs.group}/categories`, {
+        category_ids: [alices.category],
+      }).expect(404);
+      await call(alice, 'put', `${groups}/${alices.group}/categories`, {
+        category_ids: [bobs.category],
+      }).expect(404);
+      await call(
+        alice,
+        'delete',
+        `${groups}/${bobs.group}/categories/${bobs.category}`,
+      ).expect(404);
       await expectBobsDataIntact();
     });
 

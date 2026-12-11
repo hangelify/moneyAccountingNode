@@ -4,6 +4,6 @@
 // loading this barrel never pulls the module graph (and its cycles) in.
 
 export type { RecentCategoryDto } from './dto/recent-categories.dto';
-export { DEFAULT_CATEGORY_TREE } from './defaults';
+export { DEFAULT_CATEGORY_GROUPS, DEFAULT_CATEGORY_TREE } from './defaults';
 export { CategoryBaseResponseDto } from './dto/category-base-response.dto';
 export { CategoryDefaultsService } from './category-defaults.service';

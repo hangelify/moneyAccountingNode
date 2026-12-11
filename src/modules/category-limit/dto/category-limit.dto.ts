@@ -13,8 +13,28 @@ import { Currency } from '../../../types/currency.enum';
 import { LimitPeriodType } from '../../../types/limit-period-type.enum';
 import { MAX_MONEY_AMOUNT } from '../../../common/utils/money.util';
 import { MaxDecimalPlaces } from '../../../common/validators/max-decimal-places';
+import type { LimitTarget } from '../limit-target';
 
-/** One version of a category's spending limit. */
+/** What a limit is set on: a category or a group of categories. */
+export class LimitTargetDto implements LimitTarget {
+  @ApiProperty({
+    description: 'What the limit is set on',
+    enum: ['category', 'group'],
+    example: 'group',
+  })
+  type!: LimitTarget['type'];
+
+  @ApiProperty({
+    description: 'Category or group id; addresses the limit in PUT and DELETE',
+    example: '123e4567-e89b-12d3-a456-426614174000',
+  })
+  id!: string;
+
+  @ApiProperty({ description: 'Category or group name', example: 'Groceries' })
+  name!: string;
+}
+
+/** One version of the spending limit of a category or a group. */
 export class CategoryLimitDto {
   @ApiProperty({
     description: 'Limit version id; changes when the limit is rewritten',
@@ -22,20 +42,33 @@ export class CategoryLimitDto {
   })
   id!: string;
 
+  @ApiProperty({ type: LimitTargetDto })
+  target!: LimitTargetDto;
+
   @ApiProperty({
-    description: 'Category id; addresses the limit in PUT and DELETE',
+    description: 'Category id; null for a limit of a group, see target',
     example: '123e4567-e89b-12d3-a456-426614174000',
+    type: String,
+    nullable: true,
   })
-  category_id!: string;
-
-  @ApiProperty({ description: 'Category name', example: 'Food' })
-  category_name!: string;
+  category_id!: string | null;
 
   @ApiProperty({
-    description: 'True when the category is deleted (archived)',
-    example: false,
+    description: 'Category name; null for a limit of a group',
+    example: 'Food',
+    type: String,
+    nullable: true,
   })
-  category_archived!: boolean;
+  category_name!: string | null;
+
+  @ApiProperty({
+    description:
+      'True when the category is deleted (archived); null for a limit of a group',
+    example: false,
+    type: Boolean,
+    nullable: true,
+  })
+  category_archived!: boolean | null;
 
   @ApiProperty({
     description: 'Calendar period the limit applies to',
@@ -70,7 +103,10 @@ export class CategoryLimitDto {
   effective_to!: string | null;
 }
 
-/** Body of `PUT`: the new limit of a category that has one. */
+/**
+ * Body of `PUT`: the new limit of a category or a group that has one. Also
+ * of `POST` for a group, whose id is in the path.
+ */
 export class UpdateCategoryLimitDto {
   @ApiProperty({
     description: 'Calendar period the limit applies to',

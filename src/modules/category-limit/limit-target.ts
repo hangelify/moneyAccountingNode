@@ -1,6 +1,11 @@
 // What a spending limit is set on: a category or a group of categories
 // (HAN-194). Everything that differs between the two is in this file.
 
+import { NotFoundException } from '@nestjs/common';
+import { EntityManager, LockMode } from '@mikro-orm/core';
+import { Category } from '../../entities/category.entity';
+import { CategoryGroup } from '../../entities/category-group.entity';
+
 /** The category or the group a limit is set on. */
 export interface LimitTarget {
   type: 'category' | 'group';
@@ -41,3 +46,34 @@ export const TARGETS: Record<LimitTarget['type'], TargetFacts> = {
     markedWhenDeleted: false,
   },
 };
+
+/**
+ * The target's row under the name of its relation in `CategoryLimit`: spread
+ * it into a filter or a new limit, and the other relation stays empty.
+ */
+export type LockedTarget = { category: Category } | { group: CategoryGroup };
+
+/** The live target of the household, locked FOR UPDATE; else 404. */
+export async function lockTarget(
+  tx: EntityManager,
+  { householdId, target }: LimitScope,
+): Promise<LockedTarget> {
+  // Serialises every limit write of the target, so two requests never plan
+  // from the same versions.
+  const where = {
+    id: target.id,
+    household: { id: householdId },
+    deleted_at: null,
+  };
+  const lock = { lockMode: LockMode.PESSIMISTIC_WRITE } as const;
+  if (target.type === 'category') {
+    const category = await tx.findOne(Category, where, lock);
+    if (category) return { category };
+  } else {
+    const group = await tx.findOne(CategoryGroup, where, lock);
+    if (group) return { group };
+  }
+  throw new NotFoundException(
+    `${TARGETS[target.type].label} with ID ${target.id} not found`,
+  );
+}

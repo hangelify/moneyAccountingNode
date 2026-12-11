@@ -1,6 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { EntityManager, LockMode } from '@mikro-orm/core';
-import { Category } from '../../entities/category.entity';
+import { EntityManager } from '@mikro-orm/core';
 import { CategoryLimit } from '../../entities/category-limit.entity';
 import { Household } from '../../entities/household.entity';
 import { User } from '../../entities/user.entity';
@@ -8,7 +7,7 @@ import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import { decimalToNumber } from '../../common/utils/money.util';
 import { limitPeriodStart } from '../../common/utils/period-range';
 import { deleteCarryStop, insertCarryStop } from './carry-stops';
-import { LimitScope } from './limit-target';
+import { LimitScope, LockedTarget, lockTarget, TARGETS } from './limit-target';
 import {
   LimitChange,
   LimitPlan,
@@ -49,29 +48,10 @@ const inForce = (rows: CategoryLimit[], today: string): CategoryLimit | null =>
       (r.effective_to === null || r.effective_to > today),
   ) ?? null;
 
-/** The live category of the household, locked FOR UPDATE; else 404. */
-async function lockCategory(
-  tx: EntityManager,
-  householdId: string,
-  categoryId: string,
-): Promise<Category> {
-  // Serialises every limit write of the category, so two requests never
-  // plan from the same versions.
-  const category = await tx.findOne(
-    Category,
-    { id: categoryId, household: { id: householdId }, deleted_at: null },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
-  );
-  if (!category) {
-    throw new NotFoundException(`Category with ID ${categoryId} not found`);
-  }
-  return category;
-}
-
 /** Every version a change made on `today` may touch, oldest first. */
 function loadVersions(
   tx: EntityManager,
-  categoryId: string,
+  target: LockedTarget,
   today: string,
 ): Promise<CategoryLimit[]> {
   // The earliest start any period type can give: older versions ended
@@ -81,7 +61,7 @@ function loadVersions(
   return tx.find(
     CategoryLimit,
     {
-      category: categoryId,
+      ...target,
       $or: [{ effective_to: null }, { effective_to: { $gte: earliestStart } }],
     },
     { orderBy: { effective_from: 'asc' }, refresh: true },
@@ -153,7 +133,7 @@ async function clearCarryStop(
 }
 
 /**
- * Locks the category row (FOR UPDATE), plans and applies `change`; removing
+ * Locks the target's row (FOR UPDATE), plans and applies `change`; removing
  * the open limit also marks its current period "do not carry over", setting
  * one clears that mark from the new type's current period. Setting one
  * after the old limit expired marks the old version's period that ends where
@@ -162,30 +142,24 @@ async function clearCarryStop(
  * combine it with its own writes. Returns the version in force today after
  * the write, or null.
  */
-// eslint-disable-next-line max-params -- сигнатура задана планом HAN-24 (Task 6 вызывает её из CategoryService)
-export async function writeCategoryLimit(
+export async function writeLimit(
   tx: EntityManager,
-  householdId: string,
-  categoryId: string,
+  scope: LimitScope,
   change: CategoryLimitChange,
   opts: WriteCategoryLimitOptions,
 ): Promise<CategoryLimit | null> {
-  const scope: LimitScope = {
-    householdId,
-    target: { type: 'category', id: categoryId },
-  };
-  const category = await lockCategory(tx, householdId, categoryId);
+  const { householdId, target } = scope;
+  const name = `${TARGETS[target.type].label} with ID ${target.id}`;
+  const locked = await lockTarget(tx, scope);
   await clearCarryStop(tx, scope, change, opts.today);
-  const rows = await loadVersions(tx, categoryId, opts.today);
+  const rows = await loadVersions(tx, locked, opts.today);
 
   const open = rows.find((r) => r.effective_to === null);
   if (opts.forbidOpen && open) {
-    throw new ConflictException(
-      `Category with ID ${categoryId} already has a limit`,
-    );
+    throw new ConflictException(`${name} already has a limit`);
   }
   if (opts.requireOpen && !open) {
-    throw new NotFoundException(`Category with ID ${categoryId} has no limit`);
+    throw new NotFoundException(`${name} has no limit`);
   }
 
   const full = await withCurrency(tx, householdId, change);
@@ -197,7 +171,7 @@ export async function writeCategoryLimit(
   const after = await applyPlan(tx, rows, plan, () =>
     Object.assign(new CategoryLimit(), {
       household: tx.getReference(Household, householdId),
-      category,
+      ...locked,
       created_by: opts.userId ? tx.getReference(User, opts.userId) : null,
     }),
   );
@@ -232,4 +206,17 @@ export async function writeCategoryLimit(
     );
   }
   return inForce(after, opts.today);
+}
+
+/** `writeLimit` for a category. */
+// eslint-disable-next-line max-params -- сигнатура задана планом HAN-24 (Task 6 вызывает её из CategoryService)
+export function writeCategoryLimit(
+  tx: EntityManager,
+  householdId: string,
+  categoryId: string,
+  change: CategoryLimitChange,
+  opts: WriteCategoryLimitOptions,
+): Promise<CategoryLimit | null> {
+  const target = { type: 'category', id: categoryId } as const;
+  return writeLimit(tx, { householdId, target }, change, opts);
 }

@@ -1,9 +1,9 @@
 import { Migration } from '@mikro-orm/migrations';
 
 // Validates the foreign keys and checks added NOT VALID by
-// AddGroupLimitTarget (HAN-193) in a transaction of its own: VALIDATE takes
+// AddGroupLimitTarget and AddGroupCarryStopTarget (HAN-193): VALIDATE takes
 // only a SHARE UPDATE EXCLUSIVE lock, so limits can be written while it scans.
-export class Migration20261211120001_ValidateGroupLimitTarget extends Migration {
+export class Migration20261211120002_ValidateGroupLimitTarget extends Migration {
   override up(): void {
     this.addSql(`set local lock_timeout = '5s';`);
     this.addSql(`set local statement_timeout = '60s';`);
@@ -22,7 +22,7 @@ export class Migration20261211120001_ValidateGroupLimitTarget extends Migration 
   }
 
   override down(): void {
-    // A validated constraint cannot be made NOT VALID again; the previous
-    // migration's down drops it.
+    // A validated constraint cannot be made NOT VALID again; the down of
+    // the migration that added it drops it.
   }
 }

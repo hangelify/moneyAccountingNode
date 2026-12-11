@@ -2,12 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { Migration } from '@mikro-orm/migrations';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../src/mikro-orm.config';
-import {
-  GROUP_LIMIT_ROWS_GUARD_SQL,
-  Migration20261211120000_AddGroupLimitTarget,
-} from '../src/migrations/Migration20261211120000_AddGroupLimitTarget';
-import { Migration20261211120001_ValidateGroupLimitTarget } from '../src/migrations/Migration20261211120001_ValidateGroupLimitTarget';
-import { Migration20261211120002_AddGroupLimitIndexes } from '../src/migrations/Migration20261211120002_AddGroupLimitIndexes';
+import { Migration20261211120000_AddGroupLimitTarget } from '../src/migrations/Migration20261211120000_AddGroupLimitTarget';
+import { Migration20261211120001_AddGroupCarryStopTarget } from '../src/migrations/Migration20261211120001_AddGroupCarryStopTarget';
+import { Migration20261211120002_ValidateGroupLimitTarget } from '../src/migrations/Migration20261211120002_ValidateGroupLimitTarget';
+import { Migration20261211120003_AddGroupLimitIndexes } from '../src/migrations/Migration20261211120003_AddGroupLimitIndexes';
 
 /** What a limit or a mark points at; the database wants exactly one. */
 interface Target {
@@ -215,31 +213,61 @@ describe('group limits schema (PostgreSQL)', () => {
     expect(rows.every((r) => r['convalidated'] === true)).toBe(true);
   });
 
+  // Saving a limit locks the marks, then the limits. A migration holding
+  // ACCESS EXCLUSIVE on one table while it waits for the other could
+  // deadlock with it, so each changes a single table.
+  it.each([
+    [
+      'category_limits',
+      'category_limit_carry_stops',
+      Migration20261211120000_AddGroupLimitTarget,
+    ],
+    [
+      'category_limit_carry_stops',
+      'category_limits',
+      Migration20261211120001_AddGroupCarryStopTarget,
+    ],
+  ])(
+    'one migration changes %s and never touches %s',
+    (own, other, migration) => {
+      for (const direction of ['up', 'down'] as const) {
+        const text = queriesOf(migration, direction).join('\n');
+        expect(text).toContain(`alter table "${own}"`);
+        expect(text).not.toMatch(new RegExp(`\\b${other}\\b`));
+      }
+    },
+  );
+
   describe('rollback', () => {
-    it('refuses a group limit', async () => {
-      await limit({ groupId });
-      const err = await failure(() => sql(GROUP_LIMIT_ROWS_GUARD_SQL));
-      expect(err.message).toContain('group rows found');
-    });
-
-    it('refuses a group mark', async () => {
-      await mark({ groupId });
-      const err = await failure(() => sql(GROUP_LIMIT_ROWS_GUARD_SQL));
-      expect(err.message).toContain('group rows found');
-    });
-
+    // The whole down() runs. For the index migration this also proves the
+    // check comes first: `drop index concurrently` fails in a transaction
+    // with another message.
     it.each([
-      ['AddGroupLimitTarget', Migration20261211120000_AddGroupLimitTarget],
-      ['AddGroupLimitIndexes', Migration20261211120002_AddGroupLimitIndexes],
-    ])(
-      'of %s checks group rows before dropping anything',
-      (_name, migration) => {
-        const queries = queriesOf(migration, 'down');
-        const guard = queries.indexOf(GROUP_LIMIT_ROWS_GUARD_SQL);
-        expect(guard).toBeGreaterThanOrEqual(0);
-        expect(guard).toBeLessThan(queries.findIndex((q) => /drop/i.test(q)));
-      },
-    );
+      [
+        'AddGroupLimitIndexes',
+        'limit',
+        Migration20261211120003_AddGroupLimitIndexes,
+      ],
+      [
+        'AddGroupLimitIndexes',
+        'mark',
+        Migration20261211120003_AddGroupLimitIndexes,
+      ],
+      [
+        'AddGroupCarryStopTarget',
+        'mark',
+        Migration20261211120001_AddGroupCarryStopTarget,
+      ],
+      [
+        'AddGroupLimitTarget',
+        'limit',
+        Migration20261211120000_AddGroupLimitTarget,
+      ],
+    ])('of %s refuses a group %s', async (_name, kind, migration) => {
+      await (kind === 'limit' ? limit({ groupId }) : mark({ groupId }));
+      const err = await failure(() => run(queriesOf(migration, 'down')));
+      expect(err.message).toContain('group rows found');
+    });
 
     it('down and up again keep category rows', async () => {
       const ids = {
@@ -247,6 +275,9 @@ describe('group limits schema (PostgreSQL)', () => {
         category_limit_carry_stops: await mark({ categoryId }),
       };
 
+      await run(
+        queriesOf(Migration20261211120001_AddGroupCarryStopTarget, 'down'),
+      );
       await run(queriesOf(Migration20261211120000_AddGroupLimitTarget, 'down'));
       for (const table of TABLES) {
         const columns = await sql(
@@ -262,7 +293,10 @@ describe('group limits schema (PostgreSQL)', () => {
 
       await run(queriesOf(Migration20261211120000_AddGroupLimitTarget, 'up'));
       await run(
-        queriesOf(Migration20261211120001_ValidateGroupLimitTarget, 'up'),
+        queriesOf(Migration20261211120001_AddGroupCarryStopTarget, 'up'),
+      );
+      await run(
+        queriesOf(Migration20261211120002_ValidateGroupLimitTarget, 'up'),
       );
       for (const table of TABLES) {
         expect(
@@ -305,7 +339,7 @@ describe('group limits index migration (PostgreSQL)', () => {
        where indexrelid in (select oid from pg_class where relname = any(?::text[]))`,
       [names],
     );
-    const migration = new Migration20261211120002_AddGroupLimitIndexes(
+    const migration = new Migration20261211120003_AddGroupLimitIndexes(
       orm.em.getDriver(),
       orm.config,
     );

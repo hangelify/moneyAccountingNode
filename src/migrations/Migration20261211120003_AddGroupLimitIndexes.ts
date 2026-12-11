@@ -1,9 +1,8 @@
 import { Migration } from '@mikro-orm/migrations';
 
-// The same check as in AddGroupLimitTarget, copied: migrations:lint loads a
-// migration as an ES module and cannot resolve an import of another one. A
-// test keeps the two equal.
-const GROUP_LIMIT_ROWS_GUARD_SQL = `
+// Stops a rollback while limits or marks of groups exist: they have no
+// category, so the previous schema cannot hold them.
+const GROUP_ROWS_GUARD_SQL = `
   do $$
   declare
     n bigint;
@@ -24,7 +23,7 @@ const GROUP_LIMIT_ROWS_GUARD_SQL = `
 // AddCategoriesGroupIdIndex, HAN-190; the session timeouts are best effort).
 // This migration is rolled back first, so its down() checks for group rows
 // too: otherwise a refused rollback would already have lost the unique indexes.
-export class Migration20261211120002_AddGroupLimitIndexes extends Migration {
+export class Migration20261211120003_AddGroupLimitIndexes extends Migration {
   override isTransactional(): boolean {
     return false;
   }
@@ -55,7 +54,7 @@ export class Migration20261211120002_AddGroupLimitIndexes extends Migration {
   override down(): void {
     this.addSql(`set lock_timeout = '5s';`);
     this.addSql(`set statement_timeout = '60s';`);
-    this.addSql(GROUP_LIMIT_ROWS_GUARD_SQL);
+    this.addSql(GROUP_ROWS_GUARD_SQL);
     this.addSql(
       `drop index concurrently if exists "category_limit_carry_stops_group_unique";`,
     );

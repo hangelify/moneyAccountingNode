@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-11-han-193-group-limits-schema-design.md`
 
+> **Changed after the final review (2026-12-11, owner's decision).** The first migration is split per table, so it cannot deadlock with a limit being saved: `…120000_AddGroupLimitTarget`, `…120001_AddGroupCarryStopTarget`, `…120002_ValidateGroupLimitTarget`, `…120003_AddGroupLimitIndexes`. Each has its own rollback check and nothing is exported; the tests run the whole `down()` instead of comparing the check's position.
+
 ## Global Constraints
 
 - Names exactly: `category_limits_group_id_fkey`, `category_limits_one_target`, `category_limits_group_open_unique`, `category_limits_household_group_from_index`, `category_limit_carry_stops_group_id_fkey`, `category_limit_carry_stops_one_target`, `category_limit_carry_stops_group_unique`.

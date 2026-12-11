@@ -11,6 +11,7 @@ import { EXCHANGE_RATE_PROVIDER, ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { SpendingBreakdownService } from '../bill';
 import { CategoryLimitService } from './category-limit.service';
+import { readLimits } from './limit-report.queries';
 import { LimitReportService } from './limit-report.service';
 import type {
   LimitReportCategoryDto,
@@ -679,6 +680,15 @@ describe('limits report (PostgreSQL)', () => {
     );
 
     expect(await report(hid, MONTHLY, '2026-11-15')).toEqual(before);
+    // The mark and the limit are not even read: without a category they match
+    // nothing in the report, so its output alone would not show them.
+    const read = await orm.em
+      .fork()
+      .transactional((tx) =>
+        readLimits(tx, hid, { start: '2026-11-01', end: '2026-12-01' }),
+      );
+    expect(read.stops).toEqual([]);
+    expect([...read.limitedCategoryIds]).toEqual([food]);
   });
 
   it('archived category with a limit in force is listed', async () => {

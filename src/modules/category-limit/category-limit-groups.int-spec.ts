@@ -166,7 +166,7 @@ describe('limits of groups in the service (PostgreSQL)', () => {
     const bbb = await category('Bbb');
     await limitCategory(bbb);
     await limitGroup(bar, 10);
-    const aaa = await category('Aaa', zoo);
+    const aaa = await category('Aaa');
     await limitCategory(aaa);
     await limitGroup(zoo, 20, OCTOBER);
     await service.updateForGroup(
@@ -202,9 +202,14 @@ describe('limits of groups in the service (PostgreSQL)', () => {
 
   it('hides limits of a deleted group', async () => {
     const groupId = await group('Gone');
-    const inside = await category('Inside', groupId);
+    const inside = await category('Inside');
     await limitGroup(groupId, 400);
     const kept = await limitCategory(inside);
+    // Such a pair is only possible past the service (HAN-169).
+    await sql('update categories set group_id = ? where id = ?', [
+      groupId,
+      inside,
+    ]);
     expect(await list(false)).toHaveLength(2);
 
     await sql('update category_groups set deleted_at = ? where id = ?', [

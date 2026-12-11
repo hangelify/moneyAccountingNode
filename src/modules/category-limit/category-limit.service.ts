@@ -1,8 +1,8 @@
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { EntityManager, FilterQuery } from '@mikro-orm/core';
 import { CategoryLimit } from '../../entities/category-limit.entity';
-import { decimalToNumber } from '../../common/utils/money.util';
 import { todayIsoDate } from '../../common/utils/calendar-date';
+import { toCategoryLimitDto } from './category-limit-mapper';
 import {
   CategoryLimitChange,
   WriteCategoryLimitOptions,
@@ -11,7 +11,6 @@ import {
 import {
   CategoryLimitDto,
   CreateCategoryLimitDto,
-  LimitTargetDto,
   UpdateCategoryLimitDto,
 } from './dto/category-limit.dto';
 import { LimitScope, TARGETS } from './limit-target';
@@ -36,28 +35,6 @@ const setTo = (dto: UpdateCategoryLimitDto): CategoryLimitChange => ({
   kind: 'set',
   period_type: dto.period_type,
   amount: dto.amount,
-});
-
-const targetOf = ({ id, category, group }: CategoryLimit): LimitTargetDto => {
-  if (category) {
-    return { type: 'category', id: category.id, name: category.name };
-  }
-  if (group) return { type: 'group', id: group.id, name: group.name };
-  // The `category_limits_one_target` check rules this out.
-  throw new InternalServerErrorException(`Limit ${id} has no target`);
-};
-
-const toDto = (row: CategoryLimit): CategoryLimitDto => ({
-  id: row.id,
-  target: targetOf(row),
-  category_id: row.category?.id ?? null,
-  category_name: row.category?.name ?? null,
-  category_archived: row.category ? row.category.deleted_at != null : null,
-  period_type: row.period_type,
-  amount: decimalToNumber(row.amount),
-  currency: row.currency,
-  effective_from: row.effective_from,
-  effective_to: row.effective_to,
 });
 
 /** Versioned spending limits of a household's categories and groups. */
@@ -100,7 +77,7 @@ export class CategoryLimitService {
         { effective_from: 'asc' },
       ],
     });
-    return rows.map(toDto);
+    return rows.map(toCategoryLimitDto);
   }
 
   /** A limit for a category with no open one; 409 if it has one. */
@@ -114,6 +91,7 @@ export class CategoryLimitService {
       userId,
       today: todayIsoDate(now),
       forbidOpen: true,
+      replaceLimitIds: dto.replace_limit_ids,
     });
   }
 
@@ -130,6 +108,7 @@ export class CategoryLimitService {
       userId,
       today: todayIsoDate(now),
       requireOpen: true,
+      replaceLimitIds: dto.replace_limit_ids,
     });
   }
 
@@ -154,7 +133,12 @@ export class CategoryLimitService {
     dto: UpdateCategoryLimitDto,
     now: Date = new Date(),
   ): Promise<CategoryLimitDto> {
-    const opts = { userId, today: todayIsoDate(now), forbidOpen: true };
+    const opts = {
+      userId,
+      today: todayIsoDate(now),
+      forbidOpen: true,
+      replaceLimitIds: dto.replace_limit_ids,
+    };
     return this.write(groupScope(scope), setTo(dto), opts);
   }
 
@@ -165,7 +149,12 @@ export class CategoryLimitService {
     dto: UpdateCategoryLimitDto,
     now: Date = new Date(),
   ): Promise<CategoryLimitDto> {
-    const opts = { userId, today: todayIsoDate(now), requireOpen: true };
+    const opts = {
+      userId,
+      today: todayIsoDate(now),
+      requireOpen: true,
+      replaceLimitIds: dto.replace_limit_ids,
+    };
     return this.write(groupScope(scope), setTo(dto), opts);
   }
 
@@ -193,7 +182,7 @@ export class CategoryLimitService {
           `${TARGETS[type].label} with ID ${id} has no limit in force after the write`,
         );
       }
-      return toDto(row);
+      return toCategoryLimitDto(row);
     });
   }
 }

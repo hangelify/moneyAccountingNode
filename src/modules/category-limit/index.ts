@@ -5,6 +5,7 @@
 
 export type { LimitChange } from './limit-versions';
 export { writeCategoryLimit, writeLimit } from './category-limit-write';
+export { lockCategories } from './limit-target';
 export { CategoryLimitService } from './category-limit.service';
 export {
   CategoryLimitDto,

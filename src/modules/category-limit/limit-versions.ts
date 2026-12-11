@@ -40,6 +40,26 @@ const UNCHANGED: LimitPlan = {
 };
 
 /**
+ * What ends every version on `start`: the ones starting on it or later go,
+ * the ones in force across it are closed there, older ones stay.
+ */
+export function endVersionsAt(
+  versions: LimitVersion[],
+  start: string,
+): Pick<LimitPlan, 'delete' | 'update'> {
+  return {
+    delete: versions.filter((x) => x.effective_from >= start).map((x) => x.id),
+    update: versions
+      .filter(
+        (x) =>
+          x.effective_from < start &&
+          (x.effective_to === null || x.effective_to > start),
+      )
+      .map((x) => ({ id: x.id, effective_to: start })),
+  };
+}
+
+/**
  * Pure planner for a limit change; the service applies the plan in a locked
  * transaction. `versions`: the category's versions with `effective_to` null or
  * after the change's start; the caller also passes versions ending on the
@@ -75,14 +95,7 @@ export function planLimitChange(
   }
 
   return {
-    delete: versions.filter((x) => x.effective_from >= start).map((x) => x.id),
-    update: versions
-      .filter(
-        (x) =>
-          x.effective_from < start &&
-          (x.effective_to === null || x.effective_to > start),
-      )
-      .map((x) => ({ id: x.id, effective_to: start })),
+    ...endVersionsAt(versions, start),
     insert: {
       period_type: change.period_type,
       amount: change.amount,

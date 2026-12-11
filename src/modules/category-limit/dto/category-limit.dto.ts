@@ -14,6 +14,7 @@ import { LimitPeriodType } from '../../../types/limit-period-type.enum';
 import { MAX_MONEY_AMOUNT } from '../../../common/utils/money.util';
 import { MaxDecimalPlaces } from '../../../common/validators/max-decimal-places';
 import type { LimitTarget } from '../limit-target';
+import { ReplaceLimitIds } from './replace-limit-ids';
 
 /** What a limit is set on: a category or a group of categories. */
 export class LimitTargetDto implements LimitTarget {
@@ -129,6 +130,9 @@ export class UpdateCategoryLimitDto {
   @IsPositive()
   @Max(MAX_MONEY_AMOUNT)
   amount!: number;
+
+  @ReplaceLimitIds()
+  replace_limit_ids?: string[];
 }
 
 /** Body of `POST`: a limit for a category that has none open. */

@@ -2,6 +2,7 @@ import { Currency } from '../../types/currency.enum';
 import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import { addDays, limitPeriodStart } from '../../common/utils/period-range';
 import {
+  endVersionsAt,
   LimitChange,
   LimitPlan,
   LimitVersion,
@@ -371,5 +372,27 @@ describe('restartStop', () => {
   it('remove plan → null', () => {
     const versions = [v('a', MONTHLY, 100, ['2026-01-01', null])];
     expect(stopFor(versions, { kind: 'remove' }, TODAY)).toBeNull();
+  });
+});
+
+describe('endVersionsAt', () => {
+  it('closes what crosses the day and drops what starts on it or later', () => {
+    expect(
+      endVersionsAt(
+        [
+          v('past', MONTHLY, 1, ['2026-01-01', '2026-11-01']),
+          v('crosses', MONTHLY, 1, ['2026-10-01', '2026-12-01']),
+          v('open', MONTHLY, 1, ['2026-09-01', null]),
+          v('on', MONTHLY, 1, ['2026-11-01', null]),
+        ],
+        '2026-11-01',
+      ),
+    ).toEqual({
+      delete: ['on'],
+      update: [
+        { id: 'crosses', effective_to: '2026-11-01' },
+        { id: 'open', effective_to: '2026-11-01' },
+      ],
+    });
   });
 });

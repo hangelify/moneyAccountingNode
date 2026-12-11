@@ -21,16 +21,20 @@ import { JwtAuthGuard } from '../auth';
 import { CurrentHousehold, HouseholdMemberGuard } from '../household';
 import type { HouseholdContext } from '../household';
 import { CategoryGroupService } from './category-group.service';
+import { AssignCategoriesDto } from './dto/assign-categories.dto';
 import { CreateCategoryGroupDto } from './dto/create-category-group.dto';
 import { UpdateCategoryGroupDto } from './dto/update-category-group.dto';
 import {
   CategoryGroupDto,
   CategoryGroupListDto,
+  CategoryGroupWithCategoriesDto,
 } from './dto/category-group-response.dto';
 import {
+  ApiAssignCategoriesResponses,
   ApiCreateCategoryGroupResponses,
   ApiDeleteCategoryGroupResponses,
   ApiListCategoryGroupsResponses,
+  ApiRemoveCategoryResponses,
   ApiUpdateCategoryGroupResponses,
 } from './decorators/api-responses.decorator';
 
@@ -94,5 +98,41 @@ export class CategoryGroupController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<void> {
     return this.groups.remove(id, ctx.householdId);
+  }
+
+  @Put(':id/categories')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Put categories into a group, out of any other; the ones already in it stay',
+  })
+  @ApiParam(GROUP_ID_PARAM)
+  @ApiAssignCategoriesResponses()
+  assignCategories(
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AssignCategoriesDto,
+  ): Promise<CategoryGroupWithCategoriesDto> {
+    return this.groups.assignCategories(id, ctx.householdId, dto.category_ids);
+  }
+
+  @Delete(':id/categories/:categoryId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: 'Take a category out of a group; it becomes ungrouped',
+  })
+  @ApiParam(GROUP_ID_PARAM)
+  @ApiParam({
+    name: 'categoryId',
+    description: 'Category unique identifier',
+    example: '123e4567-e89b-12d3-a456-426614174000',
+  })
+  @ApiRemoveCategoryResponses()
+  removeCategory(
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('categoryId', ParseUUIDPipe) categoryId: string,
+  ): Promise<void> {
+    return this.groups.removeCategory(id, ctx.householdId, categoryId);
   }
 }

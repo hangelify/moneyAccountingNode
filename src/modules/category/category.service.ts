@@ -8,6 +8,8 @@ import { BulkCreateCategoryDto } from './dto/bulk-create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CategoryResponseDto } from './dto/category-response.dto';
 import { CategoryBaseResponseDto } from './dto/category-base-response.dto';
+import { toSubCategoryDto } from '../sub-category';
+import { toCategoryBase } from './category-mapper';
 import { writeCategoryLimit } from '../category-limit';
 import { assertUniqueNames } from '../../common/utils/unique-names.util';
 import {
@@ -40,13 +42,7 @@ export class CategoryService {
 
     await this.em.persist(category).flush();
 
-    return {
-      id: category.id,
-      name: category.name,
-      description: category.description,
-      created_at: category.created_at,
-      updated_at: category.updated_at,
-    };
+    return toCategoryBase(category);
   }
 
   /** Create several categories in the household at once. */
@@ -68,13 +64,7 @@ export class CategoryService {
 
     await this.em.persist(categories).flush();
 
-    return categories.map((category) => ({
-      id: category.id,
-      name: category.name,
-      description: category.description,
-      created_at: category.created_at,
-      updated_at: category.updated_at,
-    }));
+    return categories.map(toCategoryBase);
   }
 
   /**
@@ -88,7 +78,7 @@ export class CategoryService {
   ): Promise<CategoryResponseDto> {
     const category = await this.categoryRepository.findOne(
       { id, household: { id: householdId }, deleted_at: null },
-      { populate: ['subCategories'] },
+      { populate: ['subCategories', 'group'] },
     );
     if (!category) {
       throw new NotFoundException(`Category with ID ${id} not found`);
@@ -97,24 +87,11 @@ export class CategoryService {
     const subCategories = category.subCategories
       .getItems()
       .filter((sc) => !sc.deleted_at)
-      .map((sc) => ({
-        id: sc.id,
-        name: sc.name,
-        description: sc.description,
-        category_id: category.id,
-        category_name: category.name,
-        created_at: sc.created_at,
-        updated_at: sc.updated_at,
-      }));
+      .map(toSubCategoryDto);
 
-    return {
-      id: category.id,
-      name: category.name,
-      description: category.description,
-      created_at: category.created_at,
-      updated_at: category.updated_at,
+    return Object.assign(toCategoryBase(category), {
       sub_categories: subCategories,
-    };
+    });
   }
 
   /**
@@ -127,15 +104,9 @@ export class CategoryService {
   ): Promise<CategoryBaseResponseDto[]> {
     const categories = await this.categoryRepository.find(
       { household: { id: householdId }, deleted_at: null },
-      { orderBy: { name: 'asc' } },
+      { orderBy: { name: 'asc' }, populate: ['group'] },
     );
-    return categories.map((c) => ({
-      id: c.id,
-      name: c.name,
-      description: c.description,
-      created_at: c.created_at,
-      updated_at: c.updated_at,
-    }));
+    return categories.map(toCategoryBase);
   }
 
   /**
@@ -189,11 +160,10 @@ export class CategoryService {
     householdId: string,
     updateCategoryDto: UpdateCategoryDto,
   ): Promise<CategoryResponseDto> {
-    const category = await this.categoryRepository.findOne({
-      id,
-      household: { id: householdId },
-      deleted_at: null,
-    });
+    const category = await this.categoryRepository.findOne(
+      { id, household: { id: householdId }, deleted_at: null },
+      { populate: ['group'] },
+    );
     if (!category) {
       throw new NotFoundException(`Category with ID ${id} not found`);
     }
@@ -205,13 +175,7 @@ export class CategoryService {
 
     await this.em.persist(category).flush();
 
-    return {
-      id: category.id,
-      name: category.name,
-      description: category.description,
-      created_at: category.created_at,
-      updated_at: category.updated_at,
-    };
+    return toCategoryBase(category);
   }
 
   /**

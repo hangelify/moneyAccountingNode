@@ -161,6 +161,51 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
       [waitEvent ?? null, waitEvent ?? null],
     );
 
+  /**
+   * Deletes `s`'s budget, running `whilePaused` between its two copies: the
+   * later member's copy pauses on an advisory lock held here.
+   */
+  async function deletePausedBetweenCopies(
+    s: Shared,
+    whilePaused: () => Promise<void>,
+  ): Promise<DeleteHouseholdResponseDto> {
+    const later = s.b > s.c ? s.b : s.c;
+    const key = Math.floor(Math.random() * 1_000_000);
+    const fn = `han159_pause_${randomUUID().replace(/-/g, '')}`;
+    await sql(
+      `create function ${fn}() returns trigger language plpgsql as $$
+       begin
+         if new.created_by = '${later}' then perform pg_advisory_xact_lock(159, ${String(key)}); end if;
+         return new;
+       end $$`,
+    );
+    await sql(
+      `create trigger ${fn} before insert on households for each row execute function ${fn}()`,
+    );
+    try {
+      const hold = holdUntilReleased([
+        'select pg_advisory_xact_lock(159, ?)',
+        [key],
+      ]);
+      await hold.acquired;
+      const pending = service.softDeleteHousehold(s.hid, s.owner);
+      pending.catch(() => undefined);
+      try {
+        await waitingOn('advisory');
+        await whilePaused();
+      } finally {
+        // Dropping the trigger waits for the delete, so it must go on.
+        hold.release();
+        await hold.done;
+        await pending.catch(() => undefined);
+      }
+      return await pending;
+    } finally {
+      await sql(`drop trigger ${fn} on households`);
+      await sql(`drop function ${fn}()`);
+    }
+  }
+
   const rejections = (results: PromiseSettledResult<unknown>[]): unknown[] =>
     results
       .filter((r) => r.status === 'rejected')
@@ -262,6 +307,67 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
     ).toEqual([1, 1]);
   });
 
+  /** A group of `hid`, and the statements a write of its limit makes. */
+  async function groupLimitWrite(
+    hid: string,
+  ): Promise<{ lock: [string, unknown[]]; insert: [string, unknown[]] }> {
+    const { id } = await one<{ id: string }>(
+      `insert into category_groups (household_id, name) values (?, 'Kitchen') returning id`,
+      [hid],
+    );
+    return {
+      lock: ['select 1 from category_groups where id = ? for update', [id]],
+      insert: [
+        `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
+         values (?, ?, 'MONTHLY', 400, 'EUR', '2026-01-01')`,
+        [hid, id],
+      ],
+    };
+  }
+
+  const GROUP_LIMITS = `select count(*)::int as n from category_limits where household_id = ? and group_id is not null`;
+
+  it('no deadlock with a group limit write', async () => {
+    const s = await shared();
+    const { lock, insert } = await groupLimitWrite(s.hid);
+
+    const write = holdThen(lock, insert, 0);
+    await write.acquired;
+    const results = await Promise.allSettled([
+      write.done,
+      service.softDeleteHousehold(s.hid, s.owner),
+    ]);
+
+    expect(rejections(results)).toEqual([]);
+    expect(await perCopy(results[1], GROUP_LIMITS)).toEqual([1, 1]);
+  });
+
+  it('a group limit write waits for the copies', async () => {
+    const s = await shared();
+    const { lock, insert } = await groupLimitWrite(s.hid);
+
+    let write: Promise<void> = Promise.resolve();
+    const del = await deletePausedBetweenCopies(s, async () => {
+      write = orm.em.fork().transactional(async (tx) => {
+        const conn = tx.getConnection();
+        const ctx: unknown = tx.getTransactionContext();
+        await conn.execute(lock[0], lock[1], 'all', ctx);
+        await conn.execute(insert[0], insert[1], 'all', ctx);
+      });
+      write.catch(() => undefined);
+      // The paused delete waits on 'advisory'; this one is the write.
+      await waitFor(
+        `select 1 from pg_stat_activity
+          where wait_event_type = 'Lock' and wait_event <> 'advisory'`,
+      );
+    });
+    await write;
+
+    expect(
+      await perCopy({ status: 'fulfilled', value: del }, GROUP_LIMITS),
+    ).toEqual([0, 0]);
+  });
+
   it('retries a delete that deadlocks with a multi-bill write', async () => {
     const s = await shared();
     // D sorts before O, so the snapshot locks D and then waits for O, while
@@ -312,39 +418,8 @@ describe('shared household delete concurrency (PostgreSQL)', () => {
       );
     };
     await addBill('Old');
-    // The later member's copy pauses on an advisory lock the test holds, so
-    // a bill and its market commit between the two copies.
-    const later = s.b > s.c ? s.b : s.c;
-    const key = Math.floor(Math.random() * 1_000_000);
-    const fn = `han159_pause_${randomUUID().replace(/-/g, '')}`;
-    await sql(
-      `create function ${fn}() returns trigger language plpgsql as $$
-       begin
-         if new.created_by = '${later}' then perform pg_advisory_xact_lock(159, ${String(key)}); end if;
-         return new;
-       end $$`,
-    );
-    await sql(
-      `create trigger ${fn} before insert on households for each row execute function ${fn}()`,
-    );
-    let del: DeleteHouseholdResponseDto;
-    try {
-      const hold = holdUntilReleased([
-        'select pg_advisory_xact_lock(159, ?)',
-        [key],
-      ]);
-      await hold.acquired;
-      const pending = service.softDeleteHousehold(s.hid, s.owner);
-      pending.catch(() => undefined);
-      await waitingOn('advisory');
-      await addBill('New');
-      hold.release();
-      await hold.done;
-      del = await pending;
-    } finally {
-      await sql(`drop trigger ${fn} on households`);
-      await sql(`drop function ${fn}()`);
-    }
+    // A bill and its market commit between the two copies.
+    const del = await deletePausedBetweenCopies(s, () => addBill('New'));
 
     expect(del.outcome).toBe('copied');
     const tally = async (

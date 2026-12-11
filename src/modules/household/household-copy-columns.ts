@@ -1,4 +1,5 @@
 export type CopiedTable =
+  | 'category_groups'
   | 'categories'
   | 'sub_categories'
   | 'markets'
@@ -15,6 +16,16 @@ export type CopiedTable =
  */
 export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
   {
+    category_groups: [
+      'id',
+      'household_id',
+      'name',
+      'sort_order',
+      'template_key',
+      'created_at',
+      'updated_at',
+      'deleted_at',
+    ],
     categories: [
       'id',
       'name',
@@ -23,7 +34,7 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'updated_at',
       'deleted_at',
       'household_id',
-      'group_id', // groups are not copied yet (HAN-164): copied as null
+      'group_id',
     ],
     sub_categories: [
       'id',
@@ -101,7 +112,7 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'id',
       'household_id',
       'category_id',
-      'group_id', // limits of groups are not copied yet (HAN-237)
+      'group_id',
       'period_type',
       'amount',
       'currency',
@@ -115,7 +126,7 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'id',
       'household_id',
       'category_id',
-      'group_id', // limits of groups are not copied yet (HAN-237)
+      'group_id',
       'period_type',
       'period_start',
       'created_by_id',

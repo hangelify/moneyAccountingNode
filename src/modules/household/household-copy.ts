@@ -3,7 +3,13 @@ import type { Currency } from '../../types/currency.enum';
 import { COPIED_COLUMNS, type CopiedTable } from './household-copy-columns';
 
 /** Tables whose old id → new id map other tables join through. */
-const MAPPED = ['categories', 'sub_categories', 'markets', 'bills'] as const;
+const MAPPED = [
+  'category_groups',
+  'categories',
+  'sub_categories',
+  'markets',
+  'bills',
+] as const;
 
 /**
  * Fills every map in one statement, so all of them (and every copy made from
@@ -12,6 +18,8 @@ const MAPPED = ['categories', 'sub_categories', 'markets', 'bills'] as const;
  * source's categories; `?` is the source household.
  */
 const FILL_MAPS = `with
+  g as (insert into map_category_groups (old_id, new_id)
+    select id, gen_random_uuid() from category_groups where household_id = ?),
   c as (insert into map_categories (old_id, new_id)
     select id, gen_random_uuid() from categories where household_id = ?),
   sc as (insert into map_sub_categories (old_id, new_id)
@@ -32,15 +40,30 @@ interface TableCopy {
   bySource?: true;
 }
 
+/**
+ * Maps of a limit's or a mark's target, a category or a group; a row whose
+ * target is not copied is dropped.
+ */
+const LIMIT_TARGET = `
+  left join map_categories c on c.old_id = s.category_id
+  left join map_category_groups g on g.old_id = s.group_id
+  where s.household_id = ? and num_nonnulls(c.new_id, g.new_id) = 1`;
+
 // `@new` is replaced by a placeholder for the new household id. Inner joins
 // drop rows whose parent is not copied; left joins keep a null link null.
 // A duplicate's `duplicate_of_id` always maps (live duplicates point at live
 // bills): if it did not, the null would fail `bills_duplicate_of_check` and
 // the transaction, instead of silently dropping the link.
 const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
+  category_groups: {
+    from: `category_groups s join map_category_groups m on m.old_id = s.id`,
+    remap: { id: 'm.new_id', household_id: '@new' },
+  },
   categories: {
-    from: `categories s join map_categories m on m.old_id = s.id`,
-    remap: { id: 'm.new_id', household_id: '@new', group_id: 'null' },
+    from: `categories s
+      join map_categories m on m.old_id = s.id
+      left join map_category_groups g on g.old_id = s.group_id`,
+    remap: { id: 'm.new_id', household_id: '@new', group_id: 'g.new_id' },
   },
   sub_categories: {
     from: `sub_categories s
@@ -90,26 +113,22 @@ const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
     bySource: true,
   },
   category_limits: {
-    from: `category_limits s
-      join map_categories c on c.old_id = s.category_id
-      where s.household_id = ?`,
+    from: `category_limits s ${LIMIT_TARGET}`,
     remap: {
       id: 'gen_random_uuid()',
       household_id: '@new',
       category_id: 'c.new_id',
-      group_id: 'null',
+      group_id: 'g.new_id',
     },
     bySource: true,
   },
   category_limit_carry_stops: {
-    from: `category_limit_carry_stops s
-      join map_categories c on c.old_id = s.category_id
-      where s.household_id = ?`,
+    from: `category_limit_carry_stops s ${LIMIT_TARGET}`,
     remap: {
       id: 'gen_random_uuid()',
       household_id: '@new',
       category_id: 'c.new_id',
-      group_id: 'null',
+      group_id: 'g.new_id',
     },
     bySource: true,
   },
@@ -117,6 +136,7 @@ const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
 
 /** Insert order: parents before the rows that reference them. */
 const COPY_ORDER: readonly CopiedTable[] = [
+  'category_groups',
   'categories',
   'sub_categories',
   'markets',
@@ -166,10 +186,10 @@ export interface CopyMaps {
 
 /**
  * Picks, once, the rows of `source` that every copy takes: old id → new id
- * maps (temporary tables dropped on commit) for categories, sub-categories,
- * markets and bills. Categories, sub-categories and markets are taken with
- * their deleted rows (old bill lines may point at them), bills only live
- * ones. Runs inside the caller's transaction and takes no locks; a later
+ * maps (temporary tables dropped on commit) for category groups, categories,
+ * sub-categories, markets and bills. All but bills are taken with their
+ * deleted rows (old bill lines and limits may point at them), bills only
+ * live ones. Runs inside the caller's transaction and takes no locks; a later
  * call replaces the maps, so use the result before building another.
  */
 export async function buildCopyMaps(
@@ -187,7 +207,13 @@ export async function buildCopyMaps(
     );
     await exec(txEm, `truncate map_${table}`);
   }
-  await exec(txEm, FILL_MAPS, [source.id, source.id, source.id, source.id]);
+  await exec(txEm, FILL_MAPS, [
+    source.id,
+    source.id,
+    source.id,
+    source.id,
+    source.id,
+  ]);
   return { source };
 }
 

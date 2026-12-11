@@ -6,6 +6,7 @@ import {
   IsUUID,
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { ReplaceLimitIds } from '../../category-limit';
 
 const MAX_ASSIGNED_CATEGORIES = 100;
 
@@ -25,4 +26,7 @@ export class AssignCategoriesDto {
   @ArrayUnique()
   @IsUUID('4', { each: true })
   category_ids!: string[];
+
+  @ReplaceLimitIds()
+  replace_limit_ids?: string[];
 }

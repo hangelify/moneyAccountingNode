@@ -113,7 +113,9 @@ export class CategoryGroupController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AssignCategoriesDto,
   ): Promise<CategoryGroupWithCategoriesDto> {
-    return this.groups.assignCategories(id, ctx.householdId, dto.category_ids);
+    return this.groups.assignCategories(id, ctx.householdId, dto.category_ids, {
+      replaceLimitIds: dto.replace_limit_ids,
+    });
   }
 
   @Delete(':id/categories/:categoryId')

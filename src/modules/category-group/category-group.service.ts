@@ -4,7 +4,11 @@ import { CategoryGroup } from '../../entities/category-group.entity';
 import { Category } from '../../entities/category.entity';
 import { Household } from '../../entities/household.entity';
 import { todayIsoDate } from '../../common/utils/calendar-date';
-import { writeLimit } from '../category-limit';
+import {
+  lockHouseholdLimits,
+  settleMoveConflicts,
+  writeLimit,
+} from '../category-limit';
 import { changeCategoriesGroup } from './category-group-membership';
 import { CreateCategoryGroupDto } from './dto/create-category-group.dto';
 import { UpdateCategoryGroupDto } from './dto/update-category-group.dto';
@@ -14,6 +18,12 @@ import {
   CategoryGroupWithCategoriesDto,
   CategoryRefDto,
 } from './dto/category-group-response.dto';
+
+export interface AssignCategoriesOptions {
+  /** Limits of the categories the move may end (HAN-169). */
+  replaceLimitIds?: string[];
+  now?: Date;
+}
 
 @Injectable()
 export class CategoryGroupService {
@@ -103,29 +113,38 @@ export class CategoryGroupService {
 
   /**
    * Put categories into a live group, out of any other; the ones already in it
-   * stay. All or nothing: one category that is not live in the household → 404.
+   * stay. All or nothing: one category that is not live in the household → 404,
+   * one with a limit while the group has one too → 409, unless `opts` names
+   * the limits to end.
    */
   async assignCategories(
     id: string,
     householdId: string,
     categoryIds: string[],
+    opts: AssignCategoriesOptions = {},
   ): Promise<CategoryGroupWithCategoriesDto> {
     // The database answers lower-case ids.
     const ids = categoryIds.map((c) => c.toLowerCase());
     return this.em.fork().transactional(async (tx) => {
       const group = await this.lockGroup(tx, id, householdId);
-      const moved = await changeCategoriesGroup(
+      await changeCategoriesGroup(
         tx,
         { id: { $in: ids }, household: householdId, deleted_at: null },
         group,
+        async (found) => {
+          assertAllFound(ids, found);
+          const joining = found.filter((c) => c.group?.id !== group.id);
+          await settleMoveConflicts(
+            tx,
+            {
+              groupId: group.id,
+              categoryIds: joining.map((c) => c.id),
+              today: todayIsoDate(opts.now ?? new Date()),
+            },
+            opts.replaceLimitIds ?? [],
+          );
+        },
       );
-      const found = new Set(moved.map((c) => c.id));
-      const missing = ids.filter((c) => !found.has(c));
-      if (missing.length > 0) {
-        throw new NotFoundException(
-          `Categories not found: ${missing.join(', ')}`,
-        );
-      }
       await tx.flush();
 
       const categories = await tx.find(
@@ -160,12 +179,17 @@ export class CategoryGroupService {
     });
   }
 
-  /** The live group of the household, locked FOR UPDATE; else 404. */
+  /**
+   * The live group of the household, locked FOR UPDATE; else 404. Every
+   * caller changes which categories the group has, so the household's limits
+   * are locked first (HAN-169).
+   */
   private async lockGroup(
     tx: EntityManager,
     id: string,
     householdId: string,
   ): Promise<CategoryGroup> {
+    await lockHouseholdLimits(tx, householdId);
     const group = await tx.findOne(
       CategoryGroup,
       { id, household: householdId, deleted_at: null },
@@ -203,4 +227,12 @@ export class CategoryGroupService {
 
 function notFound(id: string): NotFoundException {
   return new NotFoundException(`Category group with ID ${id} not found`);
+}
+
+function assertAllFound(ids: string[], found: Category[]): void {
+  const live = new Set(found.map((c) => c.id));
+  const missing = ids.filter((id) => !live.has(id));
+  if (missing.length > 0) {
+    throw new NotFoundException(`Categories not found: ${missing.join(', ')}`);
+  }
 }

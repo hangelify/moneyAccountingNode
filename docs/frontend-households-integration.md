@@ -400,13 +400,49 @@ from the active `hid`.
 | Area / screen | Base path | Endpoints |
 |---|---|---|
 | Household settings, members, invites | `/households/{hid}` | See [§5](#5-other-household-endpoints) |
-| Category limits | `/households/{hid}/category-limits` | `GET` (`?include_history=true` lists every version), `POST`, `PUT /{categoryId}`, `DELETE /{categoryId}` (keeps the limit until the end of its current period); the same for a category group: `POST`, `PUT`, `DELETE /groups/{groupId}`, body `period_type` and `amount`. Every limit has `target: { type: 'category' \| 'group', id, name }`; for a group `category_id`, `category_name` and `category_archived` are `null`. `GET` lists groups first and leaves out limits of deleted groups |
+| Category limits | `/households/{hid}/category-limits` | `GET` (`?include_history=true` lists every version), `POST`, `PUT /{categoryId}`, `DELETE /{categoryId}` (keeps the limit until the end of its current period); the same for a category group: `POST`, `PUT`, `DELETE /groups/{groupId}`, body `period_type` and `amount`. Every limit has `target: { type: 'category' \| 'group', id, name }`; for a group `category_id`, `category_name` and `category_archived` are `null`. `GET` lists groups first and leaves out limits of deleted groups. A limit is on a group or on its categories, see [below](#group-or-category-limit) |
 | Categories | `/households/{hid}/categories` | `POST /seed-defaults`, `POST /bulk`, `POST`, `GET`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}` |
 | Sub-categories | `/households/{hid}/sub-categories` | `POST /bulk`, `POST`, `GET`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}` |
 | Markets (shops) | `/households/{hid}/markets` | `POST`, `GET`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}` |
 | Bills | `/households/{hid}/bills` | `POST`, `GET`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}` |
 | Receipt scan and drafts | `/households/{hid}/bills` | `POST /parse-photo`, `GET /drafts`, `GET /drafts/{id}/image`, `POST /{id}/confirm` — see [frontend-parse-photo-integration.md](frontend-parse-photo-integration.md) |
 | Dashboard | `/households/{hid}/bills/dashboard` | `GET` |
+
+### Group or category limit
+
+A group and a category in it never both have a limit. A write that would break
+this answers `409` and changes nothing:
+
+| `reason` | Request |
+|---|---|
+| `group_has_category_limits` | `POST`, `PUT /category-limits/groups/{groupId}` |
+| `category_in_limited_group` | `POST /category-limits`, `PUT /category-limits/{categoryId}` |
+| `move_conflicts_with_group_limit` | `PUT /category-groups/{groupId}/categories` |
+
+```json
+{
+  "statusCode": 409,
+  "message": "Categories of the group have limits",
+  "reason": "group_has_category_limits",
+  "conflicts": [{ "id": "…", "target": { "type": "category", "id": "…", "name": "Bread" }, "amount": 100 }]
+}
+```
+
+`conflicts` holds every limit in the way, in the form `GET /category-limits`
+answers. A removed limit counts until the end of its period. A `409` without
+`reason` means the category or group already has a limit: use `PUT`.
+
+To replace the limits, repeat the same request with `replace_limit_ids`: the ids
+of all `conflicts`. They end at once, at the start of the current period of the
+new limit (for a move: of the group's limit). Warn the user before that:
+
+- a limit on one category replaces the limit of the whole group, so its other
+  categories are left without one;
+- versions that started in that period are deleted, history included: a yearly
+  limit of a group deletes this year's versions of its categories' limits.
+
+If somebody set or changed a limit meanwhile, the answer is a new `409` with the
+fresh list: show it and ask again.
 
 Notes per area:
 

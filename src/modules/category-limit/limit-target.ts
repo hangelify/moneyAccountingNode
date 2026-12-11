@@ -77,3 +77,22 @@ export async function lockTarget(
     `${TARGETS[target.type].label} with ID ${target.id} not found`,
   );
 }
+
+/**
+ * Locks categories by id, the one order for every lock of several of them.
+ * NO KEY UPDATE, which MikroORM has no lock mode for: FOR UPDATE would also
+ * wait for the FOR KEY SHARE a saved bill line takes on its category, in line
+ * order, and the two could deadlock.
+ */
+export async function lockCategories(
+  tx: EntityManager,
+  ids: string[],
+): Promise<void> {
+  await tx.getConnection().execute(
+    'select id from categories where id = any(?::uuid[]) order by id for no key update',
+    // One array literal: a bound array would expand to a placeholder per id.
+    [`{${ids.join(',')}}`],
+    'all',
+    tx.getTransactionContext(),
+  );
+}

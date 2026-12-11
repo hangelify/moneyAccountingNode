@@ -422,7 +422,8 @@ describe('limits of a category group (PostgreSQL)', () => {
 
     it("a limit of the group does not touch the category's, nor the other way", async () => {
       const target = await group();
-      const member = await category(target.id);
+      // In another group: limits of both at once are refused (HAN-169).
+      const member = await category((await group()).id);
       const writeMember = (amount: number): Promise<unknown> =>
         inTx((tx) =>
           writeCategoryLimit(tx, a, member.id, set(MONTHLY, amount), {

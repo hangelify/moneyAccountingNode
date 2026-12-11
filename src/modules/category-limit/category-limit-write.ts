@@ -4,17 +4,18 @@ import { CategoryLimit } from '../../entities/category-limit.entity';
 import { Household } from '../../entities/household.entity';
 import { User } from '../../entities/user.entity';
 import { LimitPeriodType } from '../../types/limit-period-type.enum';
-import { decimalToNumber } from '../../common/utils/money.util';
 import { limitPeriodStart } from '../../common/utils/period-range';
 import { deleteCarryStop, insertCarryStop } from './carry-stops';
-import { LimitScope, LockedTarget, lockTarget, TARGETS } from './limit-target';
 import {
-  LimitChange,
-  LimitPlan,
-  LimitVersion,
-  planLimitChange,
-  restartStop,
-} from './limit-versions';
+  LimitScope,
+  LimitTarget,
+  LockedTarget,
+  lockTarget,
+  TARGETS,
+} from './limit-target';
+import { lockForSet, settleSetConflicts } from './limit-rule';
+import { applyPlan, toVersion } from './limit-rows';
+import { LimitChange, planLimitChange, restartStop } from './limit-versions';
 
 /** What the caller asks for, before the household currency is known. */
 export type CategoryLimitChange =
@@ -30,16 +31,9 @@ export interface WriteCategoryLimitOptions {
   requireOpen?: boolean;
   /** An open version → `ConflictException` (POST). */
   forbidOpen?: boolean;
+  /** Limits a `set` may end when the rule finds them in its way (HAN-169). */
+  replaceLimitIds?: string[];
 }
-
-const toVersion = (row: CategoryLimit): LimitVersion => ({
-  id: row.id,
-  period_type: row.period_type,
-  amount: decimalToNumber(row.amount),
-  currency: row.currency,
-  effective_from: row.effective_from,
-  effective_to: row.effective_to,
-});
 
 const inForce = (rows: CategoryLimit[], today: string): CategoryLimit | null =>
   rows.find(
@@ -84,35 +78,6 @@ async function withCurrency(
 }
 
 /**
- * Writes the plan as delete, then close, then insert, flushing after each,
- * so the one-open-version index holds after every statement. Returns the
- * versions left, the inserted one last.
- */
-async function applyPlan(
-  tx: EntityManager,
-  rows: CategoryLimit[],
-  plan: LimitPlan,
-  newRow: () => CategoryLimit,
-): Promise<CategoryLimit[]> {
-  const deleted = new Set(plan.delete);
-  const kept = rows.filter((r) => !deleted.has(r.id));
-  if (deleted.size > 0) {
-    rows.filter((r) => deleted.has(r.id)).forEach((r) => tx.remove(r));
-    await tx.flush();
-  }
-  if (plan.update.length > 0) {
-    const closeAt = new Map(plan.update.map((u) => [u.id, u.effective_to]));
-    for (const r of kept) r.effective_to = closeAt.get(r.id) ?? r.effective_to;
-    await tx.flush();
-  }
-  if (!plan.insert) return kept;
-  const inserted = Object.assign(newRow(), plan.insert);
-  tx.persist(inserted);
-  await tx.flush();
-  return [...kept, inserted];
-}
-
-/**
  * Setting a limit means its current period goes on as usual: drops the
  * "do not carry over" mark a `DELETE` earlier in the same period left there,
  * so the next period inherits its balance (HAN-25). A manual mark on that
@@ -132,12 +97,28 @@ async function clearCarryStop(
   });
 }
 
+/** The caller's demand on the open version: 409 or 404 when it is not met. */
+function assertOpenAllowed(
+  target: LimitTarget,
+  open: CategoryLimit | undefined,
+  opts: WriteCategoryLimitOptions,
+): void {
+  const name = `${TARGETS[target.type].label} with ID ${target.id}`;
+  if (opts.forbidOpen && open) {
+    throw new ConflictException(`${name} already has a limit`);
+  }
+  if (opts.requireOpen && !open) {
+    throw new NotFoundException(`${name} has no limit`);
+  }
+}
+
 /**
  * Locks the target's row (FOR UPDATE), plans and applies `change`; removing
  * the open limit also marks its current period "do not carry over", setting
  * one clears that mark from the new type's current period. Setting one
  * after the old limit expired marks the old version's period that ends where
- * the new version starts, so the new limit starts from zero. Must run
+ * the new version starts, so the new limit starts from zero. Setting one also
+ * keeps the rule "a group or its categories" (see `limit-rule.ts`). Must run
  * inside `tx`'s transaction; it neither forks nor opens one, so a caller can
  * combine it with its own writes. Returns the version in force today after
  * the write, or null.
@@ -149,17 +130,18 @@ export async function writeLimit(
   opts: WriteCategoryLimitOptions,
 ): Promise<CategoryLimit | null> {
   const { householdId, target } = scope;
-  const name = `${TARGETS[target.type].label} with ID ${target.id}`;
-  const locked = await lockTarget(tx, scope);
+  const locked =
+    change.kind === 'set'
+      ? await lockForSet(tx, scope)
+      : await lockTarget(tx, scope);
   await clearCarryStop(tx, scope, change, opts.today);
   const rows = await loadVersions(tx, locked, opts.today);
 
   const open = rows.find((r) => r.effective_to === null);
-  if (opts.forbidOpen && open) {
-    throw new ConflictException(`${name} already has a limit`);
-  }
-  if (opts.requireOpen && !open) {
-    throw new NotFoundException(`${name} has no limit`);
+  assertOpenAllowed(target, open, opts);
+  if (change.kind === 'set') {
+    const start = limitPeriodStart(change.period_type, opts.today);
+    await settleSetConflicts(tx, locked, start, opts.replaceLimitIds ?? []);
   }
 
   const full = await withCurrency(tx, householdId, change);

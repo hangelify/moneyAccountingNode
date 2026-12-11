@@ -1,6 +1,7 @@
 import { applyDecorators } from '@nestjs/common';
 import { ApiResponse } from '@nestjs/swagger';
 import { CategoryLimitDto } from '../dto/category-limit.dto';
+import { LimitConflictDto } from '../dto/limit-conflict.dto';
 import {
   LimitReportCategoryDto,
   LimitReportDto,
@@ -19,6 +20,16 @@ const ApiBadRequestResponse = (description: string): Decorator =>
 
 const ApiNotFoundResponse = (description: string): Decorator =>
   ApiResponse({ status: 404, description });
+
+const REPLACING =
+  'Repeat with the ids of `conflicts` in `replace_limit_ids` to replace these limits: they end at the start of the current period of the new limit, and their versions starting later are deleted. Replacing the limit of a group leaves its other categories without one. A limit set or changed meanwhile answers a new 409';
+
+const ApiLimitRuleResponse = (alreadyLimited = ''): Decorator =>
+  ApiResponse({
+    status: 409,
+    description: `${alreadyLimited}\`group_has_category_limits\`: categories of the group have limits; \`category_in_limited_group\`: the group of the category has one. ${REPLACING}`,
+    type: LimitConflictDto,
+  });
 
 export const ApiListCategoryLimitsResponses = (): Decorator =>
   applyDecorators(
@@ -47,11 +58,9 @@ export const ApiCreateCategoryLimitResponses = (): Decorator =>
     ApiNotFoundResponse(
       'Category or category group not found in the household',
     ),
-    ApiResponse({
-      status: 409,
-      description:
-        'The category or category group already has a limit; use PUT',
-    }),
+    ApiLimitRuleResponse(
+      'The category or category group already has a limit; use PUT (no `reason`). Or, with `reason`, ',
+    ),
     ApiUnauthorizedResponse(),
     ApiForbiddenResponse(),
   );
@@ -67,6 +76,7 @@ export const ApiUpdateCategoryLimitResponses = (): Decorator =>
     ApiNotFoundResponse(
       'Category or category group not found in the household, or it has no open limit',
     ),
+    ApiLimitRuleResponse(),
     ApiUnauthorizedResponse(),
     ApiForbiddenResponse(),
   );

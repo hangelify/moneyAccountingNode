@@ -2,6 +2,7 @@ import { Currency } from '../../types/currency.enum';
 import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import { addDays, limitPeriodStart } from '../../common/utils/period-range';
 import {
+  endVersionsAt,
   LimitChange,
   LimitPlan,
   LimitVersion,
@@ -368,8 +369,44 @@ describe('restartStop', () => {
     });
   });
 
+  // A replacement (HAN-169) leaves no mark of its own, unlike a DELETE.
+  it('ended on the year start, yearly set months later → stop on December', () => {
+    const versions = [v('a', MONTHLY, 100, ['2025-10-01', '2026-01-01'])];
+    expect(stopFor(versions, set(YEARLY, 1200), '2026-06-10')).toEqual({
+      period_type: MONTHLY,
+      period_start: '2025-12-01',
+    });
+  });
+
+  it('ended on the year start, yearly set in January → null: no period missed', () => {
+    const versions = [v('a', MONTHLY, 100, ['2025-10-01', '2026-01-01'])];
+    expect(stopFor(versions, set(YEARLY, 1200), '2026-01-20')).toBeNull();
+  });
+
   it('remove plan → null', () => {
     const versions = [v('a', MONTHLY, 100, ['2026-01-01', null])];
     expect(stopFor(versions, { kind: 'remove' }, TODAY)).toBeNull();
+  });
+});
+
+describe('endVersionsAt', () => {
+  it('closes what crosses the day and drops what starts on it or later', () => {
+    expect(
+      endVersionsAt(
+        [
+          v('past', MONTHLY, 1, ['2026-01-01', '2026-11-01']),
+          v('crosses', MONTHLY, 1, ['2026-10-01', '2026-12-01']),
+          v('open', MONTHLY, 1, ['2026-09-01', null]),
+          v('on', MONTHLY, 1, ['2026-11-01', null]),
+        ],
+        '2026-11-01',
+      ),
+    ).toEqual({
+      delete: ['on'],
+      update: [
+        { id: 'crosses', effective_to: '2026-11-01' },
+        { id: 'open', effective_to: '2026-11-01' },
+      ],
+    });
   });
 });

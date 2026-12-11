@@ -2,8 +2,8 @@ import { Migration } from '@mikro-orm/migrations';
 
 /**
  * Stops a rollback while limits or marks of groups exist: they have no
- * category, so the previous schema cannot hold them. Shared with the index
- * migration, which is rolled back first, and with the migration tests.
+ * category, so the previous schema cannot hold them. Exported for the
+ * migration test; AddGroupLimitIndexes has its own copy.
  */
 export const GROUP_LIMIT_ROWS_GUARD_SQL = `
   do $$

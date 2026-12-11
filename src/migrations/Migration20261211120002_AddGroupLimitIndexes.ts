@@ -1,5 +1,21 @@
 import { Migration } from '@mikro-orm/migrations';
-import { GROUP_LIMIT_ROWS_GUARD_SQL } from './Migration20261211120000_AddGroupLimitTarget';
+
+// The same check as in AddGroupLimitTarget, copied: migrations:lint loads a
+// migration as an ES module and cannot resolve an import of another one. A
+// test keeps the two equal.
+const GROUP_LIMIT_ROWS_GUARD_SQL = `
+  do $$
+  declare
+    n bigint;
+  begin
+    select (select count(*) from category_limits where group_id is not null)
+         + (select count(*) from category_limit_carry_stops where group_id is not null)
+      into n;
+    if n > 0 then
+      raise exception 'category_limits/category_limit_carry_stops: % group rows found, export and delete them before rolling back HAN-193', n;
+    end if;
+  end $$;
+`;
 
 // Indexes for limits of groups (HAN-193): one open version per group, one
 // "do not carry over" mark per group and period, and a household's group

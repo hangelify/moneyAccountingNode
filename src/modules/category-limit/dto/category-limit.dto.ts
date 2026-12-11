@@ -25,7 +25,8 @@ export class LimitTargetDto implements LimitTarget {
   type!: LimitTarget['type'];
 
   @ApiProperty({
-    description: 'Category or group id; addresses the limit in PUT and DELETE',
+    description:
+      'Category or group id; the limit is addressed by /{categoryId} or /groups/{groupId}',
     example: '123e4567-e89b-12d3-a456-426614174000',
   })
   id!: string;

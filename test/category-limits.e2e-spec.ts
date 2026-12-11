@@ -299,11 +299,15 @@ describe('Category limits (e2e)', () => {
         expect(res.body).toMatchObject(notFound);
       }
       // And a group id where a category is expected.
-      await http()
+      const notACategory = { message: `Category with ID ${groupId} not found` };
+      const post = await create({ category_id: groupId, ...limit }).expect(404);
+      expect(post.body).toMatchObject(notACategory);
+      const put = await http()
         .put(`${base()}/${groupId}`)
         .set('Authorization', auth(user))
         .send(limit)
         .expect(404);
+      expect(put.body).toMatchObject(notACategory);
       expect(await list('?include_history=true')).toEqual([]);
     });
   });

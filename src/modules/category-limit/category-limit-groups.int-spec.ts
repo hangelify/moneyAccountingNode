@@ -163,9 +163,11 @@ describe('limits of groups in the service (PostgreSQL)', () => {
     const bar = await group('Bar', 2);
     const alpha = await group('Alpha', 2);
     // Written in an order that is neither the expected one nor its reverse.
-    await limitCategory(await category('Bbb'));
+    const bbb = await category('Bbb');
+    await limitCategory(bbb);
     await limitGroup(bar, 10);
-    await limitCategory(await category('Aaa', zoo));
+    const aaa = await category('Aaa', zoo);
+    await limitCategory(aaa);
     await limitGroup(zoo, 20, OCTOBER);
     await service.updateForGroup(
       { householdId, groupId: zoo },
@@ -195,12 +197,7 @@ describe('limits of groups in the service (PostgreSQL)', () => {
       ['Bar', '2026-11-01'],
     ]);
     // Categories keep their order by id in the history.
-    expect(
-      history
-        .slice(4)
-        .map((l) => l.target.name)
-        .sort(),
-    ).toEqual(['Aaa', 'Bbb']);
+    expect(history.slice(4).map((l) => l.target.id)).toEqual([aaa, bbb].sort());
   });
 
   it('hides limits of a deleted group', async () => {

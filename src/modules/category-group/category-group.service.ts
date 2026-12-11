@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager, LockMode } from '@mikro-orm/core';
 import { CategoryGroup } from '../../entities/category-group.entity';
+import { BillSubCategory } from '../../entities/bill-sub-category.entity';
 import { Category } from '../../entities/category.entity';
 import { Household } from '../../entities/household.entity';
 import { todayIsoDate } from '../../common/utils/calendar-date';
@@ -88,9 +89,10 @@ export class CategoryGroupService {
   }
 
   /**
-   * Soft delete a live group. Its categories become ungrouped in the same
-   * transaction: `on delete set null` only fires on a real delete. Its open
-   * limit runs to the end of the current period.
+   * Soft delete a live group. In the same transaction its categories become
+   * ungrouped and the bill lines put in it by hand go back to their
+   * category's group: `on delete set null` only fires on a real delete. Its
+   * open limit runs to the end of the current period.
    */
   async remove(
     id: string,
@@ -107,6 +109,7 @@ export class CategoryGroupService {
         { userId: null, today: todayIsoDate(now) },
       );
       await changeCategoriesGroup(tx, { group: id }, null);
+      await tx.nativeUpdate(BillSubCategory, { group: id }, { group: null });
       group.deleted_at = now;
     });
   }

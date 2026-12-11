@@ -14,17 +14,23 @@ import {
   UpdateCategoryLimitDto,
 } from './dto/category-limit.dto';
 
-const toDto = (row: CategoryLimit): CategoryLimitDto => ({
-  id: row.id,
-  category_id: row.category.id,
-  category_name: row.category.name,
-  category_archived: row.category.deleted_at != null,
-  period_type: row.period_type,
-  amount: decimalToNumber(row.amount),
-  currency: row.currency,
-  effective_from: row.effective_from,
-  effective_to: row.effective_to,
-});
+const toDto = (row: CategoryLimit): CategoryLimitDto => {
+  // Limits of groups get their own answers in HAN-195.
+  if (!row.category) {
+    throw new InternalServerErrorException(`Limit ${row.id} has no category`);
+  }
+  return {
+    id: row.id,
+    category_id: row.category.id,
+    category_name: row.category.name,
+    category_archived: row.category.deleted_at != null,
+    period_type: row.period_type,
+    amount: decimalToNumber(row.amount),
+    currency: row.currency,
+    effective_from: row.effective_from,
+    effective_to: row.effective_to,
+  };
+};
 
 /** Versioned per-category spending limits of a household. */
 @Injectable()

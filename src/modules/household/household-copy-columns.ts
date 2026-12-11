@@ -101,6 +101,7 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'id',
       'household_id',
       'category_id',
+      'group_id', // limits of groups are not copied yet (HAN-237)
       'period_type',
       'amount',
       'currency',
@@ -114,6 +115,7 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'id',
       'household_id',
       'category_id',
+      'group_id', // limits of groups are not copied yet (HAN-237)
       'period_type',
       'period_start',
       'created_by_id',

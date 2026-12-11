@@ -12,14 +12,16 @@ import {
 import { BaseEntity } from './base.entity';
 import { Household } from './household.entity';
 import { Category } from './category.entity';
+import { CategoryGroup } from './category-group.entity';
 import { User } from './user.entity';
 import { Currency } from '../types/currency.enum';
 import { LimitPeriodType } from '../types/limit-period-type.enum';
 
 /**
- * One version of a category's spending limit, in force on
- * [effective_from, effective_to). Versions of one category never overlap;
- * the service keeps that, the database only allows one open version.
+ * One version of the spending limit of a category or of a group of
+ * categories (HAN-164), exactly one of the two, in force on
+ * [effective_from, effective_to). Versions of one target never overlap; the
+ * service keeps that, the database only allows one open version.
  */
 @Entity({ tableName: 'category_limits' })
 @Index({
@@ -41,6 +43,10 @@ import { LimitPeriodType } from '../types/limit-period-type.enum';
   name: 'category_limits_effective_range',
   expression: 'effective_to is null or effective_to > effective_from',
 })
+@Check({
+  name: 'category_limits_one_target',
+  expression: 'num_nonnulls(category_id, group_id) = 1',
+})
 export class CategoryLimit extends BaseEntity {
   @ManyToOne(() => Household, {
     nullable: false,
@@ -50,11 +56,20 @@ export class CategoryLimit extends BaseEntity {
   household!: Rel<Household>;
 
   @ManyToOne(() => Category, {
-    nullable: false,
+    nullable: true,
     deleteRule: 'cascade',
     foreignKeyName: 'category_limits_category_id_fkey',
   })
-  category!: Rel<Category>;
+  category?: Rel<Category> | null;
+
+  @ManyToOne(() => CategoryGroup, {
+    nullable: true,
+    fieldName: 'group_id',
+    deleteRule: 'cascade',
+    updateRule: 'no action',
+    foreignKeyName: 'category_limits_group_id_fkey',
+  })
+  group?: Rel<CategoryGroup> | null;
 
   @Enum({
     items: () => LimitPeriodType,

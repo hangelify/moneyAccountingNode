@@ -132,7 +132,7 @@ export async function fetchHouseholds(api: ApiClient): Promise<Household[]> {
 | Source | Result |
 |---|---|
 | Registration (`POST /auth/register`) | The backend creates a household named `"Personal"`, makes the user its `owner` and seeds default categories into it. Every new user therefore has one household right away. |
-| `POST /households` | The caller creates a new household and becomes its `owner`. It starts with **no categories**; see [§5.1](#51-create-a-household). |
+| `POST /households` | The caller creates a new household and becomes its `owner`. It starts with the default categories and groups; see [§5.1](#51-create-a-household). |
 | Accepting an invite (`POST /households/invites/accept`) | The user joins an existing household as a `member`. |
 
 A user loses a household when they leave it, are removed by an owner, or an owner
@@ -282,14 +282,15 @@ POST /households
 `name` is required, 1–255 characters. The response has the same shape as a list item,
 with `member_count: 1`.
 
-A new household has **no categories**. Registration seeds defaults only into the
-"Personal" household. After creating one, offer to add the default categories:
+Add it to the list, make it active, and go to its first screen. It starts with the
+default categories in nine default groups (`GET /households/{hid}/category-groups`),
+like the "Personal" one from registration.
+
+To restore default categories the user deleted:
 
 ```http
 POST /households/{hid}/categories/seed-defaults
 ```
-
-Then add it to the list, make it active, and go to its first screen.
 
 ### 5.2 Rename and delete
 
@@ -478,7 +479,7 @@ api.post(householdPath(hid, '/categories/seed-defaults'));
 - [ ] Put `hid` in the frontend route and in every query/cache key.
 - [ ] Clear household data on switch.
 - [ ] Get the role from `GET /households/{hid}`; hide owner-only actions for members.
-- [ ] Offer `seed-defaults` after creating a household.
+- [ ] Do not call `seed-defaults` after creating a household: it already has the defaults. Offer it to restore deleted ones.
 - [ ] Show the invite link once with a copy button; it is not emailed.
 - [ ] Add the `/invite/:token` route and handle every `409`/`410` reason.
 - [ ] On `403` from a household path, reload the list and switch household.

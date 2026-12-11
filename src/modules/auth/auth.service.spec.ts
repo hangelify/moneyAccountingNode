@@ -41,6 +41,7 @@ function makeService(opts?: Partial<Pick<Deps, 'seedForHousehold'>>): {
   const seedForHousehold =
     opts?.seedForHousehold ??
     jest.fn().mockResolvedValue({
+      groupsCreated: 9,
       categoriesCreated: 12,
       subCategoriesCreated: 70,
     });

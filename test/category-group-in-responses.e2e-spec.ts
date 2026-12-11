@@ -5,6 +5,7 @@ import type { Test } from 'supertest';
 import {
   createTestApp,
   registerUser,
+  removeDefaultGroups,
   resetThrottling,
   TestUser,
 } from './utils/app';
@@ -62,6 +63,7 @@ describe('Group in category responses (e2e)', () => {
   beforeEach(async () => {
     resetThrottling(app);
     user = await registerUser(app, 'group-in-responses');
+    await removeDefaultGroups(app, user.householdId);
     const group = (
       await call('post', 'category-groups', {
         name: 'Groceries',

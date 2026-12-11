@@ -5,6 +5,7 @@ import { MikroORM } from '@mikro-orm/core';
 import {
   createTestApp,
   registerUser,
+  removeDefaultGroups,
   resetThrottling,
   TestUser,
 } from './utils/app';
@@ -202,6 +203,7 @@ describe('Category limits (e2e)', () => {
     let groupId: string;
 
     beforeEach(async () => {
+      await removeDefaultGroups(app, user.householdId);
       const res = await http()
         .post(`/households/${user.householdId}/category-groups`)
         .set('Authorization', auth(user))

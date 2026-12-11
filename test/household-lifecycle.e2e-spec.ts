@@ -17,6 +17,7 @@ import {
   DEFAULT_CATEGORY_TREE,
   type CategoryBaseResponseDto,
 } from '../src/modules/category';
+import type { CategoryGroupListDto } from '../src/modules/category-group';
 
 // HAN-22: creating and deleting households.
 const DELETED: { outcome: DeleteHouseholdOutcome } = { outcome: 'deleted' };
@@ -107,6 +108,36 @@ describe('Household lifecycle (e2e)', () => {
         .map((c) => c.name)
         .sort();
       expect(names).toEqual(DEFAULT_CATEGORY_TREE.map((n) => n.name).sort());
+    });
+
+    it.each([
+      [
+        'the personal household',
+        (u: TestUser) => Promise.resolve(u.householdId),
+      ],
+      [
+        'a created household',
+        async (u: TestUser) => (await createHousehold(u, { name: 'Trip' })).id,
+      ],
+    ])('gives %s the default groups', async (_label, householdOf) => {
+      const user = await registerUser(app, 'default-groups');
+      const res = await http()
+        .get(`/households/${await householdOf(user)}/category-groups`)
+        .set('Authorization', auth(user))
+        .expect(200);
+      const { groups, ungrouped } = res.body as CategoryGroupListDto;
+      expect(groups.map((g) => g.name)).toEqual([
+        'Groceries',
+        'Eating Out',
+        'Household Chemicals & Care',
+        'Home',
+        'Health',
+        'Pets',
+        'Clothing & Leisure',
+        'Electronics',
+        'Other',
+      ]);
+      expect(ungrouped).toEqual([]);
     });
 
     // HAN-163: only a copy made on a shared delete has a source.

@@ -16,7 +16,7 @@ import {
 } from './limit-target';
 
 /** Why a write is refused, for the client to act on. */
-type LimitConflictReason =
+export type LimitConflictReason =
   | 'group_has_category_limits'
   | 'category_in_limited_group'
   | 'move_conflicts_with_group_limit';

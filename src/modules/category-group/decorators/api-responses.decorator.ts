@@ -1,5 +1,6 @@
 import { applyDecorators } from '@nestjs/common';
 import { ApiResponse } from '@nestjs/swagger';
+import { LimitConflictDto } from '../../category-limit';
 import {
   CategoryGroupDto,
   CategoryGroupListDto,
@@ -92,12 +93,19 @@ export const ApiAssignCategoriesResponses = (): MethodDecorator &
     }),
     ApiResponse({
       status: 400,
-      description: 'category_ids is not a list of 1–100 different uuids',
+      description:
+        'category_ids is not a list of 1–100 different uuids, or replace_limit_ids not one of at most 1000',
     }),
     ApiResponse({
       status: 404,
       description:
         'The group or some categories were not found; nothing was moved',
+    }),
+    ApiResponse({
+      status: 409,
+      description:
+        "`move_conflicts_with_group_limit`: the group and some of the categories have limits in force today; nothing was moved. Repeat with the ids of `conflicts` in `replace_limit_ids` to end them at the start of the current period of the group's limit; their versions starting later are deleted",
+      type: LimitConflictDto,
     }),
     unauthorized(),
     forbidden(),

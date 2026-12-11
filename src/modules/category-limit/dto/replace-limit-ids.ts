@@ -19,7 +19,7 @@ export const ReplaceLimitIds = (): PropertyDecorator =>
       maxItems: MAX_REPLACED_LIMITS,
       uniqueItems: true,
       description:
-        "Ids of the limits from a 409's `conflicts` to end at the start of the new limit's period",
+        "Ids of the limits from a 409's `conflicts` to end now: at the start of the current period of the new limit, or of the group's limit when categories are moved",
     }),
     IsOptional(),
     IsArray(),

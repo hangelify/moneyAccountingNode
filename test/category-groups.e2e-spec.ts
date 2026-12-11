@@ -442,6 +442,43 @@ describe('Category groups (e2e)', () => {
       expect(await members(group.id)).toEqual([]);
     });
 
+    it('answers 409 for a limited category, then moves it', async () => {
+      const group = await createGroup('Groceries');
+      const bread = await postCategory('Bread X');
+      const limit = { period_type: 'MONTHLY', amount: 100 };
+      const limitsUrl = `/households/${user.householdId}/category-limits`;
+      for (const [url, body] of [
+        [limitsUrl, { ...limit, category_id: bread }],
+        [`${limitsUrl}/groups/${group.id}`, limit],
+      ] as const) {
+        await http()
+          .post(url)
+          .set('Authorization', auth())
+          .send(body)
+          .expect(201);
+      }
+
+      const res = await putCategories(group.id, [bread]).expect(409);
+
+      const { reason, conflicts } = res.body as {
+        reason: string;
+        conflicts: { id: string; target: { id: string } }[];
+      };
+      expect(reason).toBe('move_conflicts_with_group_limit');
+      expect(conflicts.map((l) => l.target.id)).toEqual([bread]);
+      expect(await members(group.id)).toEqual([]);
+
+      await http()
+        .put(`${groupsUrl()}/${group.id}/categories`)
+        .set('Authorization', auth())
+        .send({
+          category_ids: [bread],
+          replace_limit_ids: conflicts.map((l) => l.id),
+        })
+        .expect(200);
+      expect(await members(group.id)).toEqual([bread]);
+    });
+
     it('answers 404 for an unknown or deleted group', async () => {
       const bread = await postCategory('Bread X');
       const group = await createGroup('Groceries');

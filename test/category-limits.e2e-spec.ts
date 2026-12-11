@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { MikroORM } from '@mikro-orm/core';
@@ -285,6 +286,109 @@ describe('Category limits (e2e)', () => {
       ]) {
         await call('post', groupId, { ...limit, ...patch }).expect(400);
         await call('put', groupId, { ...limit, ...patch }).expect(400);
+      }
+      expect(await list()).toEqual([]);
+    });
+
+    describe('whose category is limited too', () => {
+      interface Conflict {
+        reason: string;
+        conflicts: CategoryLimitDto[];
+      }
+
+      beforeEach(async () => {
+        await http()
+          .put(
+            `/households/${user.householdId}/category-groups/${groupId}/categories`,
+          )
+          .set('Authorization', auth(user))
+          .send({ category_ids: [categoryId] })
+          .expect(200);
+      });
+
+      it('answers 409 with the limits in the way, then replaces them', async () => {
+        await create({ category_id: categoryId, ...limit }).expect(201);
+        const ofCategory = await list();
+
+        const res = await call('post', groupId, limit).expect(409);
+        expect(res.body).toEqual({
+          statusCode: 409,
+          message: 'Categories of the group have limits',
+          reason: 'group_has_category_limits',
+          conflicts: ofCategory,
+        });
+
+        const { conflicts } = res.body as Conflict;
+        await call('post', groupId, {
+          ...limit,
+          replace_limit_ids: conflicts.map((l) => l.id.toUpperCase()),
+        }).expect(201);
+        expect((await list()).map((l) => l.target.type)).toEqual(['group']);
+      });
+
+      it('does the same for a limit of the category', async () => {
+        await call('post', groupId, limit).expect(201);
+        const body = { category_id: categoryId, ...limit };
+
+        const res = await create(body).expect(409);
+        const { reason, conflicts } = res.body as Conflict;
+        expect(reason).toBe('category_in_limited_group');
+
+        await create({
+          ...body,
+          replace_limit_ids: conflicts.map((l) => l.id),
+        }).expect(201);
+        expect((await list()).map((l) => l.target.type)).toEqual(['category']);
+        await http()
+          .put(`${base()}/${categoryId}`)
+          .set('Authorization', auth(user))
+          .send({ ...limit, amount: 5, replace_limit_ids: [] })
+          .expect(200);
+      });
+
+      it('replaces on PUT as well', async () => {
+        await create({ category_id: categoryId, ...limit }).expect(201);
+        // Such a pair is only possible past the API.
+        await app
+          .get(MikroORM)
+          .em.getConnection()
+          .execute(
+            `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
+             select household_id, ?, period_type, amount, currency, effective_from
+             from category_limits where category_id = ?`,
+            [groupId, categoryId],
+          );
+        const body = { ...limit, amount: 450 };
+
+        const ofGroup = await call('put', groupId, body).expect(409);
+        await http()
+          .put(`${base()}/${categoryId}`)
+          .set('Authorization', auth(user))
+          .send(body)
+          .expect(409);
+
+        const { conflicts } = ofGroup.body as Conflict;
+        await call('put', groupId, {
+          ...body,
+          replace_limit_ids: conflicts.map((l) => l.id),
+        }).expect(200);
+        expect((await list()).map((l) => [l.target.type, l.amount])).toEqual([
+          ['group', 450],
+        ]);
+      });
+    });
+
+    it('answers 400 for bad replace_limit_ids', async () => {
+      const id = '123e4567-e89b-42d3-a456-426614174000';
+      for (const replace_limit_ids of [
+        id,
+        ['abc'],
+        [id, id],
+        Array.from({ length: 1001 }, () => randomUUID()),
+      ]) {
+        await call('post', groupId, { ...limit, replace_limit_ids }).expect(
+          400,
+        );
       }
       expect(await list()).toEqual([]);
     });

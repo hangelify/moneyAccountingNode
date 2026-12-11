@@ -5,6 +5,7 @@ import { ConflictException, HttpStatus } from '@nestjs/common';
 import { EntityManager, FilterQuery } from '@mikro-orm/core';
 import { Category } from '../../entities/category.entity';
 import { CategoryLimit } from '../../entities/category-limit.entity';
+import { limitPeriodStart } from '../../common/utils/period-range';
 import { toCategoryLimitDto } from './category-limit-mapper';
 import { endRows } from './limit-rows';
 import {
@@ -33,7 +34,7 @@ const MESSAGES: Record<LimitConflictReason, string> = {
  * the limits change between the check and the write. Taken before any row
  * lock; released when `tx`'s transaction ends.
  */
-async function lockHouseholdLimits(
+export async function lockHouseholdLimits(
   tx: EntityManager,
   householdId: string,
 ): Promise<void> {
@@ -106,6 +107,44 @@ export async function settleSetConflicts(
   });
   await replaceOrRefuse(tx, rows, {
     reason: 'category_in_limited_group',
+    start,
+    replaceIds,
+  });
+}
+
+/** Categories about to join a group; none of them is in it yet. */
+export interface GroupMove {
+  groupId: string;
+  categoryIds: string[];
+  /** `YYYY-MM-DD` day of the move; what ended before it is not checked. */
+  today: string;
+}
+
+/**
+ * The rule for a move: when the group and some of the categories have limits
+ * in force today, ends those categories' limits at the start of the group
+ * limit's current period if `replaceIds` names all of them, else refuses with
+ * 409. The caller holds `lockHouseholdLimits` and has locked the group, then
+ * the categories.
+ */
+export async function settleMoveConflicts(
+  tx: EntityManager,
+  { groupId, categoryIds, today }: GroupMove,
+  replaceIds: string[],
+): Promise<void> {
+  const ofGroup = (await versionsAfter(tx, today, { group: groupId }))[0];
+  if (!ofGroup) return;
+  // Every version starts on a period start, so none starts after today.
+  const limited = await versionsAfter(tx, today, {
+    category: { $in: categoryIds },
+  });
+  if (limited.length === 0) return;
+  const start = limitPeriodStart(ofGroup.period_type, today);
+  const rows = await versionsAfter(tx, start, {
+    category: { $in: limited.flatMap((l) => l.category?.id ?? []) },
+  });
+  await replaceOrRefuse(tx, rows, {
+    reason: 'move_conflicts_with_group_limit',
     start,
     replaceIds,
   });

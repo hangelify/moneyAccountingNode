@@ -11,11 +11,15 @@ import { lockCategories } from '../category-limit';
  * The caller has locked the group the categories join or leave; here they are
  * locked by id. With one order everywhere, two changes of the same categories
  * wait for each other instead of deadlocking.
+ *
+ * `beforeChange` gets the locked categories, still in their old groups; what
+ * it throws refuses the whole change.
  */
 export async function changeCategoriesGroup(
   tx: EntityManager,
   where: FilterQuery<Category>,
   group: CategoryGroup | null,
+  beforeChange?: (categories: Category[]) => Promise<void>,
 ): Promise<Category[]> {
   const candidates = await tx.find(Category, where, {
     fields: ['id'],
@@ -28,6 +32,7 @@ export async function changeCategoriesGroup(
   // Read again under the lock: a category may have been deleted or moved
   // while this transaction waited.
   const categories = await tx.find(Category, where, { refresh: true });
+  await beforeChange?.(categories);
   for (const category of categories) category.group = group;
   return categories;
 }

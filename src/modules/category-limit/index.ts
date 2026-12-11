@@ -6,6 +6,8 @@
 export type { LimitChange } from './limit-versions';
 export { writeCategoryLimit, writeLimit } from './category-limit-write';
 export { lockCategories } from './limit-target';
+export { lockHouseholdLimits, settleMoveConflicts } from './limit-rule';
+export { ReplaceLimitIds } from './dto/replace-limit-ids';
 export { CategoryLimitService } from './category-limit.service';
 export {
   CategoryLimitDto,

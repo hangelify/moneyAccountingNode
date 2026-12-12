@@ -17,7 +17,7 @@ import {
   buildLimitReport,
   ChainPeriod,
   chainPeriods,
-  ReportCategoryInfo,
+  ReportTargetInfo,
   SpentRow,
 } from './limit-report';
 import {
@@ -39,6 +39,7 @@ import type {
   LimitReportDto,
 } from './dto/limit-report.dto';
 import type { SetCarryOverDto } from './dto/carry-over.dto';
+import { targetKey } from './limit-target';
 
 /** What the report reads once the rates are loaded. */
 interface Facts {
@@ -105,7 +106,7 @@ export class LimitReportService {
       currency,
       chains,
       versions: limits.versions,
-      categories: categoryInfo(limits.versions),
+      targets: targetInfo(limits.versions),
       baseLimits,
       spent,
       stops: limits.stops,
@@ -179,7 +180,7 @@ export class LimitReportService {
   ): Promise<LimitReportCategoryDto> {
     const found = (
       await this.report(householdId, type, periodStart, now)
-    ).categories.find((c) => c.category_id === categoryId);
+    ).categories.find((c) => c.target.id === categoryId);
     if (found) return found;
     throw new InternalServerErrorException(
       `Category ${categoryId} is not in the ${type} report of ${periodStart}`,
@@ -310,11 +311,11 @@ function baseLimits(
   return result;
 }
 
-function categoryInfo(versions: VersionRow[]): Map<string, ReportCategoryInfo> {
+function targetInfo(versions: VersionRow[]): Map<string, ReportTargetInfo> {
   return new Map(
     versions.map((v) => [
-      v.category_id,
-      { category_id: v.category_id, name: v.name, archived: v.archived },
+      targetKey(v.target),
+      { target: v.target, name: v.name, archived: v.archived },
     ]),
   );
 }

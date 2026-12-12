@@ -12,6 +12,15 @@ export interface LimitTarget {
   id: string;
 }
 
+/** A limit target with the name of its category or group. */
+export type NamedLimitTarget = LimitTarget & { name: string };
+
+/**
+ * Key of a target in maps of the report: `category:<id>` or `group:<id>`,
+ * the format `lineTargetSql` gives a line's target in.
+ */
+export const targetKey = (t: LimitTarget): string => `${t.type}:${t.id}`;
+
 /** A limit target and the household it must belong to. */
 export interface LimitScope {
   householdId: string;

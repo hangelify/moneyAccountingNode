@@ -4,6 +4,7 @@ import { Currency } from '../../../types/currency.enum';
 import { LimitPeriodType } from '../../../types/limit-period-type.enum';
 import { IsCalendarDate } from '../../../common/validators/is-calendar-date';
 import { UnconvertedDto } from '../../bill';
+import { LimitTargetDto } from './category-limit.dto';
 import type {
   LimitPeriodRef,
   LimitReport,
@@ -58,6 +59,9 @@ export class LimitReportCategoryDto implements LimitReportCategory {
     example: false,
   })
   category_archived!: boolean;
+
+  @ApiProperty({ type: LimitTargetDto, description: 'The category' })
+  target!: LimitTargetDto;
 
   @ApiProperty({
     description: 'Limit version in force in the period',

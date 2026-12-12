@@ -24,7 +24,7 @@ const version = (
   period_type: LimitPeriodType = LimitPeriodType.MONTHLY,
 ): ReportVersion => ({
   id,
-  category_id,
+  target: { type: 'category', id: category_id },
   amount,
   currency: Currency.EUR,
   effective_from,
@@ -39,7 +39,7 @@ const stop = (
   period_start: string,
   period_type: LimitPeriodType = LimitPeriodType.MONTHLY,
 ): CarryStop => ({
-  category_id,
+  target: { type: 'category', id: category_id },
   period_start,
   period_type,
 });
@@ -57,8 +57,10 @@ const months = (from: number, to: number): string[] =>
 describe('chainPeriods', () => {
   it('runs back to the first period of the version', () => {
     const chains = chainPeriods(MONTHLY, START, [FOOD], []);
-    expect(starts(chains.get('food'))).toEqual(months(1, 10));
-    expect(chains.get('food')?.every((p) => p.version === FOOD)).toBe(true);
+    expect(starts(chains.get('category:food'))).toEqual(months(1, 10));
+    expect(chains.get('category:food')?.every((p) => p.version === FOOD)).toBe(
+      true,
+    );
   });
 
   it('starts after the latest stop', () => {
@@ -68,18 +70,18 @@ describe('chainPeriods', () => {
       [FOOD],
       [stop('food', '2026-03-01'), stop('food', '2026-07-01')],
     );
-    expect(starts(chains.get('food'))).toEqual(months(8, 10));
+    expect(starts(chains.get('category:food'))).toEqual(months(8, 10));
   });
 
   it('ignores a stop on the report period itself', () => {
     const chains = chainPeriods(MONTHLY, START, [FOOD], [stop('food', START)]);
-    expect(starts(chains.get('food'))).toEqual(months(1, 10));
+    expect(starts(chains.get('category:food'))).toEqual(months(1, 10));
   });
 
   it('keeps the chain across an amount change', () => {
     const a = version('a', 'food', '100', ['2026-01-01', '2026-06-01']);
     const b = version('b', 'food', '150', ['2026-06-01', null]);
-    const chain = chainPeriods(MONTHLY, START, [a, b], []).get('food');
+    const chain = chainPeriods(MONTHLY, START, [a, b], []).get('category:food');
     expect(starts(chain)).toEqual(months(1, 10));
     expect(chain?.[4]?.version).toBe(a);
     expect(chain?.[5]?.version).toBe(b);
@@ -89,12 +91,14 @@ describe('chainPeriods', () => {
     const a = version('a', 'food', '100', ['2026-01-01', '2026-04-01']);
     const b = version('b', 'food', '100', ['2026-05-01', null]);
     const chains = chainPeriods(MONTHLY, START, [a, b], []);
-    expect(starts(chains.get('food'))).toEqual(months(5, 10));
+    expect(starts(chains.get('category:food'))).toEqual(months(5, 10));
   });
 
   it('omits a category with no version in the period', () => {
     const closed = version('a', 'food', '100', ['2026-01-01', START]);
-    expect(chainPeriods(MONTHLY, START, [closed], []).has('food')).toBe(false);
+    expect(
+      chainPeriods(MONTHLY, START, [closed], []).has('category:food'),
+    ).toBe(false);
   });
 
   it('ignores a stop outside the chain', () => {
@@ -104,7 +108,7 @@ describe('chainPeriods', () => {
       [FOOD],
       [stop('food', '2025-12-01')],
     );
-    expect(starts(chains.get('food'))).toEqual(months(1, 10));
+    expect(starts(chains.get('category:food'))).toEqual(months(1, 10));
   });
 
   it('keeps categories apart', () => {
@@ -115,15 +119,26 @@ describe('chainPeriods', () => {
       [FOOD, rent],
       [stop('rent', '2026-05-01')],
     );
-    expect(starts(chains.get('food'))).toEqual(months(1, 10));
-    expect(starts(chains.get('rent'))).toEqual(months(9, 10));
+    expect(starts(chains.get('category:food'))).toEqual(months(1, 10));
+    expect(starts(chains.get('category:rent'))).toEqual(months(9, 10));
+  });
+
+  it('keeps a category and a group with the same id apart', () => {
+    const asCategory = version('c', 'x', '100', ['2026-09-01', null]);
+    const asGroup: ReportVersion = {
+      ...version('g', 'x', '400', ['2026-07-01', null]),
+      target: { type: 'group', id: 'x' },
+    };
+    const chains = chainPeriods(MONTHLY, START, [asCategory, asGroup], []);
+    expect(starts(chains.get('category:x'))).toEqual(months(9, 10));
+    expect(starts(chains.get('group:x'))).toEqual(months(7, 10));
   });
 
   it('handles quarters and half-years', () => {
     const q = version('q', 'food', '300', ['2026-01-01', null], QUARTERLY);
-    expect(starts(chainPeriods(QUARTERLY, START, [q], []).get('food'))).toEqual(
-      ['2026-01-01', '2026-04-01', '2026-07-01', '2026-10-01'],
-    );
+    expect(
+      starts(chainPeriods(QUARTERLY, START, [q], []).get('category:food')),
+    ).toEqual(['2026-01-01', '2026-04-01', '2026-07-01', '2026-10-01']);
     const h = version(
       'h',
       'food',
@@ -134,7 +149,7 @@ describe('chainPeriods', () => {
     expect(
       starts(
         chainPeriods(LimitPeriodType.SEMI_ANNUAL, '2026-07-01', [h], []).get(
-          'food',
+          'category:food',
         ),
       ),
     ).toEqual(['2025-07-01', '2026-01-01', '2026-07-01']);
@@ -143,14 +158,14 @@ describe('chainPeriods', () => {
   it('runs a monthly chain across a year boundary', () => {
     const v = version('v', 'food', '100', ['2025-11-01', null]);
     expect(
-      starts(chainPeriods(MONTHLY, '2026-02-01', [v], []).get('food')),
+      starts(chainPeriods(MONTHLY, '2026-02-01', [v], []).get('category:food')),
     ).toEqual(['2025-11-01', '2025-12-01', '2026-01-01', '2026-02-01']);
   });
 
   it('handles years', () => {
     const y = version('y', 'food', '1200', ['2024-01-01', null], YEARLY);
     expect(
-      starts(chainPeriods(YEARLY, '2026-01-01', [y], []).get('food')),
+      starts(chainPeriods(YEARLY, '2026-01-01', [y], []).get('category:food')),
     ).toEqual(['2024-01-01', '2025-01-01', '2026-01-01']);
   });
 });
@@ -197,8 +212,15 @@ describe('buildLimitReport', () => {
       currency: Currency.EUR,
       chains: chainPeriods(MONTHLY, START, versions, stops),
       versions,
-      categories: new Map([
-        ['food', { category_id: 'food', name: 'Food', archived: false }],
+      targets: new Map([
+        [
+          'category:food',
+          {
+            target: { type: 'category', id: 'food' },
+            name: 'Food',
+            archived: false,
+          },
+        ],
       ]),
       baseLimits,
       stops,
@@ -225,6 +247,7 @@ describe('buildLimitReport', () => {
           category_id: 'food',
           category_name: 'Food',
           category_archived: false,
+          target: { type: 'category', id: 'food', name: 'Food' },
           limit_id: 'v-food',
           limit_amount: 100,
           limit_currency: Currency.EUR,
@@ -438,9 +461,23 @@ describe('buildLimitReport', () => {
     const report = buildLimitReport(
       input({
         chains: chainPeriods(MONTHLY, START, [FOOD, rent], []),
-        categories: new Map([
-          ['food', { category_id: 'food', name: 'Food', archived: false }],
-          ['rent', { category_id: 'rent', name: 'Rent', archived: true }],
+        targets: new Map([
+          [
+            'category:food',
+            {
+              target: { type: 'category', id: 'food' },
+              name: 'Food',
+              archived: false,
+            },
+          ],
+          [
+            'category:rent',
+            {
+              target: { type: 'category', id: 'rent' },
+              name: 'Rent',
+              archived: true,
+            },
+          ],
         ]),
         baseLimits: base,
         spent: [spent(9, '90'), spent(10, '20'), spent(10, '300', 'rent')],
@@ -499,10 +536,31 @@ describe('buildLimitReport', () => {
     const report = buildLimitReport(
       input({
         chains: chainPeriods(MONTHLY, START, versions, []),
-        categories: new Map([
-          ['c', { category_id: 'c', name: 'Alpha', archived: false }],
-          ['a', { category_id: 'a', name: 'Beta', archived: false }],
-          ['b', { category_id: 'b', name: 'Alpha', archived: false }],
+        targets: new Map([
+          [
+            'category:c',
+            {
+              target: { type: 'category', id: 'c' },
+              name: 'Alpha',
+              archived: false,
+            },
+          ],
+          [
+            'category:a',
+            {
+              target: { type: 'category', id: 'a' },
+              name: 'Beta',
+              archived: false,
+            },
+          ],
+          [
+            'category:b',
+            {
+              target: { type: 'category', id: 'b' },
+              name: 'Alpha',
+              archived: false,
+            },
+          ],
         ]),
         baseLimits: new Map(versions.map((x) => [`${x.id}|${START}`, '10'])),
       }),
@@ -529,7 +587,9 @@ describe('chainPeriods across types', () => {
   const q = Q_FROM_OCT;
 
   it('month → quarter: carries the months into the quarter', () => {
-    const chain = chainPeriods(QUARTERLY, '2026-10-01', [m, q], []).get('food');
+    const chain = chainPeriods(QUARTERLY, '2026-10-01', [m, q], []).get(
+      'category:food',
+    );
     expect(starts(chain)).toEqual([...months(1, 9), '2026-10-01']);
     expect(chain?.map((p) => p.version.id)).toEqual([
       ...Array<string>(9).fill('v-m'),
@@ -547,10 +607,16 @@ describe('chainPeriods across types', () => {
     );
     const m1 = version('v-m', 'food', '100', ['2026-11-01', null]);
     expect(
-      starts(chainPeriods(MONTHLY, '2026-11-01', [q1, m1], []).get('food')),
+      starts(
+        chainPeriods(MONTHLY, '2026-11-01', [q1, m1], []).get('category:food'),
+      ),
     ).toEqual(['2026-11-01']);
     expect(
-      starts(chainPeriods(QUARTERLY, '2026-10-01', [q1, m1], []).get('food')),
+      starts(
+        chainPeriods(QUARTERLY, '2026-10-01', [q1, m1], []).get(
+          'category:food',
+        ),
+      ),
     ).toEqual(['2026-01-01', '2026-04-01', '2026-07-01', '2026-10-01']);
   });
 
@@ -564,7 +630,9 @@ describe('chainPeriods across types', () => {
     );
     const m1 = version('v-m', 'food', '100', ['2027-01-01', null]);
     expect(
-      starts(chainPeriods(MONTHLY, '2027-02-01', [q1, m1], []).get('food')),
+      starts(
+        chainPeriods(MONTHLY, '2027-02-01', [q1, m1], []).get('category:food'),
+      ),
     ).toEqual([
       '2026-01-01',
       '2026-04-01',
@@ -586,7 +654,11 @@ describe('chainPeriods across types', () => {
     );
     const y1 = version('v-y', 'food', '1200', ['2027-01-01', null], YEARLY);
     expect(
-      starts(chainPeriods(YEARLY, '2027-01-01', [m1, q1, y1], []).get('food')),
+      starts(
+        chainPeriods(YEARLY, '2027-01-01', [m1, q1, y1], []).get(
+          'category:food',
+        ),
+      ),
     ).toEqual([
       '2026-01-01',
       '2026-02-01',
@@ -606,7 +678,7 @@ describe('chainPeriods across types', () => {
           '2026-10-01',
           [m, q],
           [stop('food', '2026-09-01')],
-        ).get('food'),
+        ).get('category:food'),
       ),
     ).toEqual(['2026-10-01']);
   });
@@ -619,7 +691,7 @@ describe('chainPeriods across types', () => {
           '2026-10-01',
           [m, q],
           [stop('food', '2026-07-01', QUARTERLY)],
-        ).get('food'),
+        ).get('category:food'),
       ),
     ).toEqual([...months(1, 9), '2026-10-01']);
   });
@@ -627,11 +699,13 @@ describe('chainPeriods across types', () => {
   it('omits a version starting on end', () => {
     // Monthly report of September: the quarterly version from 10-01 is read but starts no chain.
     expect(
-      starts(chainPeriods(MONTHLY, '2026-09-01', [m, q], []).get('food')),
+      starts(
+        chainPeriods(MONTHLY, '2026-09-01', [m, q], []).get('category:food'),
+      ),
     ).toEqual(months(1, 9));
-    expect(chainPeriods(QUARTERLY, '2026-07-01', [m, q], []).has('food')).toBe(
-      false,
-    );
+    expect(
+      chainPeriods(QUARTERLY, '2026-07-01', [m, q], []).has('category:food'),
+    ).toBe(false);
   });
 });
 
@@ -711,8 +785,15 @@ describe('buildLimitReport across types', () => {
     currency: Currency.EUR,
     chains: chainPeriods(QUARTERLY, Q_START, versions, []),
     versions,
-    categories: new Map([
-      ['food', { category_id: 'food', name: 'Food', archived: false }],
+    targets: new Map([
+      [
+        'category:food',
+        {
+          target: { type: 'category', id: 'food' },
+          name: 'Food',
+          archived: false,
+        },
+      ],
     ]),
     baseLimits: new Map<string, string | null>([
       ...months(1, 9).map((m): [string, string] => [`v-m|${m}`, '100']),

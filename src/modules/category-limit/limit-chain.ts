@@ -5,13 +5,14 @@ import {
   limitPeriodEnd,
   limitPeriodStart,
 } from '../../common/utils/period-range';
+import { type LimitTarget, targetKey } from './limit-target';
 
 // Carry chains of the limits report (HAN-25, HAN-157): pure, no I/O.
 
 /** A limit version read for the report (of any period type). */
 export interface ReportVersion {
   id: string;
-  category_id: string;
+  target: LimitTarget;
   amount: string;
   currency: Currency;
   effective_from: string;
@@ -21,7 +22,7 @@ export interface ReportVersion {
 
 /** A "do not carry over" mark on the period `(period_type, period_start)`. */
 export interface CarryStop {
-  category_id: string;
+  target: LimitTarget;
   period_start: string;
   period_type: LimitPeriodType;
 }
@@ -38,40 +39,44 @@ export interface ChainPeriod {
   version: ReportVersion;
 }
 
-/** Key of a category's period: `${category}|${type}|${start}`. */
+/** Key of a target's period: `${targetKey}|${type}|${start}`. */
 export const periodKey = (
-  categoryId: string,
+  key: string,
   type: LimitPeriodType,
   start: string,
-): string => `${categoryId}|${type}|${start}`;
+): string => `${key}|${type}|${start}`;
 
 const covers = (v: ReportVersion, day: string): boolean =>
   v.effective_from <= day && (v.effective_to === null || v.effective_to > day);
 
 export const stopKeys = (stops: CarryStop[]): Set<string> =>
   new Set(
-    stops.map((s) => periodKey(s.category_id, s.period_type, s.period_start)),
+    stops.map((s) =>
+      periodKey(targetKey(s.target), s.period_type, s.period_start),
+    ),
   );
 
-export const byCategoryId = (
+/** Versions by `targetKey` of their target. */
+export const byTarget = (
   versions: ReportVersion[],
 ): Map<string, ReportVersion[]> => {
-  const byCategory = new Map<string, ReportVersion[]>();
+  const result = new Map<string, ReportVersion[]>();
   for (const v of versions) {
-    const own = byCategory.get(v.category_id) ?? [];
+    const key = targetKey(v.target);
+    const own = result.get(key) ?? [];
     own.push(v);
-    byCategory.set(v.category_id, own);
+    result.set(key, own);
   }
-  return byCategory;
+  return result;
 };
 
 /**
  * The chain period before the one starting at `start`, of any type: the
  * period of the version in force the day before, provided it ends exactly on
- * `start` and carries no stop. `own` are the category's versions.
+ * `start` and carries no stop. `own` are the versions of the target `key`.
  */
 function previousPeriod(
-  categoryId: string,
+  key: string,
   start: string,
   own: ReportVersion[],
   stopped: Set<string>,
@@ -82,16 +87,16 @@ function previousPeriod(
   // A period that does not end on `start` overlaps it: the chain breaks.
   if (limitPeriodEnd(version.period_type, day) !== start) return undefined;
   const periodStart = limitPeriodStart(version.period_type, day);
-  if (stopped.has(periodKey(categoryId, version.period_type, periodStart))) {
+  if (stopped.has(periodKey(key, version.period_type, periodStart))) {
     return undefined;
   }
   return { period_start: periodStart, version };
 }
 
 /**
- * Chain periods of each category, from its first period up to `start`, in
- * ascending order; earlier periods may be of other types. Only categories
- * with a version of `type` in `start` get a key. A stop on period P ends the
+ * Chain periods of each limit target, by `targetKey`, from its first period
+ * up to `start`, in ascending order; earlier periods may be of other types.
+ * Only targets with a version of `type` in `start` get a key. A stop on period P ends the
  * chain before P's successor; a stop on `start` has no effect.
  */
 export function chainPeriods(
@@ -102,16 +107,16 @@ export function chainPeriods(
 ): Map<string, ChainPeriod[]> {
   const stopped = stopKeys(stops);
   const chains = new Map<string, ChainPeriod[]>();
-  for (const [categoryId, own] of byCategoryId(versions)) {
+  for (const [key, own] of byTarget(versions)) {
     const head = own.find((v) => v.period_type === type && covers(v, start));
     if (!head) continue;
     const chain: ChainPeriod[] = [];
     let p: ChainPeriod | undefined = { period_start: start, version: head };
     while (p) {
       chain.unshift(p);
-      p = previousPeriod(categoryId, p.period_start, own, stopped);
+      p = previousPeriod(key, p.period_start, own, stopped);
     }
-    chains.set(categoryId, chain);
+    chains.set(key, chain);
   }
   return chains;
 }
@@ -119,7 +124,7 @@ export function chainPeriods(
 /**
  * The period `period`'s remainder would carry into, ignoring stops: the
  * period of the version in force on its end, unless its own version closes
- * before that end. `versions` are the category's versions of all types.
+ * before that end. `versions` are the target's versions of all types.
  */
 export function nextPeriod(
   period: ChainPeriod,

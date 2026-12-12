@@ -1,9 +1,13 @@
 import { Currency } from '../../types/currency.enum';
 import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import type { UnconvertedDto } from '../bill';
-import type { LimitTarget } from './limit-target';
 import {
-  byCategoryId,
+  type LimitTarget,
+  type NamedLimitTarget,
+  targetKey,
+} from './limit-target';
+import {
+  byTarget,
   type CarryStop,
   type ChainPeriod,
   type LimitPeriodRef,
@@ -22,9 +26,11 @@ export type {
   ReportVersion,
 } from './limit-chain';
 
-export interface ReportCategoryInfo {
-  category_id: string;
+/** What the report shows of a limit target. */
+export interface ReportTargetInfo {
+  target: LimitTarget;
   name: string;
+  /** A deleted category; groups are never archived (deleted ones are left out). */
   archived: boolean;
 }
 
@@ -50,7 +56,8 @@ export interface LimitReportInput {
   chains: Map<string, ChainPeriod[]>;
   /** All versions as read, of every type (for `carries_to`). */
   versions: ReportVersion[];
-  categories: Map<string, ReportCategoryInfo>;
+  /** By `targetKey`. */
+  targets: Map<string, ReportTargetInfo>;
   /** Base limit in household currency per `${version.id}|${period_start}`; null = no rate. */
   baseLimits: Map<string, string | null>;
   /** Buckets of every chain type in `[chainStart, end)`. */
@@ -63,6 +70,7 @@ export interface LimitReportCategory {
   category_id: string;
   category_name: string;
   category_archived: boolean;
+  target: NamedLimitTarget;
   limit_id: string;
   limit_amount: number;
   limit_currency: Currency;
@@ -114,13 +122,13 @@ const NO_FACT: PeriodFact = { spent: 0, unconverted: 0 };
 
 /**
  * Spending in cents and unconverted lines per `periodKey` of a bucket, of the
- * lines counting against a category limit.
+ * lines counting against a limit.
  */
 function periodFacts(rows: SpentRow[]): Map<string, PeriodFact> {
   const facts = new Map<string, PeriodFact>();
   for (const row of rows) {
-    if (row.target?.type !== 'category') continue;
-    const k = periodKey(row.target.id, row.period_type, row.bucket);
+    if (!row.target) continue;
+    const k = periodKey(targetKey(row.target), row.period_type, row.bucket);
     const fact = facts.get(k) ?? { spent: 0, unconverted: 0 };
     fact.spent += toCents(row.total);
     fact.unconverted += row.unconverted_lines;
@@ -151,17 +159,13 @@ function baseOf(ctx: FoldContext, p: ChainPeriod): number | null {
   return base == null ? null : toCents(base);
 }
 
-const factOf = (
-  ctx: FoldContext,
-  categoryId: string,
-  p: ChainPeriod,
-): PeriodFact =>
-  ctx.facts.get(periodKey(categoryId, p.version.period_type, p.period_start)) ??
+const factOf = (ctx: FoldContext, key: string, p: ChainPeriod): PeriodFact =>
+  ctx.facts.get(periodKey(key, p.version.period_type, p.period_start)) ??
   NO_FACT;
 
 /** Walks the chain carrying each period's remainder into the next one. */
 function foldChain(
-  categoryId: string,
+  key: string,
   chain: ChainPeriod[],
   ctx: FoldContext,
 ): Folded {
@@ -169,20 +173,20 @@ function foldChain(
   let incomplete = false;
   for (const p of chain.slice(0, -1)) {
     const base = baseOf(ctx, p);
-    const fact = factOf(ctx, categoryId, p);
+    const fact = factOf(ctx, key, p);
     // No stop check: `chainPeriods` ends the chain right after a stopped
     // period, so only the last period can be stopped.
     carry = base === null ? 0 : base + carry - fact.spent;
     incomplete ||= base === null || fact.unconverted > 0;
   }
   const last = chain.at(-1);
-  if (!last) throw new Error(`Empty limit chain for ${categoryId}`);
+  if (!last) throw new Error(`Empty limit chain for ${key}`);
   const previous = chain.at(-2);
   return {
     last,
     base: baseOf(ctx, last),
     carriedIn: carry,
-    fact: factOf(ctx, categoryId, last),
+    fact: factOf(ctx, key, last),
     incomplete,
     carriedFrom: previous ? refOf(previous) : null,
   };
@@ -198,7 +202,7 @@ const centsOrNull = (c: number | null): number | null =>
   c === null ? null : fromCents(c);
 
 function categoryRow(
-  info: ReportCategoryInfo,
+  info: ReportTargetInfo,
   folded: Folded,
   carryOver: boolean,
   carriesTo: LimitPeriodRef | null,
@@ -207,9 +211,10 @@ function categoryRow(
   const { version } = last;
   const limit = base === null ? null : base + carriedIn;
   return {
-    category_id: info.category_id,
+    category_id: info.target.id,
     category_name: info.name,
     category_archived: info.archived,
+    target: { ...info.target, name: info.name },
     limit_id: version.id,
     limit_amount: Number(version.amount),
     limit_currency: version.currency,
@@ -270,19 +275,20 @@ export function buildLimitReport(input: LimitReportInput): LimitReport {
     stopped: stopKeys(input.stops),
   };
 
-  const versions = byCategoryId(input.versions);
+  const versions = byTarget(input.versions);
 
   const categories: LimitReportCategory[] = [];
-  for (const [categoryId, chain] of input.chains) {
-    const info = input.categories.get(categoryId);
-    if (!info) throw new Error(`No category info for ${categoryId}`);
-    const folded = foldChain(categoryId, chain, ctx);
+  for (const [key, chain] of input.chains) {
+    const info = input.targets.get(key);
+    if (!info) throw new Error(`No target info for ${key}`);
+    if (info.target.type !== 'category') continue;
+    const folded = foldChain(key, chain, ctx);
     categories.push(
       categoryRow(
         info,
         folded,
-        !ctx.stopped.has(periodKey(categoryId, input.type, input.start)),
-        nextPeriod(folded.last, versions.get(categoryId) ?? []),
+        !ctx.stopped.has(periodKey(key, input.type, input.start)),
+        nextPeriod(folded.last, versions.get(key) ?? []),
       ),
     );
   }

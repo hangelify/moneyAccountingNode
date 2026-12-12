@@ -75,7 +75,9 @@ export async function readLimits(
   range: { start: string; end: string },
 ): Promise<Limits> {
   const { start, end } = range;
-  const versions = await query<VersionRow>(
+  const versions = await query<
+    Omit<VersionRow, 'target'> & { category_id: string }
+  >(
     tx,
     `SELECT cl.id, cl.category_id, cl.amount::text AS amount, cl.currency,
             cl.effective_from::text AS effective_from,
@@ -86,7 +88,9 @@ export async function readLimits(
      WHERE  cl.household_id = ? AND cl.effective_from <= ?`,
     [householdId, end],
   );
-  const stops = await query<CarryStop>(
+  const stops = await query<
+    Omit<CarryStop, 'target'> & { category_id: string }
+  >(
     tx,
     `SELECT category_id, period_start::text AS period_start, period_type
      FROM   category_limit_carry_stops
@@ -94,7 +98,16 @@ export async function readLimits(
        AND  period_start <= ?`,
     [householdId, start],
   );
-  return { versions, stops };
+  return {
+    versions: versions.map(({ category_id, ...v }) => ({
+      ...v,
+      target: { type: 'category', id: category_id },
+    })),
+    stops: stops.map(({ category_id, ...s }) => ({
+      ...s,
+      target: { type: 'category', id: category_id },
+    })),
+  };
 }
 
 /** The limit target of a `lineTargetSql` key; null for "other". */

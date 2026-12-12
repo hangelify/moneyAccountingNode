@@ -125,6 +125,68 @@ describe('GET /households/:hid/bills/by-category/:categoryId (e2e)', () => {
     expect((res.body as ByCategoryBody).category_total).toBe(row?.spent);
   });
 
+  // HAN-198: with the report's period, a line in a limited manual group
+  // counts against the group, not the category, here as in the report.
+  it("with period_type the total equals the report's row, without manual group lines", async () => {
+    const u = await registerUser(app, 'by-category-period');
+    const as = (r: request.Test): request.Test =>
+      r.set('Authorization', auth(u));
+    const bread = await category(u, 'Bread HAN-198');
+    const pets = (
+      (
+        await as(http().post(`/households/${u.householdId}/category-groups`))
+          .send({ name: 'Pets HAN-198' })
+          .expect(201)
+      ).body as { id: string }
+    ).id;
+    await as(
+      http().post(
+        `/households/${u.householdId}/category-limits/groups/${pets}`,
+      ),
+    )
+      .send({ period_type: 'MONTHLY', amount: 400 })
+      .expect(201);
+    await as(http().post(`/households/${u.householdId}/category-limits`))
+      .send({ category_id: bread, period_type: 'MONTHLY', amount: 100 })
+      .expect(201);
+    await as(http().post(`/households/${u.householdId}/bills`))
+      .send({
+        bill_date: todayIsoDate(),
+        currency: 'EUR',
+        total_amount: 19,
+        items: [
+          { category_id: bread, product_count: 1, amount: 12 },
+          { category_id: bread, group_id: pets, product_count: 1, amount: 7 },
+        ],
+      })
+      .expect(201);
+
+    const report = (
+      await as(
+        http().get(
+          `/households/${u.householdId}/category-limits/report?period_type=MONTHLY`,
+        ),
+      ).expect(200)
+    ).body as LimitReportDto;
+    const body = (
+      await byCategory(bread, 'period_type=MONTHLY', u, u.householdId).expect(
+        200,
+      )
+    ).body as ByCategoryBody & { start: string };
+    expect(body.category_total).toBe(12);
+    expect(body.category_total).toBe(
+      report.categories.find((c) => c.category_id === bread)?.spent,
+    );
+    expect(body.start).toBe(report.start);
+    const all = (await byCategory(bread, '', u, u.householdId).expect(200))
+      .body as ByCategoryBody;
+    expect(all.category_total).toBe(19);
+  });
+
+  it('rejects date without period_type with 400', async () => {
+    await byCategory(food, 'date=2026-03-01').expect(400);
+  });
+
   it('rejects a non-UUID category id with 400', async () => {
     await byCategory('not-a-uuid').expect(400);
   });

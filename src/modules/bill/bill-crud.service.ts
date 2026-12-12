@@ -33,7 +33,10 @@ import { ListBillsQueryDto } from './dto/list-bills-query.dto';
 import {
   LIST_COLUMNS,
   type ListRow,
+  type ListWhere,
   listPage,
+  listRateRange,
+  periodRateRange,
   listWhere,
   pageMeta,
   toListItem,
@@ -91,28 +94,33 @@ import { ExchangeRateService } from '../exchange-rate';
 import {
   BillConversionService,
   householdConversionJoin,
+  loadRateDays,
 } from './household-conversion';
-import { BillListResponseDto } from './dto/bill-list-response.dto';
+import {
+  BillListResponseDto,
+  PaginationMetaDto,
+} from './dto/bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
 import {
+  andCategory,
+  categoryLines,
   countBills,
-  inCategory,
-  readCategoryPage,
-  readCategoryRef,
-  readCategoryTotal,
-} from './bill-by-category.queries';
+  inPeriod,
+  inSlice,
+  limitPeriod,
+  type LineSlice,
+  outsideLines,
+  readSlicePage,
+  readSliceTotal,
+  type SlicePageRow,
+  targetLines,
+} from './bill-slice.queries';
+import { BillsByCategoryQueryDto } from './dto/bills-by-category-query.dto';
+import { readCategoryRef, readGroupRef } from './bill-slice-refs';
+import { BillsByGroupQueryDto } from './dto/bills-by-group-query.dto';
+import { BillsByGroupResponseDto } from './dto/bills-by-group-response.dto';
 import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
 import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
-import {
-  readHouseholdCurrency,
-  readOtherPage,
-  readOtherTotal,
-  withOutsideLine,
-} from './bill-outside-limits.queries';
-import {
-  limitPeriodEnd,
-  limitPeriodStart,
-} from '../../common/utils/period-range';
 
 // A draft is saved from the AI output after the call is paid for, so values
 // its columns cannot hold become empty instead of failing the INSERT.
@@ -295,47 +303,56 @@ export class BillCrudService {
   async listBillsByCategory(
     householdId: string,
     categoryId: string,
-    filters: ListBillsQueryDto,
+    filters: BillsByCategoryQueryDto,
+    now: Date = new Date(),
   ): Promise<BillsByCategoryResponseDto> {
+    if (filters.date !== undefined && filters.period_type === undefined) {
+      throw new BadRequestException('date needs period_type');
+    }
     const base = listWhere(householdId, filters);
     const conn = this.em.getConnection();
     const category = await readCategoryRef(conn, householdId, categoryId);
     if (!category) throw new NotFoundException('Category not found');
 
-    const w = inCategory(base, categoryId);
-    const { page, limit, offset } = listPage(filters);
-    const source = this.exchangeRates.source;
-    const [count, total, rows] = await Promise.all([
-      countBills(conn, w),
-      readCategoryTotal(conn, { source, categoryId }, w),
-      readCategoryPage(
-        conn,
-        {
-          source,
-          categoryId,
-          itemTolerance: this.itemTolerance,
-          limit,
-          offset,
-        },
-        w,
-      ),
-    ]);
+    const period = filters.period_type
+      ? limitPeriod(householdId, filters.period_type, filters.date, now)
+      : undefined;
+    const range = period
+      ? periodRateRange(filters, period)
+      : listRateRange(filters);
+    const currency = range
+      ? await this.loadListRates(householdId, range, filters)
+      : category.household_currency;
+
+    const slice = period
+      ? targetLines(period, `category:${category.id}`)
+      : categoryLines(categoryId);
+    const list = await this.readSlice(
+      slice,
+      period ? inPeriod(base, period) : base,
+      filters,
+    );
 
     return {
-      data: rows.map((r) =>
+      data: list.rows.map((r) =>
         Object.assign(toListItem(r), {
-          category_amount: numberOrNull(r.category_amount),
+          category_amount: numberOrNull(r.slice_amount),
         }),
       ),
-      meta: pageMeta(count, page, limit),
+      meta: list.meta,
       category: {
         id: category.id,
         name: category.name,
         archived: category.archived,
       },
-      category_total: total.total,
-      household_currency: category.household_currency,
-      unconverted_lines: total.unconverted_lines,
+      ...(period && {
+        period_type: period.type,
+        start: period.start,
+        end: period.end,
+      }),
+      category_total: list.total.total,
+      household_currency: currency,
+      unconverted_lines: list.total.unconverted_lines,
     };
   }
 
@@ -350,41 +367,135 @@ export class BillCrudService {
     now: Date = new Date(),
   ): Promise<BillsOutsideLimitsResponseDto> {
     const base = listWhere(householdId, query);
-    const day = query.date ?? todayIsoDate(now);
-    const scope = {
+    const period = limitPeriod(householdId, query.period_type, query.date, now);
+    const currency = await this.loadListRates(
       householdId,
-      start: limitPeriodStart(query.period_type, day),
-      end: limitPeriodEnd(query.period_type, day),
-    };
-    const w = withOutsideLine(base, scope);
-    const { page, limit, offset } = listPage(query);
-    const conn = this.em.getConnection();
-    const source = this.exchangeRates.source;
-    const [count, total, rows, currency] = await Promise.all([
-      countBills(conn, w),
-      readOtherTotal(conn, { ...scope, source }, w),
-      readOtherPage(
-        conn,
-        { ...scope, source, itemTolerance: this.itemTolerance, limit, offset },
-        w,
-      ),
-      readHouseholdCurrency(conn, householdId),
-    ]);
+      periodRateRange(query, period),
+      query,
+    );
+    const slice = outsideLines(period);
+    const list = await this.readSlice(slice, inPeriod(base, period), query);
 
     return {
-      data: rows.map((r) =>
+      data: list.rows.map((r) =>
         Object.assign(toListItem(r), {
-          other_amount: numberOrNull(r.other_amount),
+          other_amount: numberOrNull(r.slice_amount),
         }),
       ),
-      meta: pageMeta(count, page, limit),
+      meta: list.meta,
       period_type: query.period_type,
-      start: scope.start,
-      end: scope.end,
-      other_total: total.total,
+      start: period.start,
+      end: period.end,
+      other_total: list.total.total,
       household_currency: currency,
-      unconverted_lines: total.unconverted_lines,
+      unconverted_lines: list.total.unconverted_lines,
     };
+  }
+
+  /**
+   * Confirmed bills of a limit period with a line counting against the
+   * group's limit (HAN-198), each whole with that contribution, and the
+   * total: the group's row of the limits report; with `category_id`, the row
+   * of the group's breakdown (`none`: lines without a category). 404 for a
+   * group not the household's or deleted, and a category not the household's.
+   */
+  async listBillsByGroup(
+    householdId: string,
+    groupId: string,
+    query: BillsByGroupQueryDto,
+    now: Date = new Date(),
+  ): Promise<BillsByGroupResponseDto> {
+    const base = listWhere(householdId, query);
+    const conn = this.em.getConnection();
+    const group = await readGroupRef(conn, householdId, groupId);
+    if (!group) throw new NotFoundException('Category group not found');
+    const categoryId = query.category_id;
+    const category =
+      categoryId && categoryId !== 'none'
+        ? await readCategoryRef(conn, householdId, categoryId)
+        : undefined;
+    if (categoryId && categoryId !== 'none' && !category) {
+      throw new NotFoundException('Category not found');
+    }
+
+    const period = limitPeriod(householdId, query.period_type, query.date, now);
+    const currency = await this.loadListRates(
+      householdId,
+      periodRateRange(query, period),
+      query,
+    );
+    // The ids read back, in the database's case: the rule compares text.
+    const lines = targetLines(period, `group:${group.id}`);
+    const slice = categoryId
+      ? andCategory(lines, category ? category.id : null)
+      : lines;
+    const list = await this.readSlice(slice, inPeriod(base, period), query);
+
+    return {
+      data: list.rows.map((r) =>
+        Object.assign(toListItem(r), {
+          group_amount: numberOrNull(r.slice_amount),
+        }),
+      ),
+      meta: list.meta,
+      group,
+      category: category
+        ? { id: category.id, name: category.name, archived: category.archived }
+        : null,
+      period_type: query.period_type,
+      start: period.start,
+      end: period.end,
+      group_total: list.total.total,
+      household_currency: currency,
+      unconverted_lines: list.total.unconverted_lines,
+    };
+  }
+
+  /** The page of bills of `w` with a line in the slice, and the slice total. */
+  private async readSlice(
+    slice: LineSlice,
+    w: ListWhere,
+    filters: ListBillsQueryDto,
+  ): Promise<{
+    rows: SlicePageRow[];
+    meta: PaginationMetaDto;
+    total: { total: number; unconverted_lines: number };
+  }> {
+    const conn = this.em.getConnection();
+    const sliced = inSlice(w, slice);
+    const { page, limit, offset } = listPage(filters);
+    const source = this.exchangeRates.source;
+    const [count, total, rows] = await Promise.all([
+      countBills(conn, sliced),
+      readSliceTotal(conn, { source }, slice, sliced),
+      readSlicePage(
+        conn,
+        { source, itemTolerance: this.itemTolerance, limit, offset },
+        slice,
+        sliced,
+      ),
+    ]);
+    return { rows, meta: pageMeta(count, page, limit), total };
+  }
+
+  /**
+   * Loads the missing rates of the list's bill days before it reads them, so
+   * its total matches the limits report even on a cold day (HAN-161).
+   * Returns the household currency.
+   */
+  private loadListRates(
+    householdId: string,
+    range: { start: string; end: string },
+    filters: ListBillsQueryDto,
+  ): Promise<Currency> {
+    return loadRateDays(
+      this.em.getConnection(),
+      this.exchangeRates,
+      householdId,
+      range.start,
+      range.end,
+      filters.currency,
+    );
   }
 
   async getBill(

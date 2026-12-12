@@ -70,6 +70,9 @@ import {
 import { Currency } from '../../types/currency.enum';
 import { BillListResponseDto } from './dto/bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
+import { BillsByCategoryQueryDto } from './dto/bills-by-category-query.dto';
+import { BillsByGroupQueryDto } from './dto/bills-by-group-query.dto';
+import { BillsByGroupResponseDto } from './dto/bills-by-group-response.dto';
 import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
 import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
 import {
@@ -87,6 +90,7 @@ import {
   ApiMoveBillsResponses,
   ApiListBillsResponses,
   ApiBillsByCategoryResponses,
+  ApiBillsByGroupResponses,
   ApiBillsOutsideLimitsResponses,
   ApiGetBillResponses,
   ApiUpdateBillResponses,
@@ -354,20 +358,35 @@ export class BillController {
   @Get('by-category/:categoryId')
   @ApiOperation({
     summary:
-      "List confirmed bills with a line in the category, each with the category's contribution, and the category total for the filters (same filters as GET /bills).",
+      "List confirmed bills with a line in the category, each with the category's contribution, and the category total for the filters (same filters as GET /bills). With period_type (and date), only the lines counting against the category's limit in that period: the total equals the limits report row. Groups and manual groups of lines are read as they are now, for past periods too.",
   })
   @ApiBillsByCategoryResponses()
   async listBillsByCategory(
     @CurrentUser() _user: AuthenticatedUser,
     @CurrentHousehold() ctx: HouseholdContext,
     @Param('categoryId', ParseUUIDPipe) categoryId: string,
-    @Query() query: ListBillsQueryDto,
+    @Query() query: BillsByCategoryQueryDto,
   ): Promise<BillsByCategoryResponseDto> {
     return this.billCrud.listBillsByCategory(
       ctx.householdId,
       categoryId,
       query,
     );
+  }
+
+  @Get('by-category-group/:groupId')
+  @ApiOperation({
+    summary:
+      "List confirmed bills of a limit period with a line counting against the group's limit, each with that contribution, and the total, equal to spent of the group's row in the limits report; with category_id ('none': lines without a category), equal to that row of the group's breakdown (same filters as GET /bills). Groups, manual groups of lines and the groups' categories are read as they are now, for past periods too.",
+  })
+  @ApiBillsByGroupResponses()
+  async listBillsByGroup(
+    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Query() query: BillsByGroupQueryDto,
+  ): Promise<BillsByGroupResponseDto> {
+    return this.billCrud.listBillsByGroup(ctx.householdId, groupId, query);
   }
 
   @Get('outside-limits')

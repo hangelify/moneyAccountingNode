@@ -6,6 +6,7 @@ import type { BillListItemDto } from './dto/bill-response.dto';
 import type { PaginationMetaDto } from './dto/bill-list-response.dto';
 import type { ListBillsQueryDto } from './dto/list-bills-query.dto';
 import { numberOrNull } from './bill-lines';
+import { addCalendarDays } from '../../common/utils/calendar-date';
 
 // The filters and row shape shared by the confirmed-bill lists: GET /bills
 // and GET /bills/by-category/:categoryId (HAN-149).
@@ -74,6 +75,34 @@ export function listWhere(
   }
 
   return { where: conditions.join(' AND '), params };
+}
+
+const dayAfter = (d: string | undefined): string | undefined =>
+  d && addCalendarDays(d, 1);
+
+/**
+ * The bill days `[start, end)` a list reads, for loading their rates first
+ * (HAN-161): `date_from` to `date_to` (inclusive); null when the list is
+ * open on either side.
+ */
+export function listRateRange(
+  filters: ListBillsQueryDto,
+): { start: string; end: string } | null {
+  const end = dayAfter(filters.date_to);
+  return filters.date_from && end ? { start: filters.date_from, end } : null;
+}
+
+/** As `listRateRange`, for a list framed by the period `[start, end)`. */
+export function periodRateRange(
+  filters: ListBillsQueryDto,
+  period: { start: string; end: string },
+): { start: string; end: string } {
+  const from = filters.date_from;
+  const to = dayAfter(filters.date_to);
+  return {
+    start: from && from > period.start ? from : period.start,
+    end: to && to < period.end ? to : period.end,
+  };
 }
 
 /** Page and offset of the list filters, with the defaults. */

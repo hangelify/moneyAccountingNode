@@ -31,6 +31,7 @@ import { BillDashboardResponseDto } from './bill-dashboard.dto';
 import { SpendingBreakdownResponseDto } from './spending-breakdown.dto';
 import { BillListResponseDto } from './bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './bills-by-category-response.dto';
+import { BillsByGroupResponseDto } from './bills-by-group-response.dto';
 import { BillsOutsideLimitsResponseDto } from './bills-outside-limits-response.dto';
 import { DuplicateSuggestionsResponseDto } from './bill-duplicates.dto';
 import { BillBatchResponseDto } from '../batch/dto/bill-batch-response.dto';
@@ -235,12 +236,39 @@ export const ApiBillsByCategoryResponses = (): ReturnType<
     ApiResponse({
       status: 400,
       description:
-        'categoryId is not a UUID, invalid filter parameters, or date_from is after date_to',
+        'categoryId is not a UUID, invalid filter parameters, date without period_type, or date_from is after date_to',
     }),
     ApiResponse({ status: 401, description: 'Unauthorized' }),
     ApiResponse({
       status: 404,
       description: 'The category is not in this household',
+    }),
+  );
+
+export const ApiBillsByGroupResponses = (): ReturnType<
+  typeof applyDecorators
+> =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      type: BillsByGroupResponseDto,
+      description:
+        "Paginated bills of the period with a line counting against the group's limit, each with that contribution, and the total over every page",
+    }),
+    ApiResponse({
+      status: 400,
+      description:
+        "groupId is not a UUID, period_type missing or invalid, category_id neither a UUID nor 'none', invalid date or filter parameters, or date_from is after date_to",
+    }),
+    ApiResponse({ status: 401, description: 'Unauthorized' }),
+    ApiResponse({
+      status: 403,
+      description: 'Not a member of the household',
+    }),
+    ApiResponse({
+      status: 404,
+      description:
+        'The group is not in this household or is deleted, or the category is not in this household',
     }),
   );
 

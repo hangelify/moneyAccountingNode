@@ -34,6 +34,8 @@ import {
   LIST_COLUMNS,
   type ListRow,
   listPage,
+  listRateRange,
+  periodRateRange,
   listWhere,
   pageMeta,
   toListItem,
@@ -91,6 +93,7 @@ import { ExchangeRateService } from '../exchange-rate';
 import {
   BillConversionService,
   householdConversionJoin,
+  loadRateDays,
 } from './household-conversion';
 import { BillListResponseDto } from './dto/bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
@@ -103,7 +106,7 @@ import {
   readSlicePage,
   readSliceTotal,
 } from './bill-slice.queries';
-import { readCategoryRef, readHouseholdCurrency } from './bill-slice-refs';
+import { readCategoryRef } from './bill-slice-refs';
 import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
 import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
 import {
@@ -299,6 +302,11 @@ export class BillCrudService {
     const category = await readCategoryRef(conn, householdId, categoryId);
     if (!category) throw new NotFoundException('Category not found');
 
+    const range = listRateRange(filters);
+    const currency = range
+      ? await this.loadListRates(householdId, range, filters)
+      : category.household_currency;
+
     const slice = categoryLines(categoryId);
     const w = inSlice(base, slice);
     const { page, limit, offset } = listPage(filters);
@@ -327,7 +335,7 @@ export class BillCrudService {
         archived: category.archived,
       },
       category_total: total.total,
-      household_currency: category.household_currency,
+      household_currency: currency,
       unconverted_lines: total.unconverted_lines,
     };
   }
@@ -349,12 +357,17 @@ export class BillCrudService {
       start: limitPeriodStart(query.period_type, day),
       end: limitPeriodEnd(query.period_type, day),
     };
+    const currency = await this.loadListRates(
+      householdId,
+      periodRateRange(query, scope),
+      query,
+    );
     const slice = outsideLines(scope);
     const w = inSlice(inPeriod(base, scope), slice);
     const { page, limit, offset } = listPage(query);
     const conn = this.em.getConnection();
     const source = this.exchangeRates.source;
-    const [count, total, rows, currency] = await Promise.all([
+    const [count, total, rows] = await Promise.all([
       countBills(conn, w),
       readSliceTotal(conn, { source }, slice, w),
       readSlicePage(
@@ -363,7 +376,6 @@ export class BillCrudService {
         slice,
         w,
       ),
-      readHouseholdCurrency(conn, householdId),
     ]);
 
     return {
@@ -380,6 +392,26 @@ export class BillCrudService {
       household_currency: currency,
       unconverted_lines: total.unconverted_lines,
     };
+  }
+
+  /**
+   * Loads the missing rates of the list's bill days before it reads them, so
+   * its total matches the limits report even on a cold day (HAN-161).
+   * Returns the household currency.
+   */
+  private loadListRates(
+    householdId: string,
+    range: { start: string; end: string },
+    filters: ListBillsQueryDto,
+  ): Promise<Currency> {
+    return loadRateDays(
+      this.em.getConnection(),
+      this.exchangeRates,
+      householdId,
+      range.start,
+      range.end,
+      filters.currency,
+    );
   }
 
   async getBill(

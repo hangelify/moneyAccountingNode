@@ -25,6 +25,12 @@ const SOURCE = 'TEST-BOL';
 const RATES: Record<string, Record<string, number>> = {
   '2026-10-01': { EUR: 20.0, USD: 18.0 },
 };
+// A day saved by the provider but not loaded up front: a list must load it
+// itself before reading (HAN-161).
+const COLD_RATES: Record<string, Record<string, number>> = {
+  '2026-06-20': { EUR: 20.0, USD: 18.0 },
+};
+const PUBLISHED = { ...RATES, ...COLD_RATES };
 
 const { MONTHLY, QUARTERLY } = LimitPeriodType;
 
@@ -55,6 +61,7 @@ describe('bills outside limits (PostgreSQL)', () => {
     o8: '',
     g1: '',
     foreign: '',
+    cold: '',
   };
 
   const sql = <T = unknown>(
@@ -126,14 +133,16 @@ describe('bills outside limits (PostgreSQL)', () => {
     const provider = new StubProvider(SOURCE);
     provider.answer = (date) =>
       Promise.resolve(
-        RATES[date]
+        PUBLISHED[date]
           ? {
               date,
-              rates: Object.entries(RATES[date]).map(([currency, rate]) => ({
-                currency,
-                rate,
-                nominal: 1,
-              })),
+              rates: Object.entries(PUBLISHED[date]).map(
+                ([currency, rate]) => ({
+                  currency,
+                  rate,
+                  nominal: 1,
+                }),
+              ),
             }
           : null,
       );
@@ -193,6 +202,7 @@ describe('bills outside limits (PostgreSQL)', () => {
     b.o7 = await bill('2026-10-11', [[home, 4]], { deleted: true });
     b.o8 = await bill('2026-11-01', [[null, 3]]);
     b.g1 = await bill('2026-12-10', [[gifts, 6]]);
+    b.cold = await bill('2026-06-20', [[null, 18]], { currency: 'USD' });
     b.foreign = await bill('2026-10-12', [[null, 5]], {
       householdId: otherHid,
     });
@@ -361,6 +371,13 @@ describe('bills outside limits (PostgreSQL)', () => {
     expect(ids(r)).toEqual([b.o2]);
     expect(r.meta).toEqual({ total: 3, page: 2, limit: 1, total_pages: 3 });
     expect(r.other_total).toBe(57.5);
+  });
+
+  it('loads a missing rate before reading (HAN-161)', async () => {
+    const r = await list({ date: '2026-06-20' });
+    expect(r.data.find((x) => x.id === b.cold)?.other_amount).toBe(16.2);
+    expect(r.other_total).toBe(16.2);
+    expect(r.unconverted_lines).toBe(0);
   });
 
   it('ignores another household', async () => {

@@ -24,6 +24,12 @@ const SOURCE = 'TEST-BBC';
 const RATES: Record<string, Record<string, number>> = {
   '2026-10-01': { EUR: 20.0, USD: 18.0 },
 };
+// A day saved by the provider but not loaded up front: a list must load it
+// itself before reading (HAN-161).
+const COLD_RATES: Record<string, Record<string, number>> = {
+  '2026-06-20': { EUR: 20.0, USD: 18.0 },
+};
+const PUBLISHED = { ...RATES, ...COLD_RATES };
 
 /** `[category, amount, sub-category?]`. */
 type Line = [string, number, string?];
@@ -39,7 +45,16 @@ describe('bills by category (PostgreSQL)', () => {
   let food = '';
   let home = '';
   let otherFood = '';
-  const b = { b1: '', b2: '', b3: '', b4: '', b5: '', b6: '', b7: '' };
+  const b = {
+    b1: '',
+    b2: '',
+    b3: '',
+    b4: '',
+    b5: '',
+    b6: '',
+    b7: '',
+    cold: '',
+  };
 
   const sql = <T = unknown>(
     query: string,
@@ -95,14 +110,16 @@ describe('bills by category (PostgreSQL)', () => {
     const provider = new StubProvider(SOURCE);
     provider.answer = (date) =>
       Promise.resolve(
-        RATES[date]
+        PUBLISHED[date]
           ? {
               date,
-              rates: Object.entries(RATES[date]).map(([currency, rate]) => ({
-                currency,
-                rate,
-                nominal: 1,
-              })),
+              rates: Object.entries(PUBLISHED[date]).map(
+                ([currency, rate]) => ({
+                  currency,
+                  rate,
+                  nominal: 1,
+                }),
+              ),
             }
           : null,
       );
@@ -155,6 +172,7 @@ describe('bills by category (PostgreSQL)', () => {
     b.b5 = await bill('2026-11-02', [[food, 7]]);
     b.b6 = await bill('2026-10-23', [[food, 9]], { duplicateOf: b.b2 });
     b.b7 = await bill('2026-10-24', [[food, 4]], { deleted: true });
+    b.cold = await bill('2026-06-20', [[food, 18]], { currency: 'USD' });
   });
 
   afterAll(async () => {
@@ -273,6 +291,13 @@ describe('bills by category (PostgreSQL)', () => {
     const r = await list(OCTOBER, snacks);
     expect(r.category_total).toBe(0.1);
     expect(r.data[0]?.category_amount).toBe(0.09);
+  });
+
+  it('loads a missing rate before reading (HAN-161)', async () => {
+    const r = await list({ date_from: '2026-06-20', date_to: '2026-06-20' });
+    expect(r.data.find((x) => x.id === b.cold)?.category_amount).toBe(16.2);
+    expect(r.category_total).toBe(16.2);
+    expect(r.unconverted_lines).toBe(0);
   });
 
   it("rejects another household's category", async () => {

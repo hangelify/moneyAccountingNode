@@ -26,16 +26,3 @@ export async function readCategoryRef(
   )) as CategoryRefRow[];
   return rows[0];
 }
-
-export async function readHouseholdCurrency(
-  conn: Connection,
-  householdId: string,
-): Promise<Currency> {
-  const rows = (await conn.execute(
-    `SELECT currency FROM households WHERE id = ?`,
-    [householdId],
-  )) as { currency: Currency }[];
-  const row = rows[0];
-  if (!row) throw new Error(`Household ${householdId} not found`);
-  return row.currency;
-}

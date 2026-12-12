@@ -813,7 +813,8 @@ export class BillCrudService {
         bill.status = BillStatus.CONFIRMED;
       }
       await em.flush();
-
+      // A kept draft line's manual group is a bare reference.
+      await em.populate(bscEntities, [...LINE_REFS]);
       return { bill, dto: this.toDetailDto(bill, bscEntities) };
     });
     await this.warmRate(householdId, confirmed.bill);

@@ -291,6 +291,38 @@ describe('Bill line group on writes (e2e)', () => {
     expect(names).toEqual([{ raw_name: 'Pets HAN201' }]);
   });
 
+  it('confirm without group_id answers the kept manual group in full', async () => {
+    const { id: billId } = await draft();
+    const [draftLine] = await sql(
+      `select id from bill_sub_categories where bill_id = ?`,
+      [billId],
+    );
+    const lineId = draftLine?.['id'];
+    await http('put', `/bills/${billId}`)
+      .send({
+        total_amount: 1,
+        items: items({
+          id: lineId,
+          sub_category_id: dairy.subId,
+          group_id: pets,
+        }),
+      })
+      .expect(200);
+
+    const res = await http('post', `/bills/${billId}/confirm`)
+      .send({
+        bill_date: '2026-05-07',
+        total_amount: 1,
+        items: items({ id: lineId, sub_category_id: dairy.subId }),
+      })
+      .expect(200);
+    expect(firstLine(res.body as BillDetailResponseDto).group).toEqual({
+      id: pets,
+      name: 'Pets HAN201',
+      manual: true,
+    });
+  });
+
   it('the same group on several lines is accepted', async () => {
     const bill = await created(
       { sub_category_id: dairy.subId, group_id: pets },

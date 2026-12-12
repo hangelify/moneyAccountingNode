@@ -65,6 +65,7 @@ function makeService() {
     persist: jest.fn().mockReturnThis(),
     flush: jest.fn().mockResolvedValue(undefined),
     find: jest.fn().mockResolvedValue([]),
+    populate: jest.fn().mockResolvedValue([]),
     findOne: jest.fn(),
     remove: jest.fn().mockReturnThis(),
     getReference: jest.fn().mockReturnValue({}),

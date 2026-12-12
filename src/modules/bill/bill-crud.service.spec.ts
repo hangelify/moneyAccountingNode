@@ -65,6 +65,7 @@ function makeService() {
     persist: jest.fn().mockReturnThis(),
     flush: jest.fn().mockResolvedValue(undefined),
     find: jest.fn().mockResolvedValue([]),
+    populate: jest.fn().mockResolvedValue([]),
     findOne: jest.fn(),
     remove: jest.fn().mockReturnThis(),
     getReference: jest.fn().mockReturnValue({}),
@@ -624,6 +625,7 @@ describe('BillCrudService', () => {
       const { service, subCategoryRepo, em } = makeService();
       const bill = {
         id: billId,
+        household: { id: householdId },
         status: BillStatus.DRAFT,
         amount: 9.99,
         bill_date: '2026-05-19',
@@ -663,6 +665,7 @@ describe('BillCrudService', () => {
       const { service, em, duplicates } = makeService();
       const bill = {
         id: billId,
+        household: { id: householdId },
         status: BillStatus.DRAFT,
         amount: 9.99,
         bill_date: '2026-05-19',
@@ -743,6 +746,7 @@ describe('BillCrudService', () => {
             final_price: 28.2,
             sub_category: null,
             category: null,
+            group: null,
             category_confidence: 0.34,
             category_reasoning: undefined,
           },
@@ -791,6 +795,7 @@ describe('BillCrudService', () => {
               category_name: 'Meat & Fish',
             },
             category: null,
+            group: null,
             category_confidence: 0.95,
             category_reasoning: '"Carnaciori" are sausages.',
           },
@@ -823,6 +828,7 @@ describe('BillCrudService', () => {
         final_price: 1,
         sub_category: { id, name: id, category_name: 'x' },
         category: null,
+        group: null,
         category_confidence: 0.9,
       });
 
@@ -870,6 +876,7 @@ describe('BillCrudService', () => {
             final_price: 1,
             sub_category: { id: 'foreign-id', name: 'x', category_name: 'x' },
             category: null,
+            group: null,
             category_confidence: 0.9,
           },
         ],
@@ -895,6 +902,7 @@ describe('BillCrudService', () => {
         final_price,
         sub_category: { id: 'milk-id', name: 'milk', category_name: 'Dairy' },
         category: null,
+        group: null,
         category_confidence: 0.96,
         category_reasoning: 'milk',
       });
@@ -950,6 +958,7 @@ describe('BillCrudService', () => {
               category_name: 'Dairy',
             },
             category: null,
+            group: null,
             category_confidence: 0.96,
             category_reasoning: 'milk',
           },
@@ -962,6 +971,7 @@ describe('BillCrudService', () => {
             final_price: 72.5,
             sub_category: null,
             category: null,
+            group: null,
             category_confidence: 0.1,
             category_reasoning: undefined,
           },
@@ -995,6 +1005,7 @@ describe('BillCrudService', () => {
         final_price: 1.2,
         sub_category: null,
         category: null,
+        group: null,
         category_confidence: 0.5,
       };
       const base: ParsedBillResponseDto = {

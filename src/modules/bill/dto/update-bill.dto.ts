@@ -140,4 +140,14 @@ export class UpdateBillDto {
   @Length(1, 255)
   @IsOptional()
   note?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description: `${LINE_SHORTCUT} Manual group of the line; null resets it to the category's group.`,
+  })
+  @ValidateIf((o: UpdateBillDto) => o.group_id !== null)
+  @IsUUID()
+  @IsOptional()
+  group_id?: string | null;
 }

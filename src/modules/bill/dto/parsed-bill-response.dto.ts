@@ -26,6 +26,23 @@ export class CategoryRefDto {
   name!: string;
 }
 
+export class LineGroupRefDto {
+  @ApiProperty({
+    format: 'uuid',
+    example: '00000000-0000-0000-0000-000000000003',
+  })
+  id!: string;
+
+  @ApiProperty({ example: 'Groceries' })
+  name!: string;
+
+  @ApiProperty({
+    description:
+      "true: the group was picked for this line by hand; false: the group of the line's category",
+  })
+  manual!: boolean;
+}
+
 export class ParsedBillItemResponseDto {
   @ApiPropertyOptional({
     format: 'uuid',
@@ -62,6 +79,14 @@ export class ParsedBillItemResponseDto {
       "The line's category, set with or without a sub-category; null when the line has none. Ignored when saving a draft: the category follows the sub-category",
   })
   category!: CategoryRefDto | null;
+
+  @ApiProperty({
+    type: LineGroupRefDto,
+    nullable: true,
+    description:
+      "The line's group: its manual group, else its category's group; null with neither. Ignored when saving a draft",
+  })
+  group!: LineGroupRefDto | null;
 
   @ApiProperty({ minimum: 0, maximum: 1, example: 0.94 })
   category_confidence!: number;

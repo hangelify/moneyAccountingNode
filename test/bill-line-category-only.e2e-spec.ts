@@ -94,6 +94,7 @@ describe('Bill line with a category and no sub-category (e2e)', () => {
           final_price: 1,
           sub_category: { id, name: 'x', category_name: 'x' },
           category: null,
+          group: null,
           category_confidence: 0.9,
         })),
       }),
@@ -177,7 +178,7 @@ describe('Bill line with a category and no sub-category (e2e)', () => {
     it('rejects a line with neither', async () => {
       const res = await createBill([{}]).expect(400);
       expect(JSON.stringify(res.body)).toContain(
-        'Send sub_category_id, category_id or both',
+        'Send sub_category_id, category_id, group_id or a combination',
       );
     });
 

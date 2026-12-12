@@ -336,4 +336,74 @@ describe('Bill line group on writes (e2e)', () => {
       false,
     );
   });
+  describe('line shortcut', () => {
+    const shortcut = (
+      billId: string,
+      body: Record<string, unknown>,
+    ): request.Test => http('put', `/bills/${billId}`).send(body);
+
+    it('sets a manual group on a one-line manual bill', async () => {
+      const bill = await created({ sub_category_id: dairy.subId });
+      const res = await shortcut(bill.id, { group_id: pets }).expect(200);
+      expect(firstLine(res.body as BillDetailResponseDto).group).toEqual({
+        id: pets,
+        name: 'Pets HAN201',
+        manual: true,
+      });
+    });
+
+    it('group_id null resets the group', async () => {
+      const bill = await created({
+        sub_category_id: dairy.subId,
+        group_id: pets,
+      });
+      const res = await shortcut(bill.id, { group_id: null }).expect(200);
+      expect(firstLine(res.body as BillDetailResponseDto).group).toEqual({
+        id: food,
+        name: 'Food HAN201',
+        manual: false,
+      });
+      expect(await storedGroup(firstLine(bill).id)).toBeNull();
+    });
+
+    it('a category change alone keeps the manual group', async () => {
+      const bill = await created({
+        sub_category_id: dairy.subId,
+        group_id: pets,
+      });
+      const res = await shortcut(bill.id, { category_id: bakery }).expect(200);
+      expect(firstLine(res.body as BillDetailResponseDto).group?.id).toBe(pets);
+    });
+
+    it('group_id with items is rejected', async () => {
+      const bill = await created({ sub_category_id: dairy.subId });
+      const res = await http('put', `/bills/${bill.id}`)
+        .send({
+          group_id: pets,
+          total_amount: 1,
+          items: items({
+            id: firstLine(bill).id,
+            sub_category_id: dairy.subId,
+          }),
+        })
+        .expect(400);
+      expect(JSON.stringify(res.body)).toContain('group_id');
+    });
+
+    it('group_id on a bill with two lines is rejected', async () => {
+      const bill = await created(
+        { sub_category_id: dairy.subId },
+        { category_id: bakery },
+      );
+      await shortcut(bill.id, { group_id: pets }).expect(400);
+    });
+
+    it('a foreign group is rejected', async () => {
+      const other = await registerUser(app, 'line-group-shortcut-other');
+      const foreign = await seedGroup(other.householdId, 'Foreign HAN201');
+      const bill = await created({ sub_category_id: dairy.subId });
+      await shortcut(bill.id, { group_id: foreign.id }).expect(400);
+      expect(await storedGroup(firstLine(bill).id)).toBeNull();
+    });
+  });
 });

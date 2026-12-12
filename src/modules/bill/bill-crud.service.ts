@@ -486,7 +486,7 @@ export class BillCrudService {
     if (dto.items) {
       if (hasLineShortcut(dto)) {
         throw new BadRequestException(
-          'Send either items or category_id, sub_category_id and note, not both',
+          'Send either items or category_id, sub_category_id, group_id and note, not both',
         );
       }
       this.checkLineIds(dto.items);
@@ -504,11 +504,15 @@ export class BillCrudService {
     dto: UpdateBillDto,
     found: LineCategories | undefined,
   ): Promise<BillSubCategory[]> {
+    // Before the lines: the order a group delete takes its locks in.
+    const groups = found
+      ? await lockLineGroups(em, bill.household.id, [dto])
+      : new Map<string, CategoryGroup>();
     const lines = await em.find(BillSubCategory, { bill: bill.id });
     const [only] = lines;
     if (found && hasLineShortcut(dto)) {
       checkLineShortcut(bill, lines);
-      if (only) applyLineShortcut(only, dto, found);
+      if (only) applyLineShortcut(only, dto, found, groups);
     }
     return lines;
   }

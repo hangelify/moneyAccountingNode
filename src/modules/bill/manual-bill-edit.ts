@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { Bill } from '../../entities/bill.entity';
 import { BillSubCategory } from '../../entities/bill-sub-category.entity';
+import type { CategoryGroup } from '../../entities/category-group.entity';
 import { BillSource } from '../../types/bill-source.enum';
 import {
   assignLineCategory,
@@ -8,6 +9,7 @@ import {
   type LineCategories,
 } from './bill-lines';
 import { isAmountMismatch } from './bill-totals';
+import { applyLineGroup } from './line-groups';
 import { UpdateBillDto } from './dto/update-bill.dto';
 
 /**
@@ -29,6 +31,7 @@ export function hasLineShortcut(dto: UpdateBillDto): boolean {
   return (
     dto.category_id !== undefined ||
     dto.sub_category_id !== undefined ||
+    dto.group_id !== undefined ||
     dto.note !== undefined
   );
 }
@@ -37,12 +40,12 @@ export function hasLineShortcut(dto: UpdateBillDto): boolean {
 export function checkLineShortcut(bill: Bill, lines: BillSubCategory[]): void {
   if (bill.source !== BillSource.MANUAL) {
     throw new BadRequestException(
-      'category_id, sub_category_id and note edit a manual bill only; send items',
+      'category_id, sub_category_id, group_id and note edit a manual bill only; send items',
     );
   }
   if (lines.length !== 1) {
     throw new BadRequestException(
-      'category_id, sub_category_id and note edit a bill with one line only; send items',
+      'category_id, sub_category_id, group_id and note edit a bill with one line only; send items',
     );
   }
 }
@@ -50,12 +53,13 @@ export function checkLineShortcut(bill: Bill, lines: BillSubCategory[]): void {
 /**
  * Applies the shortcut fields to `line`. `found` holds what the fields name
  * (loaded with `findLineCategories`, which rejects a sub-category outside
- * `category_id`).
+ * `category_id`), `groups` the group `group_id` names (`lockLineGroups`).
  */
 export function applyLineShortcut(
   line: BillSubCategory,
   dto: UpdateBillDto,
   found: LineCategories,
+  groups: Map<string, CategoryGroup>,
 ): void {
   const before = `${line.sub_category?.id ?? ''}/${line.category?.id ?? ''}`;
   const { subCat, category } = lineCategoryOf(
@@ -75,6 +79,7 @@ export function applyLineShortcut(
     line.category_confidence = null;
     line.category_reasoning = null;
   }
+  applyLineGroup(line, dto.group_id, groups);
   if (dto.note !== undefined) line.raw_name = dto.note;
 }
 

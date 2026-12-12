@@ -116,6 +116,65 @@ describe('GET /households/:hid/bills/outside-limits (e2e)', () => {
     expect(body.end).toBe(report.end);
   });
 
+  // HAN-196: lines whose limit is a group count in neither total.
+  it("with groups the total still equals the report's other_spent", async () => {
+    const u = await registerUser(app, 'outside-limits-groups');
+    const as = (r: request.Test): request.Test =>
+      r.set('Authorization', auth(u));
+    const group = async (name: string): Promise<string> => {
+      const res = await as(
+        http().post(`/households/${u.householdId}/category-groups`),
+      )
+        .send({ name })
+        .expect(201);
+      const id = (res.body as { id: string }).id;
+      await as(
+        http().post(
+          `/households/${u.householdId}/category-limits/groups/${id}`,
+        ),
+      )
+        .send({ period_type: 'MONTHLY', amount: 400 })
+        .expect(201);
+      return id;
+    };
+    const bakery = await group('Bakery HAN-196');
+    const pets = await group('Pets HAN-196');
+    const bread = await category(u, 'Bread HAN-196');
+    const toys = await category(u, 'Toys HAN-196');
+    await as(
+      http().put(
+        `/households/${u.householdId}/category-groups/${bakery}/categories`,
+      ),
+    )
+      .send({ category_ids: [bread] })
+      .expect(200);
+    await as(http().post(`/households/${u.householdId}/bills`))
+      .send({
+        bill_date: todayIsoDate(),
+        currency: 'EUR',
+        total_amount: 20,
+        items: [
+          { category_id: bread, product_count: 1, amount: 10 },
+          { category_id: toys, group_id: pets, product_count: 1, amount: 7 },
+          { category_id: toys, product_count: 1, amount: 3 },
+        ],
+      })
+      .expect(201);
+
+    const report = (
+      await as(
+        http().get(
+          `/households/${u.householdId}/category-limits/report?period_type=MONTHLY`,
+        ),
+      ).expect(200)
+    ).body as LimitReportDto;
+    const body = (
+      await outside('period_type=MONTHLY', u, u.householdId).expect(200)
+    ).body as OutsideBody;
+    expect(body.other_total).toBe(3);
+    expect(report.other_spent).toBe(3);
+  });
+
   it.each([
     ['no period_type', ''],
     ['an unknown period_type', 'period_type=WEEKLY'],

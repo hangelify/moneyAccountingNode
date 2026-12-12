@@ -109,7 +109,6 @@ export class LimitReportService {
       baseLimits,
       spent,
       stops: limits.stops,
-      limitedCategoryIds: limits.limitedCategoryIds,
       unconverted,
     });
   }

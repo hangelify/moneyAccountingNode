@@ -688,7 +688,6 @@ describe('limits report (PostgreSQL)', () => {
         readLimits(tx, hid, { start: '2026-11-01', end: '2026-12-01' }),
       );
     expect(read.stops).toEqual([]);
-    expect([...read.limitedCategoryIds]).toEqual([food]);
   });
 
   it('archived category with a limit in force is listed', async () => {
@@ -1382,6 +1381,125 @@ describe('limits report (PostgreSQL)', () => {
         limit_amount: 100,
         carries_to: { period_type: MONTHLY, period_start: '2026-11-01' },
       });
+    });
+  });
+
+  // Which limit a line counts against (HAN-196): the report keeps lines whose
+  // limit is a group out of category rows and out of other_spent.
+  describe('the line rule (HAN-196)', () => {
+    async function group(hid: string): Promise<string> {
+      const id = randomUUID();
+      await sql(
+        'insert into category_groups (id, name, household_id) values (?, ?, ?)',
+        [id, id, hid],
+      );
+      return id;
+    }
+
+    async function groupLimit(
+      hid: string,
+      groupId: string,
+      [from, to]: [string, string | null],
+    ): Promise<void> {
+      await sql(
+        `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from, effective_to)
+         values (?, ?, 'MONTHLY', 400, 'EUR', ?, ?)`,
+        [hid, groupId, from, to],
+      );
+    }
+
+    const manual = (
+      lineId: string | undefined,
+      groupId: string,
+    ): Promise<unknown> =>
+      sql('update bill_sub_categories set group_id = ? where id = ?', [
+        groupId,
+        defined(lineId),
+      ]);
+
+    it('a line with a limited manual group leaves the row of its category', async () => {
+      const hid = await household();
+      const food = await category(hid);
+      const pets = await group(hid);
+      await groupLimit(hid, pets, ['2026-09-01', null]);
+      await limit(food, MONTHLY, 100, '2026-11-01');
+      const b = await bill(hid, '2026-11-10', [
+        [food, 30],
+        [food, 20],
+      ]);
+      await manual(b.lines[1], pets);
+
+      const r = await report(hid, MONTHLY, '2026-11-15');
+      expect(row(r, food).spent).toBe(30);
+      expect(r.other_spent).toBe(0);
+    });
+
+    it('a line of a category in a limited group is not in other_spent', async () => {
+      const hid = await household();
+      const bread = await category(hid);
+      const groceries = await group(hid);
+      await sql('update categories set group_id = ? where id = ?', [
+        groceries,
+        bread,
+      ]);
+      await groupLimit(hid, groceries, ['2026-09-01', null]);
+      await bill(hid, '2026-11-10', [
+        [bread, 15],
+        [null, 4],
+      ]);
+
+      const r = await report(hid, MONTHLY, '2026-11-15');
+      expect(r.categories).toEqual([]);
+      expect(r.other_spent).toBe(4);
+    });
+
+    it('a manual group without a limit keeps the line in its category', async () => {
+      const hid = await household();
+      const food = await category(hid);
+      const pets = await group(hid);
+      await limit(food, MONTHLY, 100, '2026-11-01');
+      const b = await bill(hid, '2026-11-10', [[food, 25]]);
+      await manual(b.lines[0], pets);
+
+      expect(row(await report(hid, MONTHLY, '2026-11-15'), food).spent).toBe(
+        25,
+      );
+    });
+
+    it.each([
+      { petsFrom: '2026-10-01', carried: 60 },
+      { petsFrom: '2026-09-01', carried: 100 },
+    ])(
+      'a past chain period counts by the limits of that period (Pets from $petsFrom)',
+      async ({ petsFrom, carried }) => {
+        const hid = await household();
+        const food = await category(hid);
+        const pets = await group(hid);
+        await limit(food, MONTHLY, 100, '2026-09-01');
+        await groupLimit(hid, pets, [petsFrom, null]);
+        const b = await bill(hid, '2026-09-10', [[food, 40]]);
+        await manual(b.lines[0], pets);
+
+        const r = await report(hid, MONTHLY, '2026-10-15');
+        expect(row(r, food)).toMatchObject({ carried_in: carried, spent: 0 });
+      },
+    );
+
+    it('a quarterly report counts a manual group limited in one month of the quarter', async () => {
+      const hid = await household();
+      const food = await category(hid);
+      const pets = await group(hid);
+      await limit(food, QUARTERLY, 300, '2026-10-01');
+      await groupLimit(hid, pets, ['2026-11-01', '2026-12-01']);
+      const b = await bill(hid, '2026-10-10', [
+        [food, 50],
+        [food, 20],
+      ]);
+      await manual(b.lines[0], pets);
+
+      const r = await report(hid, QUARTERLY, '2026-10-15');
+      expect(row(r, food).spent).toBe(20);
+      expect(r.other_spent).toBe(0);
     });
   });
 });

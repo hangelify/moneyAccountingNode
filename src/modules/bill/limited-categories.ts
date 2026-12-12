@@ -9,25 +9,6 @@ export interface SqlFragment {
 }
 
 /**
- * `SELECT category_id` of the household's categories with a limit version of
- * any period type overlapping `[start, end)`; rows may repeat. Limits of
- * groups have no category and are left out until HAN-196 counts them.
- */
-export function limitedCategoryIdsSql(
-  householdId: string,
-  range: { start: string; end: string },
-): SqlFragment {
-  return {
-    sql: `SELECT category_id
-          FROM   category_limits
-          WHERE  household_id = ? AND category_id IS NOT NULL
-            AND  effective_from < ?
-            AND  (effective_to IS NULL OR effective_to > ?)`,
-    params: [householdId, range.end, range.start],
-  };
-}
-
-/**
  * `EXISTS` a limit version of the household on `column` = `value` (both
  * code, never input) overlapping `[p.p_from, p.p_to)`, of any period type.
  */

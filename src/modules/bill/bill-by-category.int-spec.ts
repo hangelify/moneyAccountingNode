@@ -379,6 +379,14 @@ describe('bills by category (PostgreSQL)', () => {
       });
     });
 
+    it('takes a category id in upper case', async () => {
+      const r = await crud.listBillsByCategory(gh, gFood.toUpperCase(), {
+        period_type: MONTHLY,
+        date: '2026-10-15',
+      });
+      expect(r.category_total).toBe(30);
+    });
+
     it('without a period still lists every line of the category', async () => {
       const r = await listP({});
       expect(r.category_total).toBe(47);

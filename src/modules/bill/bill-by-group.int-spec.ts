@@ -330,6 +330,12 @@ describe('bills of a group (PostgreSQL)', () => {
     ).toBe(9);
   });
 
+  it('takes a group id in upper case', async () => {
+    const r = await list({}, g.groceries.toUpperCase());
+    expect(r.group_total).toBe(28.14);
+    expect(r.group.id).toBe(g.groceries);
+  });
+
   it('the next period is apart', async () => {
     expect((await list({ date: '2026-11-15' })).group_total).toBe(6);
   });

@@ -325,7 +325,7 @@ export class BillCrudService {
       : category.household_currency;
 
     const slice = period
-      ? targetLines(period, `category:${categoryId}`)
+      ? targetLines(period, `category:${category.id}`)
       : categoryLines(categoryId);
     const list = await this.readSlice(
       slice,
@@ -424,7 +424,8 @@ export class BillCrudService {
       periodRateRange(query, period),
       query,
     );
-    const lines = targetLines(period, `group:${groupId}`);
+    // The ids read back, in the database's case: the rule compares text.
+    const lines = targetLines(period, `group:${group.id}`);
     const slice = categoryId
       ? andCategory(lines, category ? category.id : null)
       : lines;

@@ -40,6 +40,11 @@ export interface ReportTargetInfo {
  */
 export interface SpentRow {
   target: LimitTarget | null;
+  /** Category of the lines; null for lines without one. */
+  category_id: string | null;
+  category_name: string | null;
+  /** True when the category is deleted. */
+  category_archived: boolean;
   bucket: string;
   /** Period type the bucket is a period of. */
   period_type: LimitPeriodType;

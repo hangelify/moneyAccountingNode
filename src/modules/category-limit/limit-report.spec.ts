@@ -182,6 +182,9 @@ describe('buildLimitReport', () => {
     unconverted_lines = 0,
   ): SpentRow => ({
     target: categoryTarget(category_id),
+    category_id,
+    category_name: null,
+    category_archived: false,
     bucket: `2026-${String(month).padStart(2, '0')}-01`,
     period_type: MONTHLY,
     total,
@@ -772,6 +775,9 @@ describe('buildLimitReport across types', () => {
     category_id: string | null = 'food',
   ): SpentRow => ({
     target: categoryTarget(category_id),
+    category_id,
+    category_name: null,
+    category_archived: false,
     bucket,
     period_type,
     total,

@@ -163,8 +163,10 @@ export async function convertBaseLimits(
  * Converted spending per (limit target, category, sub-category, period of
  * `type`) in `[start, end)`, rounded per sub-category as the spending
  * breakdown does, with the number of lines that had no rate. The target of a
- * line is that of its own period of `type` (HAN-196). Each row is tagged with
- * `type`.
+ * line is that of its own period of `type` (HAN-196). Lines are summed first
+ * by what the target depends on (period, manual group, category), so the
+ * rule runs once per sum, not per line (HAN-197); rounding stays outside.
+ * Each row is tagged with `type`.
  */
 export async function fetchSpent(
   tx: EntityManager,
@@ -172,10 +174,10 @@ export async function fetchSpent(
   range: { start: string; end: string },
 ): Promise<SpentRow[]> {
   const bucket = BUCKET[scope.type];
-  const target = lineTargetSql('l', scope.householdId, {
-    from: { sql: bucket, params: [] },
+  const target = lineTargetSql('s', scope.householdId, {
+    from: { sql: 's.bucket', params: [] },
     to: {
-      sql: `(${bucket} + interval '${PERIOD_LENGTH[scope.type]}')::date`,
+      sql: `(s.bucket + interval '${PERIOD_LENGTH[scope.type]}')::date`,
       params: [],
     },
   });
@@ -184,18 +186,27 @@ export async function fetchSpent(
   >(
     tx,
     `SELECT ${target.sql} AS target,
-            ${bucket}::text AS bucket,
-            COALESCE(ROUND(SUM(l.amount * fx.factor), 2), 0)::text AS total,
-            (COUNT(*) FILTER (WHERE fx.factor IS NULL))::int AS unconverted_lines
-     FROM   bills b
-     ${householdConversionJoin('b')}
-     JOIN   bill_sub_categories l ON l.bill_id = b.id
-     WHERE  b.household_id = ?
-       AND  b.status = 'confirmed'
-       AND  b.deleted_at IS NULL
-       AND  b.bill_date >= ?
-       AND  b.bill_date <  ?
-     GROUP  BY 1, l.category_id, l.sub_category_id, ${bucket}`,
+            s.category_id, c.name AS category_name,
+            (c.deleted_at IS NOT NULL) AS category_archived,
+            s.bucket::text AS bucket,
+            COALESCE(ROUND(SUM(s.raw), 2), 0)::text AS total,
+            SUM(s.unconverted)::int AS unconverted_lines
+     FROM  (SELECT ${bucket} AS bucket, l.group_id, l.category_id,
+                   l.sub_category_id,
+                   SUM(l.amount * fx.factor) AS raw,
+                   COUNT(*) FILTER (WHERE fx.factor IS NULL) AS unconverted
+            FROM   bills b
+            ${householdConversionJoin('b')}
+            JOIN   bill_sub_categories l ON l.bill_id = b.id
+            WHERE  b.household_id = ?
+              AND  b.status = 'confirmed'
+              AND  b.deleted_at IS NULL
+              AND  b.bill_date >= ?
+              AND  b.bill_date <  ?
+            GROUP  BY 1, 2, 3, 4) s
+     LEFT JOIN categories c ON c.id = s.category_id
+     GROUP  BY 1, s.category_id, s.sub_category_id, s.bucket,
+               c.name, c.deleted_at`,
     [
       ...target.params,
       scope.source,

@@ -1453,6 +1453,29 @@ describe('limits report (PostgreSQL)', () => {
       expect(r.other_spent).toBe(4);
     });
 
+    it('rounds once per sub-category when its lines have different manual groups', async () => {
+      // 0.08 MDL = 0.004 EUR a line: rounded together 0.008 → 0.01, rounded
+      // apart 0.00 + 0.00.
+      const hid = await household();
+      const food = await category(hid);
+      const pets = await group(hid);
+      await limit(food, MONTHLY, 100, '2026-11-01');
+      const b = await bill(
+        hid,
+        '2026-11-13',
+        [
+          [food, 0.08],
+          [food, 0.08],
+        ],
+        { currency: 'MDL' },
+      );
+      await manual(b.lines[1], pets);
+
+      expect(row(await report(hid, MONTHLY, '2026-11-15'), food).spent).toBe(
+        0.01,
+      );
+    });
+
     it('a manual group without a limit keeps the line in its category', async () => {
       const hid = await household();
       const food = await category(hid);

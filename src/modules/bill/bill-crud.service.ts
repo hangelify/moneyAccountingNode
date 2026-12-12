@@ -95,20 +95,17 @@ import {
 import { BillListResponseDto } from './dto/bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
 import {
+  categoryLines,
   countBills,
-  inCategory,
-  readCategoryPage,
-  readCategoryRef,
-  readCategoryTotal,
-} from './bill-by-category.queries';
+  inPeriod,
+  inSlice,
+  outsideLines,
+  readSlicePage,
+  readSliceTotal,
+} from './bill-slice.queries';
+import { readCategoryRef, readHouseholdCurrency } from './bill-slice-refs';
 import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
 import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
-import {
-  readHouseholdCurrency,
-  readOtherPage,
-  readOtherTotal,
-  withOutsideLine,
-} from './bill-outside-limits.queries';
 import {
   limitPeriodEnd,
   limitPeriodStart,
@@ -302,21 +299,17 @@ export class BillCrudService {
     const category = await readCategoryRef(conn, householdId, categoryId);
     if (!category) throw new NotFoundException('Category not found');
 
-    const w = inCategory(base, categoryId);
+    const slice = categoryLines(categoryId);
+    const w = inSlice(base, slice);
     const { page, limit, offset } = listPage(filters);
     const source = this.exchangeRates.source;
     const [count, total, rows] = await Promise.all([
       countBills(conn, w),
-      readCategoryTotal(conn, { source, categoryId }, w),
-      readCategoryPage(
+      readSliceTotal(conn, { source }, slice, w),
+      readSlicePage(
         conn,
-        {
-          source,
-          categoryId,
-          itemTolerance: this.itemTolerance,
-          limit,
-          offset,
-        },
+        { source, itemTolerance: this.itemTolerance, limit, offset },
+        slice,
         w,
       ),
     ]);
@@ -324,7 +317,7 @@ export class BillCrudService {
     return {
       data: rows.map((r) =>
         Object.assign(toListItem(r), {
-          category_amount: numberOrNull(r.category_amount),
+          category_amount: numberOrNull(r.slice_amount),
         }),
       ),
       meta: pageMeta(count, page, limit),
@@ -356,16 +349,18 @@ export class BillCrudService {
       start: limitPeriodStart(query.period_type, day),
       end: limitPeriodEnd(query.period_type, day),
     };
-    const w = withOutsideLine(base, scope);
+    const slice = outsideLines(scope);
+    const w = inSlice(inPeriod(base, scope), slice);
     const { page, limit, offset } = listPage(query);
     const conn = this.em.getConnection();
     const source = this.exchangeRates.source;
     const [count, total, rows, currency] = await Promise.all([
       countBills(conn, w),
-      readOtherTotal(conn, { ...scope, source }, w),
-      readOtherPage(
+      readSliceTotal(conn, { source }, slice, w),
+      readSlicePage(
         conn,
-        { ...scope, source, itemTolerance: this.itemTolerance, limit, offset },
+        { source, itemTolerance: this.itemTolerance, limit, offset },
+        slice,
         w,
       ),
       readHouseholdCurrency(conn, householdId),
@@ -374,7 +369,7 @@ export class BillCrudService {
     return {
       data: rows.map((r) =>
         Object.assign(toListItem(r), {
-          other_amount: numberOrNull(r.other_amount),
+          other_amount: numberOrNull(r.slice_amount),
         }),
       ),
       meta: pageMeta(count, page, limit),

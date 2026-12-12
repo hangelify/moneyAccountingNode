@@ -150,6 +150,17 @@ export class BillMoveService {
     ids: string[],
   ): Promise<RemappedLine[]> {
     const marketOf = await this.targetMarkets(em, target, ids);
+    // Deleting a group locks it FOR UPDATE, then clears its lines: either it
+    // is done and the group is no longer live here, or it waits for this move
+    // and clears the moved lines too.
+    await execRows(
+      em,
+      `SELECT id FROM category_groups
+       WHERE  household_id = ? AND deleted_at IS NULL
+       ORDER  BY id
+       FOR    KEY SHARE`,
+      [target],
+    );
     const lines = await this.remapLines(em, target, ids);
     await execRows(
       em,
@@ -233,6 +244,8 @@ export class BillMoveService {
    * Points the lines of the bills at the target's categories: the pair of
    * the same names, else the category of that name without a sub-category,
    * else none. Source names match even when deleted; target ones only live.
+   * A group picked by hand follows by name in the same way; without a match
+   * the line goes back to its category's group (null).
    * The self-join `prev` keeps the old ids visible to RETURNING.
    */
   private remapLines(
@@ -248,6 +261,7 @@ export class BillMoveService {
       `UPDATE bill_sub_categories bsc
        SET    category_id         = tc.id,
               sub_category_id     = tsc.id,
+              group_id            = tg.id,
               category_confidence = CASE WHEN ${lost} THEN NULL ELSE bsc.category_confidence END,
               category_reasoning  = CASE WHEN ${lost} THEN NULL ELSE bsc.category_reasoning END
        FROM   bill_sub_categories prev
@@ -257,9 +271,12 @@ export class BillMoveService {
                                    AND lower(tc.name) = lower(sc.name)
        LEFT JOIN sub_categories tsc ON tsc.category_id = tc.id AND tsc.deleted_at IS NULL
                                    AND lower(tsc.name) = lower(ssc.name)
+       LEFT JOIN category_groups sg ON sg.id = prev.group_id
+       LEFT JOIN category_groups tg ON tg.household_id = ? AND tg.deleted_at IS NULL
+                                   AND lower(tg.name) = lower(sg.name)
        WHERE  bsc.id = prev.id AND prev.bill_id = ANY(?::uuid[])
        RETURNING bsc.bill_id, ${lostSub} AS lost_sub, ${lostCat} AS lost_cat`,
-      [target, uuids(ids)],
+      [target, target, uuids(ids)],
     );
   }
 }

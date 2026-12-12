@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../src/mikro-orm.config';
 import { Migration20261210120002_AddCategoriesGroupIdIndex } from '../src/migrations/Migration20261210120002_AddCategoriesGroupIdIndex';
+import { Migration20261211140002_AddBillLineGroupIdIndex } from '../src/migrations/Migration20261211140002_AddBillLineGroupIdIndex';
 
-// category_groups and categories.group_id (HAN-190): the database enforces
-// the group name rules and the template key, and keeps categories when their
-// group goes. Each test runs in a transaction that is rolled back.
+// category_groups, categories.group_id (HAN-190) and a bill line's own group
+// (HAN-199): the database enforces the group name rules and the template key,
+// and keeps categories and lines when their group goes. Each test runs in a transaction that is rolled back.
 describe('category groups schema (PostgreSQL)', () => {
   let orm: MikroORM;
   let trx: Awaited<
@@ -174,6 +175,43 @@ describe('category groups schema (PostgreSQL)', () => {
     expect(row.group_id).toBeNull();
   });
 
+  const insertLine = `insert into bill_sub_categories (id, bill_id, raw_name, amount, group_id)
+     values (?, ?, 'item', 1, ?)`;
+
+  const bill = async (householdId: string): Promise<string> => {
+    const id = randomUUID();
+    await sql(
+      `insert into bills (id, household_id, bill_date, amount, status)
+       values (?, ?, '2026-11-01', 1, 'confirmed')`,
+      [id, householdId],
+    );
+    return id;
+  };
+
+  it("clears a bill line's group_id when the group is deleted", async () => {
+    const hid = await household();
+    const groupId = await group(hid, 'Pets');
+    const lineId = randomUUID();
+    await sql(insertLine, [lineId, await bill(hid), groupId]);
+
+    await sql('delete from category_groups where id = ?', [groupId]);
+
+    expect(
+      await sql('select group_id from bill_sub_categories where id = ?', [
+        lineId,
+      ]),
+    ).toEqual([{ group_id: null }]);
+  });
+
+  it("rejects a bill line's group that does not exist", async () => {
+    const billId = await bill(await household());
+
+    const err = await failure(insertLine, [randomUUID(), billId, randomUUID()]);
+
+    expect(err.code).toBe('23503');
+    expect(err.message).toContain('bill_sub_categories_group_id_fkey');
+  });
+
   it('deletes the groups of a deleted household', async () => {
     const hid = await household();
     await group(hid, 'Groceries');
@@ -187,16 +225,20 @@ describe('category groups schema (PostgreSQL)', () => {
     expect(row.n).toBe(0);
   });
 
-  it('has a validated categories_group_id_fkey', async () => {
-    const rows = (await sql(
-      `select convalidated from pg_constraint where conname = 'categories_group_id_fkey'`,
-    )) as { convalidated: boolean }[];
-    expect(rows).toEqual([{ convalidated: true }]);
-  });
+  it.each(['categories_group_id_fkey', 'bill_sub_categories_group_id_fkey'])(
+    'has a validated %s',
+    async (name) => {
+      const rows = (await sql(
+        `select convalidated from pg_constraint where conname = ?`,
+        [name],
+      )) as { convalidated: boolean }[];
+      expect(rows).toEqual([{ convalidated: true }]);
+    },
+  );
 });
 
-// The index migration runs outside any transaction (HAN-190).
-describe('categories.group_id index migration (PostgreSQL)', () => {
+// The index migrations run outside any transaction (HAN-190, HAN-199).
+describe('group_id index migrations (PostgreSQL)', () => {
   let orm: MikroORM;
 
   beforeAll(async () => {
@@ -211,15 +253,22 @@ describe('categories.group_id index migration (PostgreSQL)', () => {
   // same name; `if not exists` alone would keep it. The migration drops it
   // first, so a rerun ends with one valid index. Outside any transaction:
   // concurrent builds cannot run in one.
-  it('replaces an INVALID index left by a failed run', async () => {
+  it.each([
+    [
+      'categories_group_id_index',
+      Migration20261210120002_AddCategoriesGroupIdIndex,
+    ],
+    [
+      'bill_sub_categories_group_id_partial_index',
+      Migration20261211140002_AddBillLineGroupIdIndex,
+    ],
+  ])('replaces an INVALID %s left by a failed run', async (name, Index) => {
     const conn = orm.em.getConnection();
     await conn.execute(
-      `update pg_index set indisvalid = false where indexrelid = 'categories_group_id_index'::regclass`,
+      `update pg_index set indisvalid = false where indexrelid = ?::regclass`,
+      [name],
     );
-    const migration = new Migration20261210120002_AddCategoriesGroupIdIndex(
-      orm.em.getDriver(),
-      orm.config,
-    );
+    const migration = new Index(orm.em.getDriver(), orm.config);
     migration.up();
     for (const query of migration.getQueries()) {
       await conn.execute(query);
@@ -231,7 +280,7 @@ describe('categories.group_id index migration (PostgreSQL)', () => {
       .getConnection()
       .execute<
         { indisvalid: boolean }[]
-      >(`select i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = 'categories_group_id_index'`);
+      >(`select i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = ?`, [name]);
     expect(rows).toEqual([{ indisvalid: true }]);
   });
 });

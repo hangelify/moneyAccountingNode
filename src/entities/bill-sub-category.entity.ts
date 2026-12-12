@@ -8,6 +8,7 @@ import {
 import { BaseEntity } from './base.entity';
 import { Bill } from './bill.entity';
 import { Category } from './category.entity';
+import { CategoryGroup } from './category-group.entity';
 import { SubCategory } from './sub-category.entity';
 
 @Entity({ tableName: 'bill_sub_categories' })
@@ -22,6 +23,12 @@ import { SubCategory } from './sub-category.entity';
   expression:
     'create index "bill_sub_categories_sub_category_id_partial_index" on "bill_sub_categories" ("sub_category_id") where "sub_category_id" is not null',
 })
+// Partial: few lines have a group of their own.
+@Index({
+  name: 'bill_sub_categories_group_id_partial_index',
+  expression:
+    'create index "bill_sub_categories_group_id_partial_index" on "bill_sub_categories" ("group_id") where "group_id" is not null',
+})
 export class BillSubCategory extends BaseEntity {
   @ManyToOne(() => Bill, { nullable: false, deleteRule: 'cascade' })
   @Index()
@@ -33,6 +40,19 @@ export class BillSubCategory extends BaseEntity {
   // The line's category; for a line with a sub-category, the sub-category's.
   @ManyToOne(() => Category, { nullable: true, deleteRule: 'restrict' })
   category?: Rel<Category> | null;
+
+  /**
+   * A group the user picked for this line by hand (HAN-199); null = the group
+   * of the line's category.
+   */
+  @ManyToOne(() => CategoryGroup, {
+    nullable: true,
+    fieldName: 'group_id',
+    deleteRule: 'set null',
+    updateRule: 'no action',
+    foreignKeyName: 'bill_sub_categories_group_id_fkey',
+  })
+  group?: Rel<CategoryGroup> | null;
 
   @Property({ type: 'varchar', length: 255, nullable: false })
   raw_name!: string;

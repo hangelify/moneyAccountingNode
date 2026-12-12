@@ -155,6 +155,10 @@ describe('chainPeriods', () => {
   });
 });
 
+/** The target of a line counting against the category; null = "other". */
+const categoryTarget = (category_id: string | null): SpentRow['target'] =>
+  category_id === null ? null : { type: 'category', id: category_id };
+
 describe('buildLimitReport', () => {
   const spent = (
     month: number,
@@ -162,7 +166,7 @@ describe('buildLimitReport', () => {
     category_id: string | null = 'food',
     unconverted_lines = 0,
   ): SpentRow => ({
-    category_id,
+    target: categoryTarget(category_id),
     bucket: `2026-${String(month).padStart(2, '0')}-01`,
     period_type: MONTHLY,
     total,
@@ -172,7 +176,7 @@ describe('buildLimitReport', () => {
   /** Food spends exactly its limit in every earlier month the rows skip. */
   const withHistory = (rows: SpentRow[]): SpentRow[] => {
     const named = new Set(
-      rows.filter((r) => r.category_id === 'food').map((r) => r.bucket),
+      rows.filter((r) => r.target?.id === 'food').map((r) => r.bucket),
     );
     const balanced = months(1, 9)
       .filter((m) => !named.has(m))
@@ -198,7 +202,6 @@ describe('buildLimitReport', () => {
       ]),
       baseLimits,
       stops,
-      limitedCategoryIds: new Set(['food']),
       unconverted: [],
       ...over,
       spent: withHistory(over.spent ?? []),
@@ -402,10 +405,9 @@ describe('buildLimitReport', () => {
   it('counts other spending', () => {
     const report = buildLimitReport(
       input({
-        limitedCategoryIds: new Set(['food', 'travel']),
         spent: [
           spent(10, '12', null),
-          spent(10, '8', 'clothes'),
+          spent(10, '8', null),
           spent(10, '50', 'travel'),
           spent(9, '99', null),
         ],
@@ -413,6 +415,19 @@ describe('buildLimitReport', () => {
     );
     expect(report.other_spent).toBe(20);
     expect(report.categories.map((c) => c.category_id)).toEqual(['food']);
+  });
+
+  it('a spent row with a group target counts neither in a category nor in other_spent', () => {
+    const report = buildLimitReport(
+      input({
+        spent: [
+          spent(10, '20'),
+          { ...spent(10, '15'), target: { type: 'group', id: 'food' } },
+        ],
+      }),
+    );
+    expect(report.categories[0]?.spent).toBe(20);
+    expect(report.other_spent).toBe(0);
   });
 
   it('totals only convertible limits', () => {
@@ -428,7 +443,6 @@ describe('buildLimitReport', () => {
           ['rent', { category_id: 'rent', name: 'Rent', archived: true }],
         ]),
         baseLimits: base,
-        limitedCategoryIds: new Set(['food', 'rent']),
         spent: [spent(9, '90'), spent(10, '20'), spent(10, '300', 'rent')],
       }),
     );
@@ -683,7 +697,7 @@ describe('buildLimitReport across types', () => {
     total: string,
     category_id: string | null = 'food',
   ): SpentRow => ({
-    category_id,
+    target: categoryTarget(category_id),
     bucket,
     period_type,
     total,
@@ -710,7 +724,6 @@ describe('buildLimitReport across types', () => {
       ...spent,
     ],
     stops: [],
-    limitedCategoryIds: new Set(['food']),
     unconverted: [],
   });
 
@@ -741,8 +754,8 @@ describe('buildLimitReport across types', () => {
   it('other_spent counts buckets of the report type only', () => {
     const report = buildLimitReport(
       quarterInput([
-        row(MONTHLY, Q_START, '7', 'clothes'),
-        row(QUARTERLY, Q_START, '20', 'clothes'),
+        row(MONTHLY, Q_START, '7', null),
+        row(QUARTERLY, Q_START, '20', null),
       ]),
     );
     expect(report.other_spent).toBe(20);

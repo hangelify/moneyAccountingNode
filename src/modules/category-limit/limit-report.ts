@@ -1,6 +1,7 @@
 import { Currency } from '../../types/currency.enum';
 import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import type { UnconvertedDto } from '../bill';
+import type { LimitTarget } from './limit-target';
 import {
   byCategoryId,
   type CarryStop,
@@ -27,9 +28,12 @@ export interface ReportCategoryInfo {
   archived: boolean;
 }
 
-/** One aggregate row: spending of a (category, sub-category, period) bucket. */
+/**
+ * One aggregate row: spending of a (limit target, category, sub-category,
+ * period) bucket; `target` null = "other spending".
+ */
 export interface SpentRow {
-  category_id: string | null;
+  target: LimitTarget | null;
   bucket: string;
   /** Period type the bucket is a period of. */
   period_type: LimitPeriodType;
@@ -52,8 +56,6 @@ export interface LimitReportInput {
   /** Buckets of every chain type in `[chainStart, end)`. */
   spent: SpentRow[];
   stops: CarryStop[];
-  /** Categories with a version of any type overlapping `[start, end)`. */
-  limitedCategoryIds: Set<string>;
   unconverted: UnconvertedDto[];
 }
 
@@ -110,12 +112,15 @@ interface PeriodFact {
 
 const NO_FACT: PeriodFact = { spent: 0, unconverted: 0 };
 
-/** Spending in cents and unconverted lines per `periodKey` of a bucket. */
+/**
+ * Spending in cents and unconverted lines per `periodKey` of a bucket, of the
+ * lines counting against a category limit.
+ */
 function periodFacts(rows: SpentRow[]): Map<string, PeriodFact> {
   const facts = new Map<string, PeriodFact>();
   for (const row of rows) {
-    if (row.category_id === null) continue;
-    const k = periodKey(row.category_id, row.period_type, row.bucket);
+    if (row.target?.type !== 'category') continue;
+    const k = periodKey(row.target.id, row.period_type, row.bucket);
     const fact = facts.get(k) ?? { spent: 0, unconverted: 0 };
     fact.spent += toCents(row.total);
     fact.unconverted += row.unconverted_lines;
@@ -240,15 +245,14 @@ function totalOf(rows: LimitReportCategory[]): LimitReportTotal {
   };
 }
 
-/** Spending in `start` without a category or of categories without any limit. */
+/** Spending in `start` of lines with no limit to count against. */
 function otherSpent(input: LimitReportInput): number {
   const cents = input.spent
     .filter(
       (r) =>
         r.period_type === input.type &&
         r.bucket === input.start &&
-        (r.category_id === null ||
-          !input.limitedCategoryIds.has(r.category_id)),
+        r.target === null,
     )
     .reduce((acc, r) => acc + toCents(r.total), 0);
   return fromCents(cents);

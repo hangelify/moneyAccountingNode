@@ -4,9 +4,10 @@ import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import {
   currencyFactorLateral,
   householdConversionJoin,
-  limitedCategoryIdsSql,
+  lineTargetSql,
 } from '../bill';
 import type { CarryStop, ReportVersion, SpentRow } from './limit-report';
+import type { LimitTarget } from './limit-target';
 
 // SQL reads of the limits report (HAN-25), each in the caller's transaction.
 
@@ -21,6 +22,14 @@ const BUCKET: Record<LimitPeriodType, string> = {
                     CASE WHEN extract(month from b.bill_date) <= 6 THEN 1 ELSE 7 END, 1)`,
 };
 
+/** Length of a period of the type, as an SQL interval literal. */
+const PERIOD_LENGTH: Record<LimitPeriodType, string> = {
+  [LimitPeriodType.MONTHLY]: '1 month',
+  [LimitPeriodType.QUARTERLY]: '3 months',
+  [LimitPeriodType.SEMI_ANNUAL]: '6 months',
+  [LimitPeriodType.YEARLY]: '1 year',
+};
+
 export interface VersionRow extends ReportVersion {
   name: string;
   archived: boolean;
@@ -30,7 +39,6 @@ export interface VersionRow extends ReportVersion {
 export interface Limits {
   versions: VersionRow[];
   stops: CarryStop[];
-  limitedCategoryIds: Set<string>;
 }
 
 /** A base limit to convert: one chain period of a foreign-currency version. */
@@ -57,9 +65,8 @@ const pgArray = (values: string[]): string =>
 
 /**
  * Versions of all types starting on or before `end` with their category (the
- * one starting on `end` gives `carries_to`), the "do not carry over" marks of
- * all types up to `start`, and the categories with a version of any type
- * overlapping `[start, end)`. Limits and marks of groups are left out until
+ * one starting on `end` gives `carries_to`) and the "do not carry over" marks
+ * of all types up to `start`. Limits and marks of groups are left out until
  * HAN-197 reports them.
  */
 export async function readLimits(
@@ -87,17 +94,15 @@ export async function readLimits(
        AND  period_start <= ?`,
     [householdId, start],
   );
-  const limitedSql = limitedCategoryIdsSql(householdId, { start, end });
-  const limited = await query<{ category_id: string }>(
-    tx,
-    `SELECT DISTINCT category_id FROM (${limitedSql.sql}) l`,
-    limitedSql.params,
-  );
-  return {
-    versions,
-    stops,
-    limitedCategoryIds: new Set(limited.map((r) => r.category_id)),
-  };
+  return { versions, stops };
+}
+
+/** The limit target of a `lineTargetSql` key; null for "other". */
+function parseTargetKey(key: string | null): LimitTarget | null {
+  if (key === null) return null;
+  const [type, id] = key.split(':');
+  if ((type === 'category' || type === 'group') && id) return { type, id };
+  throw new Error(`Unknown limit target ${key}`);
 }
 
 /** The household currency, read in the transaction of `tx`. */
@@ -142,9 +147,11 @@ export async function convertBaseLimits(
 }
 
 /**
- * Converted spending per (category, sub-category, period of `type`) in
- * `[start, end)`, rounded per group as the spending breakdown does, with the
- * number of lines that had no rate. Each row is tagged with `type`.
+ * Converted spending per (limit target, category, sub-category, period of
+ * `type`) in `[start, end)`, rounded per sub-category as the spending
+ * breakdown does, with the number of lines that had no rate. The target of a
+ * line is that of its own period of `type` (HAN-196). Each row is tagged with
+ * `type`.
  */
 export async function fetchSpent(
   tx: EntityManager,
@@ -152,9 +159,18 @@ export async function fetchSpent(
   range: { start: string; end: string },
 ): Promise<SpentRow[]> {
   const bucket = BUCKET[scope.type];
-  const rows = await query<Omit<SpentRow, 'period_type'>>(
+  const target = lineTargetSql('l', scope.householdId, {
+    from: { sql: bucket, params: [] },
+    to: {
+      sql: `(${bucket} + interval '${PERIOD_LENGTH[scope.type]}')::date`,
+      params: [],
+    },
+  });
+  const rows = await query<
+    Omit<SpentRow, 'period_type' | 'target'> & { target: string | null }
+  >(
     tx,
-    `SELECT l.category_id,
+    `SELECT ${target.sql} AS target,
             ${bucket}::text AS bucket,
             COALESCE(ROUND(SUM(l.amount * fx.factor), 2), 0)::text AS total,
             (COUNT(*) FILTER (WHERE fx.factor IS NULL))::int AS unconverted_lines
@@ -166,8 +182,19 @@ export async function fetchSpent(
        AND  b.deleted_at IS NULL
        AND  b.bill_date >= ?
        AND  b.bill_date <  ?
-     GROUP  BY l.category_id, l.sub_category_id, ${bucket}`,
-    [scope.source, scope.source, scope.householdId, range.start, range.end],
+     GROUP  BY 1, l.category_id, l.sub_category_id, ${bucket}`,
+    [
+      ...target.params,
+      scope.source,
+      scope.source,
+      scope.householdId,
+      range.start,
+      range.end,
+    ],
   );
-  return rows.map((r) => ({ ...r, period_type: scope.type }));
+  return rows.map((r) => ({
+    ...r,
+    target: parseTargetKey(r.target),
+    period_type: scope.type,
+  }));
 }

@@ -70,6 +70,7 @@ import {
 import { Currency } from '../../types/currency.enum';
 import { BillListResponseDto } from './dto/bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
+import { BillsByCategoryQueryDto } from './dto/bills-by-category-query.dto';
 import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
 import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
 import {
@@ -354,14 +355,14 @@ export class BillController {
   @Get('by-category/:categoryId')
   @ApiOperation({
     summary:
-      "List confirmed bills with a line in the category, each with the category's contribution, and the category total for the filters (same filters as GET /bills).",
+      "List confirmed bills with a line in the category, each with the category's contribution, and the category total for the filters (same filters as GET /bills). With period_type (and date), only the lines counting against the category's limit in that period: the total equals the limits report row. Groups and manual groups of lines are read as they are now, for past periods too.",
   })
   @ApiBillsByCategoryResponses()
   async listBillsByCategory(
     @CurrentUser() _user: AuthenticatedUser,
     @CurrentHousehold() ctx: HouseholdContext,
     @Param('categoryId', ParseUUIDPipe) categoryId: string,
-    @Query() query: ListBillsQueryDto,
+    @Query() query: BillsByCategoryQueryDto,
   ): Promise<BillsByCategoryResponseDto> {
     return this.billCrud.listBillsByCategory(
       ctx.householdId,

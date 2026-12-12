@@ -1,4 +1,10 @@
 import type { Connection } from '@mikro-orm/core';
+import { todayIsoDate } from '../../common/utils/calendar-date';
+import {
+  limitPeriodEnd,
+  limitPeriodStart,
+} from '../../common/utils/period-range';
+import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import { LIST_COLUMNS, type ListRow, type ListWhere } from './bill-list-query';
 import { householdConversionJoin } from './household-conversion';
 import {
@@ -17,6 +23,22 @@ export interface LinePeriod {
   householdId: string;
   start: string;
   end: string;
+}
+
+/** The limit period of `type` holding `date` (default: today, UTC). */
+export function limitPeriod(
+  householdId: string,
+  type: LimitPeriodType,
+  date: string | undefined,
+  now: Date,
+): LinePeriod & { type: LimitPeriodType } {
+  const day = date ?? todayIsoDate(now);
+  return {
+    householdId,
+    type,
+    start: limitPeriodStart(type, day),
+    end: limitPeriodEnd(type, day),
+  };
 }
 
 /** A predicate on the bill line aliased `line` (a code alias, never input). */

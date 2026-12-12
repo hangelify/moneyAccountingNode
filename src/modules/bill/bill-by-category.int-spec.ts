@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/core';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { MikroOrmModule } from '@mikro-orm/nestjs';
 import { Test } from '@nestjs/testing';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
@@ -11,10 +11,12 @@ import { ExchangeRateModule } from '../exchange-rate/exchange-rate.module';
 import { EXCHANGE_RATE_PROVIDER, ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';
+import { LimitPeriodType } from '../../types/limit-period-type.enum';
 import { BillCrudService } from './bill-crud.service';
 import { BillDuplicatesService } from './bill-duplicates.service';
 import { BillConversionService } from './household-conversion';
 import type { ListBillsQueryDto } from './dto/list-bills-query.dto';
+import type { BillsByCategoryQueryDto } from './dto/bills-by-category-query.dto';
 import type { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
 
 jest.setTimeout(60_000);
@@ -77,6 +79,7 @@ describe('bills by category (PostgreSQL)', () => {
       currency?: string;
       duplicateOf?: string;
       deleted?: boolean;
+      householdId?: string;
     } = {},
   ): Promise<string> {
     const id = randomUUID();
@@ -86,7 +89,7 @@ describe('bills by category (PostgreSQL)', () => {
        values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
-        hid,
+        opts.householdId ?? hid,
         userId,
         day,
         lines.reduce((s, [, amount]) => s + amount, 0),
@@ -310,5 +313,82 @@ describe('bills by category (PostgreSQL)', () => {
     await expect(list(OCTOBER, randomUUID())).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  describe('with a limit period (HAN-198)', () => {
+    const gh = randomUUID();
+    const { MONTHLY } = LimitPeriodType;
+    let gFood = '';
+    const listP = (
+      q: BillsByCategoryQueryDto,
+    ): Promise<BillsByCategoryResponseDto> =>
+      crud.listBillsByCategory(gh, gFood, q);
+
+    beforeAll(async () => {
+      await sql(
+        `insert into households (id, name, created_by, currency) values (?, 'Bbc', ?, 'EUR')`,
+        [gh, userId],
+      );
+      gFood = await category(gh, 'Food');
+      const pets = randomUUID();
+      await sql(
+        `insert into category_groups (id, household_id, name) values (?, ?, 'Pets')`,
+        [pets, gh],
+      );
+      for (const [column, id] of [
+        ['category_id', gFood],
+        ['group_id', pets],
+      ] as const) {
+        await sql(
+          `insert into category_limits (household_id, ${column}, period_type, amount, currency, effective_from)
+           values (?, ?, 'MONTHLY', 100, 'EUR', '2026-09-01')`,
+          [gh, id],
+        );
+      }
+      await bill('2026-10-05', [[gFood, 30]], { householdId: gh });
+      const manual = await bill('2026-10-06', [[gFood, 12]], {
+        householdId: gh,
+      });
+      await sql(
+        'update bill_sub_categories set group_id = ? where bill_id = ?',
+        [pets, manual],
+      );
+      await bill('2026-11-02', [[gFood, 5]], { householdId: gh });
+    });
+
+    afterAll(async () => {
+      await sql('delete from category_limits where household_id = ?', [gh]);
+      await sql(
+        `delete from bill_sub_categories where bill_id in (select id from bills where household_id = ?)`,
+        [gh],
+      );
+      await sql('delete from bills where household_id = ?', [gh]);
+      await sql('delete from categories where household_id = ?', [gh]);
+      await sql('delete from category_groups where household_id = ?', [gh]);
+      await sql('delete from households where id = ?', [gh]);
+    });
+
+    it('with a period lists only lines counting against the category', async () => {
+      const r = await listP({ period_type: MONTHLY, date: '2026-10-15' });
+      expect(r.category_total).toBe(30);
+      expect(r.data).toHaveLength(1);
+      expect(r).toMatchObject({
+        period_type: MONTHLY,
+        start: '2026-10-01',
+        end: '2026-11-01',
+      });
+    });
+
+    it('without a period still lists every line of the category', async () => {
+      const r = await listP({});
+      expect(r.category_total).toBe(47);
+      expect(r).not.toHaveProperty('period_type');
+    });
+
+    it('rejects date without period_type', async () => {
+      await expect(listP({ date: '2026-10-15' })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
   });
 });

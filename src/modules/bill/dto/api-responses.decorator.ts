@@ -235,7 +235,7 @@ export const ApiBillsByCategoryResponses = (): ReturnType<
     ApiResponse({
       status: 400,
       description:
-        'categoryId is not a UUID, invalid filter parameters, or date_from is after date_to',
+        'categoryId is not a UUID, invalid filter parameters, date without period_type, or date_from is after date_to',
     }),
     ApiResponse({ status: 401, description: 'Unauthorized' }),
     ApiResponse({

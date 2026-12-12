@@ -98,7 +98,7 @@ export async function readLimits(
 }
 
 /** The limit target of a `lineTargetSql` key; null for "other". */
-export function parseTargetKey(key: string | null): LimitTarget | null {
+function parseTargetKey(key: string | null): LimitTarget | null {
   if (key === null) return null;
   const [type, id] = key.split(':');
   if ((type === 'category' || type === 'group') && id) return { type, id };

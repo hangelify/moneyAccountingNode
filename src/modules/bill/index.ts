@@ -31,4 +31,3 @@ export {
 } from './household-conversion';
 export { UnconvertedDto } from './dto/household-conversion.dto';
 export { lineTargetSql } from './limited-categories';
-export type { SqlFragment } from './limited-categories';

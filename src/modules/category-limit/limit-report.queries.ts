@@ -63,11 +63,16 @@ const query = <T>(
 const pgArray = (values: string[]): string =>
   '{' + values.map((v) => '"' + v + '"').join(',') + '}';
 
+/** `'group:<id>'` when `group_id` of `alias` is set, else `'category:<id>'`. */
+const targetKeySql = (alias: string): string =>
+  `CASE WHEN ${alias}.group_id IS NOT NULL THEN 'group:' || ${alias}.group_id
+        ELSE 'category:' || ${alias}.category_id END`;
+
 /**
- * Versions of all types starting on or before `end` with their category (the
- * one starting on `end` gives `carries_to`) and the "do not carry over" marks
- * of all types up to `start`. Limits and marks of groups are left out until
- * HAN-197 reports them.
+ * Versions of all types starting on or before `end` with the name of their
+ * category or group (the one starting on `end` gives `carries_to`), and the
+ * "do not carry over" marks of all types up to `start`. Limits of deleted
+ * groups are left out: the report never shows those groups (HAN-197).
  */
 export async function readLimits(
   tx: EntityManager,
@@ -75,39 +80,40 @@ export async function readLimits(
   range: { start: string; end: string },
 ): Promise<Limits> {
   const { start, end } = range;
-  const versions = await query<
-    Omit<VersionRow, 'target'> & { category_id: string }
-  >(
+  const versions = await query<Omit<VersionRow, 'target'> & { target: string }>(
     tx,
-    `SELECT cl.id, cl.category_id, cl.amount::text AS amount, cl.currency,
+    `SELECT cl.id, ${targetKeySql('cl')} AS target,
+            cl.amount::text AS amount, cl.currency,
             cl.effective_from::text AS effective_from,
             cl.effective_to::text AS effective_to, cl.period_type,
-            c.name, (c.deleted_at IS NOT NULL) AS archived
+            coalesce(c.name, g.name) AS name,
+            (c.deleted_at IS NOT NULL) AS archived
      FROM   category_limits cl
-     JOIN   categories c ON c.id = cl.category_id
-     WHERE  cl.household_id = ? AND cl.effective_from <= ?`,
+     LEFT   JOIN categories c ON c.id = cl.category_id
+     LEFT   JOIN category_groups g ON g.id = cl.group_id
+     WHERE  cl.household_id = ? AND cl.effective_from <= ?
+       AND  (cl.group_id IS NULL OR g.deleted_at IS NULL)`,
     [householdId, end],
   );
-  const stops = await query<
-    Omit<CarryStop, 'target'> & { category_id: string }
-  >(
+  const stops = await query<Omit<CarryStop, 'target'> & { target: string }>(
     tx,
-    `SELECT category_id, period_start::text AS period_start, period_type
-     FROM   category_limit_carry_stops
-     WHERE  household_id = ? AND category_id IS NOT NULL
-       AND  period_start <= ?`,
+    `SELECT ${targetKeySql('s')} AS target,
+            s.period_start::text AS period_start, s.period_type
+     FROM   category_limit_carry_stops s
+     WHERE  s.household_id = ? AND s.period_start <= ?`,
     [householdId, start],
   );
   return {
-    versions: versions.map(({ category_id, ...v }) => ({
-      ...v,
-      target: { type: 'category', id: category_id },
-    })),
-    stops: stops.map(({ category_id, ...s }) => ({
-      ...s,
-      target: { type: 'category', id: category_id },
-    })),
+    versions: versions.map((v) => ({ ...v, target: targetOf(v.target) })),
+    stops: stops.map((st) => ({ ...st, target: targetOf(st.target) })),
   };
+}
+
+/** The limit target of a key that names one. */
+function targetOf(key: string): LimitTarget {
+  const target = parseTargetKey(key);
+  if (!target) throw new Error('A limit with no target');
+  return target;
 }
 
 /** The limit target of a `lineTargetSql` key; null for "other". */

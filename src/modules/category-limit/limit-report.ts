@@ -18,7 +18,24 @@ import {
   stopKeys,
 } from './limit-chain';
 
+import type {
+  LimitReport,
+  LimitReportCategory,
+  LimitReportGroup,
+  LimitReportGroupCategory,
+  LimitReportTotal,
+  LimitRowFigures,
+} from './limit-report.types';
+
 export { chainPeriods, nextPeriod } from './limit-chain';
+export type {
+  LimitReport,
+  LimitReportCategory,
+  LimitReportGroup,
+  LimitReportGroupCategory,
+  LimitReportTotal,
+  LimitRowFigures,
+} from './limit-report.types';
 export type {
   CarryStop,
   ChainPeriod,
@@ -68,49 +85,6 @@ export interface LimitReportInput {
   /** Buckets of every chain type in `[chainStart, end)`. */
   spent: SpentRow[];
   stops: CarryStop[];
-  unconverted: UnconvertedDto[];
-}
-
-export interface LimitReportCategory {
-  category_id: string;
-  category_name: string;
-  category_archived: boolean;
-  target: NamedLimitTarget;
-  limit_id: string;
-  limit_amount: number;
-  limit_currency: Currency;
-  base_limit: number | null;
-  carried_in: number;
-  limit: number | null;
-  spent: number;
-  remaining: number | null;
-  percent: number | null;
-  carry_over: boolean;
-  carry_incomplete: boolean;
-  unconverted_lines: number;
-  /** Period the remainder would carry into, ignoring `carry_over`. */
-  carries_to: LimitPeriodRef | null;
-  /** Period `carried_in` came from; null at the chain start. */
-  carried_from: LimitPeriodRef | null;
-}
-
-export interface LimitReportTotal {
-  base_limit: number;
-  carried_in: number;
-  limit: number;
-  spent: number;
-  remaining: number;
-  percent: number | null;
-}
-
-export interface LimitReport {
-  period_type: LimitPeriodType;
-  start: string;
-  end: string;
-  currency: Currency;
-  categories: LimitReportCategory[];
-  total: LimitReportTotal;
-  other_spent: number;
   unconverted: UnconvertedDto[];
 }
 
@@ -206,20 +180,15 @@ const percentOf = (spent: number, limit: number | null): number | null =>
 const centsOrNull = (c: number | null): number | null =>
   c === null ? null : fromCents(c);
 
-function categoryRow(
-  info: ReportTargetInfo,
+function figuresOf(
   folded: Folded,
   carryOver: boolean,
   carriesTo: LimitPeriodRef | null,
-): LimitReportCategory {
+): LimitRowFigures {
   const { last, base, carriedIn, fact } = folded;
   const { version } = last;
   const limit = base === null ? null : base + carriedIn;
   return {
-    category_id: info.target.id,
-    category_name: info.name,
-    category_archived: info.archived,
-    target: { ...info.target, name: info.name },
     limit_id: version.id,
     limit_amount: Number(version.amount),
     limit_currency: version.currency,
@@ -237,10 +206,54 @@ function categoryRow(
   };
 }
 
-/** Totals over categories with a convertible base limit. */
-function totalOf(rows: LimitReportCategory[]): LimitReportTotal {
+/** The report period's spending of group `groupId` by category of the line. */
+function groupBreakdown(
+  input: LimitReportInput,
+  groupId: string,
+): LimitReportGroupCategory[] {
+  const byCategory = new Map<
+    string | null,
+    { row: SpentRow; cents: number; unconverted: number }
+  >();
+  for (const row of input.spent) {
+    if (
+      row.period_type !== input.type ||
+      row.bucket !== input.start ||
+      row.target?.type !== 'group' ||
+      row.target.id !== groupId
+    ) {
+      continue;
+    }
+    const sum = byCategory.get(row.category_id) ?? {
+      row,
+      cents: 0,
+      unconverted: 0,
+    };
+    sum.cents += toCents(row.total);
+    sum.unconverted += row.unconverted_lines;
+    byCategory.set(row.category_id, sum);
+  }
+  return [...byCategory.values()]
+    .sort(
+      (a, b) =>
+        Number(a.row.category_id === null) -
+          Number(b.row.category_id === null) ||
+        b.cents - a.cents ||
+        (a.row.category_name ?? '').localeCompare(b.row.category_name ?? ''),
+    )
+    .map(({ row, cents, unconverted }) => ({
+      category_id: row.category_id,
+      category_name: row.category_name,
+      category_archived: row.category_archived,
+      spent: fromCents(cents),
+      unconverted_lines: unconverted,
+    }));
+}
+
+/** Totals over the rows with a convertible base limit. */
+function totalOf(rows: LimitRowFigures[]): LimitReportTotal {
   const counted = rows.filter((r) => r.base_limit !== null);
-  const sum = (pick: (r: LimitReportCategory) => number): number =>
+  const sum = (pick: (r: LimitRowFigures) => number): number =>
     counted.reduce((acc, r) => acc + Math.round(pick(r) * 100), 0);
   const base = sum((r) => r.base_limit ?? 0);
   const carriedIn = sum((r) => r.carried_in);
@@ -268,9 +281,12 @@ function otherSpent(input: LimitReportInput): number {
   return fromCents(cents);
 }
 
-const byNameThenId = (a: LimitReportCategory, b: LimitReportCategory): number =>
-  a.category_name.localeCompare(b.category_name) ||
-  a.category_id.localeCompare(b.category_id);
+const byNameThenId = (
+  a: { target: NamedLimitTarget },
+  b: { target: NamedLimitTarget },
+): number =>
+  a.target.name.localeCompare(b.target.name) ||
+  a.target.id.localeCompare(b.target.id);
 
 /** Folds versions, stops and spending into the report of period `start`. */
 export function buildLimitReport(input: LimitReportInput): LimitReport {
@@ -283,21 +299,35 @@ export function buildLimitReport(input: LimitReportInput): LimitReport {
   const versions = byTarget(input.versions);
 
   const categories: LimitReportCategory[] = [];
+  const groups: LimitReportGroup[] = [];
   for (const [key, chain] of input.chains) {
     const info = input.targets.get(key);
     if (!info) throw new Error(`No target info for ${key}`);
-    if (info.target.type !== 'category') continue;
     const folded = foldChain(key, chain, ctx);
-    categories.push(
-      categoryRow(
-        info,
-        folded,
-        !ctx.stopped.has(periodKey(key, input.type, input.start)),
-        nextPeriod(folded.last, versions.get(key) ?? []),
-      ),
+    const figures = figuresOf(
+      folded,
+      !ctx.stopped.has(periodKey(key, input.type, input.start)),
+      nextPeriod(folded.last, versions.get(key) ?? []),
     );
+    const target = { ...info.target, name: info.name };
+    if (info.target.type === 'category') {
+      categories.push({
+        category_id: info.target.id,
+        category_name: info.name,
+        category_archived: info.archived,
+        target,
+        ...figures,
+      });
+    } else {
+      groups.push({
+        target,
+        ...figures,
+        categories: groupBreakdown(input, info.target.id),
+      });
+    }
   }
   categories.sort(byNameThenId);
+  groups.sort(byNameThenId);
 
   return {
     period_type: input.type,
@@ -305,7 +335,8 @@ export function buildLimitReport(input: LimitReportInput): LimitReport {
     end: input.end,
     currency: input.currency,
     categories,
-    total: totalOf(categories),
+    groups,
+    total: totalOf([...categories, ...groups]),
     other_spent: otherSpent(input),
     unconverted: input.unconverted,
   };

@@ -155,5 +155,6 @@ run('limits report load (PostgreSQL)', () => {
       ].join('\n'),
     );
     expect(r.categories).toHaveLength(5);
+    expect(r.groups).toHaveLength(4);
   });
 });

@@ -17,6 +17,7 @@ import {
   buildLimitReport,
   ChainPeriod,
   chainPeriods,
+  LimitRowFigures,
   ReportTargetInfo,
   SpentRow,
 } from './limit-report';
@@ -37,9 +38,10 @@ import {
 import type {
   LimitReportCategoryDto,
   LimitReportDto,
+  LimitReportGroupDto,
 } from './dto/limit-report.dto';
 import type { SetCarryOverDto } from './dto/carry-over.dto';
-import { targetKey } from './limit-target';
+import { type LimitTarget, targetKey } from './limit-target';
 
 /** What the report reads once the rates are loaded. */
 interface Facts {
@@ -120,13 +122,53 @@ export class LimitReportService {
    * carries to (any period type), or the marked row when it carries nowhere.
    */
   // eslint-disable-next-line max-params -- сигнатура задана планом HAN-25; `now` подменяют тесты
-  async setCarryOver(
+  setCarryOver(
     householdId: string,
     userId: string,
     categoryId: string,
     dto: SetCarryOverDto,
     now: Date = new Date(),
   ): Promise<LimitReportCategoryDto> {
+    return this.markCarry(
+      { householdId, userId, dto, now },
+      { type: 'category', id: categoryId },
+      (r) => r.categories,
+    );
+  }
+
+  /** `setCarryOver` of a group's limit (HAN-197); returns the group's row. */
+  // eslint-disable-next-line max-params -- как у setCarryOver; `now` подменяют тесты
+  setGroupCarryOver(
+    householdId: string,
+    userId: string,
+    groupId: string,
+    dto: SetCarryOverDto,
+    now: Date = new Date(),
+  ): Promise<LimitReportGroupDto> {
+    return this.markCarry(
+      { householdId, userId, dto, now },
+      { type: 'group', id: groupId },
+      (r) => r.groups,
+    );
+  }
+
+  /**
+   * Marks or unmarks the target's period; returns its row, found in `rows`
+   * of a report, of the period the marked one carries to, else of the marked.
+   */
+  private async markCarry<
+    Row extends LimitRowFigures & { target: LimitTarget },
+  >(
+    request: {
+      householdId: string;
+      userId: string;
+      dto: SetCarryOverDto;
+      now: Date;
+    },
+    target: LimitTarget,
+    rows: (report: LimitReportDto) => Row[],
+  ): Promise<Row> {
+    const { householdId, userId, dto, now } = request;
     const type = dto.period_type;
     const periodStart = dto.period_start;
     if (periodStart !== limitPeriodStart(type, periodStart)) {
@@ -142,7 +184,7 @@ export class LimitReportService {
 
     const key: CarryStopKey = {
       householdId,
-      target: { type: 'category', id: categoryId },
+      target,
       periodType: type,
       periodStart,
     };
@@ -155,36 +197,22 @@ export class LimitReportService {
       }
     });
 
-    const marked = await this.categoryRow(
-      householdId,
-      categoryId,
-      [type, periodStart],
-      now,
-    );
-    if (!marked.carries_to) return marked;
-    const { period_type, period_start } = marked.carries_to;
-    return this.categoryRow(
-      householdId,
-      categoryId,
-      [period_type, period_start],
-      now,
-    );
-  }
-
-  /** The category's row of the report of the period; it must be there. */
-  private async categoryRow(
-    householdId: string,
-    categoryId: string,
-    [type, periodStart]: [LimitPeriodType, string],
-    now: Date,
-  ): Promise<LimitReportCategoryDto> {
-    const found = (
-      await this.report(householdId, type, periodStart, now)
-    ).categories.find((c) => c.target.id === categoryId);
-    if (found) return found;
-    throw new InternalServerErrorException(
-      `Category ${categoryId} is not in the ${type} report of ${periodStart}`,
-    );
+    const rowOf = async ([periodType, start]: [
+      LimitPeriodType,
+      string,
+    ]): Promise<Row> => {
+      const report = await this.report(householdId, periodType, start, now);
+      const found = rows(report).find(
+        (r) => r.target.type === target.type && r.target.id === target.id,
+      );
+      if (found) return found;
+      throw new InternalServerErrorException(
+        `${targetKey(target)} is not in the ${periodType} report of ${start}`,
+      );
+    };
+    const marked = await rowOf([type, periodStart]);
+    const next = marked.carries_to;
+    return next ? rowOf([next.period_type, next.period_start]) : marked;
   }
 
   /**

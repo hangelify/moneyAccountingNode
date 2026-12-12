@@ -9,7 +9,10 @@ import type {
   LimitPeriodRef,
   LimitReport,
   LimitReportCategory,
+  LimitReportGroup,
+  LimitReportGroupCategory,
   LimitReportTotal,
+  LimitRowFigures,
 } from '../limit-report';
 
 /** Query of `GET report`: the period type and any day of the period. */
@@ -34,7 +37,7 @@ export class LimitReportQueryDto {
 }
 
 /** A limit period: its type and first day. */
-export class LimitPeriodRefDto implements LimitPeriodRef {
+class LimitPeriodRefDto implements LimitPeriodRef {
   @ApiProperty({ enum: LimitPeriodType, example: LimitPeriodType.QUARTERLY })
   period_type!: LimitPeriodType;
 
@@ -46,23 +49,8 @@ export class LimitPeriodRefDto implements LimitPeriodRef {
   period_start!: string;
 }
 
-/** One category with a limit version in force in the period. */
-export class LimitReportCategoryDto implements LimitReportCategory {
-  @ApiProperty({ example: '123e4567-e89b-12d3-a456-426614174000' })
-  category_id!: string;
-
-  @ApiProperty({ example: 'Food' })
-  category_name!: string;
-
-  @ApiProperty({
-    description: 'True when the category is deleted (archived)',
-    example: false,
-  })
-  category_archived!: boolean;
-
-  @ApiProperty({ type: LimitTargetDto, description: 'The category' })
-  target!: LimitTargetDto;
-
+/** The figures of a limit's row in the period, of a category or a group. */
+class LimitRowFiguresDto implements LimitRowFigures {
   @ApiProperty({
     description: 'Limit version in force in the period',
     example: '123e4567-e89b-12d3-a456-426614174000',
@@ -141,7 +129,7 @@ export class LimitReportCategoryDto implements LimitReportCategory {
 
   @ApiProperty({
     description:
-      'Lines of the category in the period without a rate; > 0 means spent is incomplete',
+      'Lines of the limit in the period without a rate; > 0 means spent is incomplete',
     example: 0,
   })
   unconverted_lines!: number;
@@ -162,7 +150,74 @@ export class LimitReportCategoryDto implements LimitReportCategory {
   carried_from!: LimitPeriodRefDto | null;
 }
 
-/** Totals over the categories whose base limit could be converted. */
+/** One category with a limit version in force in the period. */
+export class LimitReportCategoryDto
+  extends LimitRowFiguresDto
+  implements LimitReportCategory
+{
+  @ApiProperty({ example: '123e4567-e89b-12d3-a456-426614174000' })
+  category_id!: string;
+
+  @ApiProperty({ example: 'Food' })
+  category_name!: string;
+
+  @ApiProperty({
+    description: 'True when the category is deleted (archived)',
+    example: false,
+  })
+  category_archived!: boolean;
+
+  @ApiProperty({ type: LimitTargetDto, description: 'The category' })
+  target!: LimitTargetDto;
+}
+
+/** Spending of a group in the period on one category of its lines. */
+export class LimitReportGroupCategoryDto implements LimitReportGroupCategory {
+  @ApiProperty({
+    description:
+      'Category of the lines; null for lines without a category. May be outside the group: a line can be moved to a group by hand',
+    example: '123e4567-e89b-12d3-a456-426614174000',
+    type: String,
+    nullable: true,
+  })
+  category_id!: string | null;
+
+  @ApiProperty({ example: 'Bread', type: String, nullable: true })
+  category_name!: string | null;
+
+  @ApiProperty({
+    description: 'True when the category is deleted (archived)',
+    example: false,
+  })
+  category_archived!: boolean;
+
+  @ApiProperty({
+    description: 'Spent in the household currency, converted lines only',
+    example: 60,
+  })
+  spent!: number;
+
+  @ApiProperty({ description: 'Lines without a rate', example: 0 })
+  unconverted_lines!: number;
+}
+
+/** One category group with a limit version in force in the period. */
+export class LimitReportGroupDto
+  extends LimitRowFiguresDto
+  implements LimitReportGroup
+{
+  @ApiProperty({ type: LimitTargetDto, description: 'The group' })
+  target!: LimitTargetDto;
+
+  @ApiProperty({
+    type: [LimitReportGroupCategoryDto],
+    description:
+      'Spending of the period by category of the line, sums to spent: by spent descending, then name; lines without a category last. Read by the current groups, of the lines and of the categories, for past periods too',
+  })
+  categories!: LimitReportGroupCategoryDto[];
+}
+
+/** Totals over the categories and groups whose base limit could be converted. */
 export class LimitReportTotalDto implements LimitReportTotal {
   @ApiProperty({ example: 300 })
   base_limit!: number;
@@ -217,6 +272,13 @@ export class LimitReportDto implements LimitReport {
     description: 'By category name, then id',
   })
   categories!: LimitReportCategoryDto[];
+
+  @ApiProperty({
+    type: [LimitReportGroupDto],
+    description:
+      'Category groups with a limit in the period, by name, then id; deleted groups are never listed. Each line counts against one limit only, a category or a group',
+  })
+  groups!: LimitReportGroupDto[];
 
   @ApiProperty({ type: LimitReportTotalDto })
   total!: LimitReportTotalDto;

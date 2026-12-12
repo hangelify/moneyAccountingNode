@@ -18,4 +18,5 @@ export {
 export type {
   LimitReportCategoryDto,
   LimitReportDto,
+  LimitReportGroupDto,
 } from './dto/limit-report.dto';

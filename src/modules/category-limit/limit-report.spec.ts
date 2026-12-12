@@ -275,6 +275,7 @@ describe('buildLimitReport', () => {
         remaining: 70,
         percent: 30,
       },
+      groups: [],
       other_spent: 0,
       unconverted: [],
     });
@@ -846,5 +847,232 @@ describe('buildLimitReport across types', () => {
       ]),
     );
     expect(report.other_spent).toBe(20);
+  });
+});
+
+describe('buildLimitReport with groups', () => {
+  const G: ReportVersion = {
+    ...version('v-g', 'g', '400', ['2026-01-01', null]),
+    target: { type: 'group', id: 'g' },
+  };
+
+  /** Spending of group `g` in `bucket` on `[category id, name]`. */
+  const groupRow = (
+    bucket: string,
+    total: string,
+    [category_id, category_name]: [string | null, string | null] = [
+      'bread',
+      'Bread',
+    ],
+    unconverted_lines = 0,
+  ): SpentRow => ({
+    target: { type: 'group', id: 'g' },
+    category_id,
+    category_name,
+    category_archived: false,
+    bucket,
+    period_type: MONTHLY,
+    total,
+    unconverted_lines,
+  });
+
+  /** Group `g` spends exactly its 400 in January to August. */
+  const groupInput = (
+    spent: SpentRow[],
+    over: Partial<LimitReportInput> = {},
+  ): LimitReportInput => {
+    const versions = over.versions ?? [G];
+    const stops = over.stops ?? [];
+    return {
+      type: MONTHLY,
+      start: START,
+      end: END,
+      currency: Currency.EUR,
+      chains: chainPeriods(MONTHLY, START, versions, stops),
+      versions,
+      targets: new Map([
+        [
+          'group:g',
+          {
+            target: { type: 'group', id: 'g' },
+            name: 'Groceries',
+            archived: false,
+          },
+        ],
+        [
+          'category:food',
+          {
+            target: { type: 'category', id: 'food' },
+            name: 'Food',
+            archived: false,
+          },
+        ],
+      ]),
+      baseLimits: new Map<string, string | null>([
+        ...months(1, 10).map((m): [string, string] => [`v-g|${m}`, '400']),
+        ...months(1, 10).map((m): [string, string] => [`v-food|${m}`, '100']),
+      ]),
+      stops,
+      unconverted: [],
+      ...over,
+      spent: [...months(1, 8).map((m) => groupRow(m, '400')), ...spent],
+    };
+  };
+
+  it('a group row folds its chain and breaks down its period by category', () => {
+    const report = buildLimitReport(
+      groupInput([
+        groupRow('2026-09-01', '450'),
+        groupRow(START, '60'),
+        groupRow(START, '40', ['milk', 'Milk']),
+      ]),
+    );
+    expect(report.categories).toEqual([]);
+    expect(report.groups).toEqual([
+      {
+        target: { type: 'group', id: 'g', name: 'Groceries' },
+        limit_id: 'v-g',
+        limit_amount: 400,
+        limit_currency: Currency.EUR,
+        base_limit: 400,
+        carried_in: -50,
+        limit: 350,
+        spent: 100,
+        remaining: 250,
+        percent: 28.57,
+        carry_over: true,
+        carry_incomplete: false,
+        unconverted_lines: 0,
+        carries_to: { period_type: MONTHLY, period_start: END },
+        carried_from: { period_type: MONTHLY, period_start: '2026-09-01' },
+        categories: [
+          {
+            category_id: 'bread',
+            category_name: 'Bread',
+            category_archived: false,
+            spent: 60,
+            unconverted_lines: 0,
+          },
+          {
+            category_id: 'milk',
+            category_name: 'Milk',
+            category_archived: false,
+            spent: 40,
+            unconverted_lines: 0,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('the breakdown sums to the group spent, uncategorized last', () => {
+    const [group] = buildLimitReport(
+      groupInput([
+        groupRow('2026-09-01', '400'),
+        groupRow(START, '10'),
+        groupRow(START, '5', [null, null], 1),
+        groupRow(START, '20', ['cat', 'Cat Supplies']),
+        groupRow(START, '2.5'),
+      ]),
+    ).groups;
+    expect(
+      group?.categories.map((c) => [
+        c.category_id,
+        c.spent,
+        c.unconverted_lines,
+      ]),
+    ).toEqual([
+      ['cat', 20, 0],
+      ['bread', 12.5, 0],
+      [null, 5, 1],
+    ]);
+    expect(group?.spent).toBe(37.5);
+    expect(group?.unconverted_lines).toBe(1);
+  });
+
+  it('the breakdown takes only the report period of the report type', () => {
+    const [group] = buildLimitReport(
+      groupInput([
+        groupRow('2026-09-01', '400', ['milk', 'Milk']),
+        { ...groupRow(START, '7'), period_type: QUARTERLY },
+      ]),
+    ).groups;
+    expect(group?.categories).toEqual([]);
+    expect(group?.spent).toBe(0);
+  });
+
+  it('total counts categories and groups once', () => {
+    const report = buildLimitReport(
+      groupInput(
+        [
+          groupRow('2026-09-01', '400'),
+          groupRow(START, '100'),
+          ...months(1, 9).map(
+            (m): SpentRow => ({
+              ...groupRow(m, '100'),
+              target: { type: 'category', id: 'food' },
+            }),
+          ),
+          {
+            ...groupRow(START, '30'),
+            target: { type: 'category', id: 'food' },
+          },
+        ],
+        { versions: [G, FOOD] },
+      ),
+    );
+    expect(report.categories.map((c) => c.spent)).toEqual([30]);
+    expect(report.total).toMatchObject({ base_limit: 500, spent: 130 });
+  });
+
+  it('a stop on a group period ends its chain', () => {
+    const [group] = buildLimitReport(
+      groupInput([groupRow('2026-09-01', '450')], {
+        stops: [
+          {
+            target: { type: 'group', id: 'g' },
+            period_start: '2026-09-01',
+            period_type: MONTHLY,
+          },
+        ],
+      }),
+    ).groups;
+    expect(group).toMatchObject({ carried_in: 0, limit: 400 });
+  });
+
+  it('sorts groups by name then id', () => {
+    const other: ReportVersion = {
+      ...G,
+      id: 'v-a',
+      target: { type: 'group', id: 'a' },
+    };
+    const report = buildLimitReport(
+      groupInput([], {
+        versions: [G, other],
+        targets: new Map([
+          [
+            'group:g',
+            {
+              target: { type: 'group', id: 'g' },
+              name: 'Pets',
+              archived: false,
+            },
+          ],
+          [
+            'group:a',
+            {
+              target: { type: 'group', id: 'a' },
+              name: 'Groceries',
+              archived: false,
+            },
+          ],
+        ]),
+        baseLimits: new Map(),
+      }),
+    );
+    expect(report.groups.map((g) => g.target.name)).toEqual([
+      'Groceries',
+      'Pets',
+    ]);
   });
 });

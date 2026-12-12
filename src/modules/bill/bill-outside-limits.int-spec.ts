@@ -392,4 +392,99 @@ describe('bills outside limits (PostgreSQL)', () => {
     expect(r.other_total).toBe(0.1);
     expect(r.data[0]?.other_amount).toBe(0.09);
   });
+
+  // The line rule (HAN-196) in a household of its own, so the bills above
+  // keep their totals.
+  describe('with groups (HAN-196)', () => {
+    const gh = randomUUID();
+    const g = { inGroup: '', manual: '', manualOnly: '', unlimited: '' };
+
+    const listG = (): Promise<BillsOutsideLimitsResponseDto> =>
+      crud.listBillsOutsideLimits(gh, {
+        period_type: MONTHLY,
+        date: '2026-10-15',
+      });
+
+    async function group(name: string): Promise<string> {
+      const id = randomUUID();
+      await sql(
+        `insert into category_groups (id, household_id, name) values (?, ?, ?)`,
+        [id, gh, name],
+      );
+      return id;
+    }
+
+    async function groupLimit(groupId: string): Promise<void> {
+      await sql(
+        `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
+         values (?, ?, 'MONTHLY', 400, 'EUR', '2026-09-01')`,
+        [gh, groupId],
+      );
+    }
+
+    beforeAll(async () => {
+      await sql(
+        `insert into households (id, name, created_by, currency) values (?, 'Bol', ?, 'EUR')`,
+        [gh, userId],
+      );
+      const groceries = await group('Groceries');
+      const pets = await group('Pets');
+      const misc = await group('Misc');
+      await groupLimit(groceries);
+      await groupLimit(pets);
+      const bread = await category(gh, 'Bread');
+      const toys = await category(gh, 'Toys');
+      await sql('update categories set group_id = ? where id = ?', [
+        groceries,
+        bread,
+      ]);
+      const billIn = async (
+        day: string,
+        cat: string | null,
+        manual: string | null,
+      ): Promise<string> => {
+        const id = await bill(day, [[cat, 10]], { householdId: gh });
+        if (manual) {
+          await sql(
+            'update bill_sub_categories set group_id = ? where bill_id = ?',
+            [manual, id],
+          );
+        }
+        return id;
+      };
+      g.inGroup = await billIn('2026-10-03', bread, null);
+      g.manual = await billIn('2026-10-04', toys, pets);
+      g.manualOnly = await billIn('2026-10-05', null, pets);
+      g.unlimited = await billIn('2026-10-06', toys, misc);
+    });
+
+    afterAll(async () => {
+      await sql('delete from category_limits where household_id = ?', [gh]);
+      await sql(
+        `delete from bill_sub_categories where bill_id in (select id from bills where household_id = ?)`,
+        [gh],
+      );
+      await sql('delete from bills where household_id = ?', [gh]);
+      await sql('delete from categories where household_id = ?', [gh]);
+      await sql('delete from category_groups where household_id = ?', [gh]);
+      await sql('delete from households where id = ?', [gh]);
+    });
+
+    it('a line of a category in a limited group is not outside', async () => {
+      expect(ids(await listG())).not.toContain(g.inGroup);
+    });
+
+    it('a line with a limited manual group is not outside, even without a category', async () => {
+      const r = ids(await listG());
+      expect(r).not.toContain(g.manual);
+      expect(r).not.toContain(g.manualOnly);
+    });
+
+    it('a manual group without a limit, a category without one: outside', async () => {
+      const r = await listG();
+      expect(ids(r)).toEqual([g.unlimited]);
+      expect(r.data[0]?.other_amount).toBe(10);
+      expect(r.other_total).toBe(10);
+    });
+  });
 });

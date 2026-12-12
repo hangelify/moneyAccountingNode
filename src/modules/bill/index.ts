@@ -30,4 +30,5 @@ export {
   householdConversionJoin,
 } from './household-conversion';
 export { UnconvertedDto } from './dto/household-conversion.dto';
-export { limitedCategoryIdsSql } from './limited-categories';
+export { limitedCategoryIdsSql, lineTargetSql } from './limited-categories';
+export type { SqlFragment } from './limited-categories';

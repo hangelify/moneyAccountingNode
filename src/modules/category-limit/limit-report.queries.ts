@@ -63,11 +63,16 @@ const query = <T>(
 const pgArray = (values: string[]): string =>
   '{' + values.map((v) => '"' + v + '"').join(',') + '}';
 
+/** `'group:<id>'` when `group_id` of `alias` is set, else `'category:<id>'`. */
+const targetKeySql = (alias: string): string =>
+  `CASE WHEN ${alias}.group_id IS NOT NULL THEN 'group:' || ${alias}.group_id
+        ELSE 'category:' || ${alias}.category_id END`;
+
 /**
- * Versions of all types starting on or before `end` with their category (the
- * one starting on `end` gives `carries_to`) and the "do not carry over" marks
- * of all types up to `start`. Limits and marks of groups are left out until
- * HAN-197 reports them.
+ * Versions of all types starting on or before `end` with the name of their
+ * category or group (the one starting on `end` gives `carries_to`), and the
+ * "do not carry over" marks of all types up to `start`. Limits of deleted
+ * groups are left out: the report never shows those groups (HAN-197).
  */
 export async function readLimits(
   tx: EntityManager,
@@ -75,26 +80,40 @@ export async function readLimits(
   range: { start: string; end: string },
 ): Promise<Limits> {
   const { start, end } = range;
-  const versions = await query<VersionRow>(
+  const versions = await query<Omit<VersionRow, 'target'> & { target: string }>(
     tx,
-    `SELECT cl.id, cl.category_id, cl.amount::text AS amount, cl.currency,
+    `SELECT cl.id, ${targetKeySql('cl')} AS target,
+            cl.amount::text AS amount, cl.currency,
             cl.effective_from::text AS effective_from,
             cl.effective_to::text AS effective_to, cl.period_type,
-            c.name, (c.deleted_at IS NOT NULL) AS archived
+            coalesce(c.name, g.name) AS name,
+            (c.deleted_at IS NOT NULL) AS archived
      FROM   category_limits cl
-     JOIN   categories c ON c.id = cl.category_id
-     WHERE  cl.household_id = ? AND cl.effective_from <= ?`,
+     LEFT   JOIN categories c ON c.id = cl.category_id
+     LEFT   JOIN category_groups g ON g.id = cl.group_id
+     WHERE  cl.household_id = ? AND cl.effective_from <= ?
+       AND  (cl.group_id IS NULL OR g.deleted_at IS NULL)`,
     [householdId, end],
   );
-  const stops = await query<CarryStop>(
+  const stops = await query<Omit<CarryStop, 'target'> & { target: string }>(
     tx,
-    `SELECT category_id, period_start::text AS period_start, period_type
-     FROM   category_limit_carry_stops
-     WHERE  household_id = ? AND category_id IS NOT NULL
-       AND  period_start <= ?`,
+    `SELECT ${targetKeySql('s')} AS target,
+            s.period_start::text AS period_start, s.period_type
+     FROM   category_limit_carry_stops s
+     WHERE  s.household_id = ? AND s.period_start <= ?`,
     [householdId, start],
   );
-  return { versions, stops };
+  return {
+    versions: versions.map((v) => ({ ...v, target: targetOf(v.target) })),
+    stops: stops.map((st) => ({ ...st, target: targetOf(st.target) })),
+  };
+}
+
+/** The limit target of a key that names one. */
+function targetOf(key: string): LimitTarget {
+  const target = parseTargetKey(key);
+  if (!target) throw new Error('A limit with no target');
+  return target;
 }
 
 /** The limit target of a `lineTargetSql` key; null for "other". */
@@ -150,8 +169,10 @@ export async function convertBaseLimits(
  * Converted spending per (limit target, category, sub-category, period of
  * `type`) in `[start, end)`, rounded per sub-category as the spending
  * breakdown does, with the number of lines that had no rate. The target of a
- * line is that of its own period of `type` (HAN-196). Each row is tagged with
- * `type`.
+ * line is that of its own period of `type` (HAN-196). Lines are summed first
+ * by what the target depends on (period, manual group, category), so the
+ * rule runs once per sum, not per line (HAN-197); rounding stays outside.
+ * Each row is tagged with `type`.
  */
 export async function fetchSpent(
   tx: EntityManager,
@@ -159,10 +180,10 @@ export async function fetchSpent(
   range: { start: string; end: string },
 ): Promise<SpentRow[]> {
   const bucket = BUCKET[scope.type];
-  const target = lineTargetSql('l', scope.householdId, {
-    from: { sql: bucket, params: [] },
+  const target = lineTargetSql('s', scope.householdId, {
+    from: { sql: 's.bucket', params: [] },
     to: {
-      sql: `(${bucket} + interval '${PERIOD_LENGTH[scope.type]}')::date`,
+      sql: `(s.bucket + interval '${PERIOD_LENGTH[scope.type]}')::date`,
       params: [],
     },
   });
@@ -171,18 +192,27 @@ export async function fetchSpent(
   >(
     tx,
     `SELECT ${target.sql} AS target,
-            ${bucket}::text AS bucket,
-            COALESCE(ROUND(SUM(l.amount * fx.factor), 2), 0)::text AS total,
-            (COUNT(*) FILTER (WHERE fx.factor IS NULL))::int AS unconverted_lines
-     FROM   bills b
-     ${householdConversionJoin('b')}
-     JOIN   bill_sub_categories l ON l.bill_id = b.id
-     WHERE  b.household_id = ?
-       AND  b.status = 'confirmed'
-       AND  b.deleted_at IS NULL
-       AND  b.bill_date >= ?
-       AND  b.bill_date <  ?
-     GROUP  BY 1, l.category_id, l.sub_category_id, ${bucket}`,
+            s.category_id, c.name AS category_name,
+            (c.deleted_at IS NOT NULL) AS category_archived,
+            s.bucket::text AS bucket,
+            COALESCE(ROUND(SUM(s.raw), 2), 0)::text AS total,
+            SUM(s.unconverted)::int AS unconverted_lines
+     FROM  (SELECT ${bucket} AS bucket, l.group_id, l.category_id,
+                   l.sub_category_id,
+                   SUM(l.amount * fx.factor) AS raw,
+                   COUNT(*) FILTER (WHERE fx.factor IS NULL) AS unconverted
+            FROM   bills b
+            ${householdConversionJoin('b')}
+            JOIN   bill_sub_categories l ON l.bill_id = b.id
+            WHERE  b.household_id = ?
+              AND  b.status = 'confirmed'
+              AND  b.deleted_at IS NULL
+              AND  b.bill_date >= ?
+              AND  b.bill_date <  ?
+            GROUP  BY 1, 2, 3, 4) s
+     LEFT JOIN categories c ON c.id = s.category_id
+     GROUP  BY 1, s.category_id, s.sub_category_id, s.bucket,
+               c.name, c.deleted_at`,
     [
       ...target.params,
       scope.source,

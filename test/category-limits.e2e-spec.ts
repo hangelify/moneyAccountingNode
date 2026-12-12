@@ -13,6 +13,7 @@ import type {
   CategoryLimitDto,
   LimitReportCategoryDto,
   LimitReportDto,
+  LimitReportGroupDto,
 } from '../src/modules/category-limit';
 import { todayIsoDate } from '../src/common/utils/calendar-date';
 import { limitPeriodEnd } from '../src/common/utils/period-range';
@@ -231,6 +232,47 @@ describe('Category limits (e2e)', () => {
     };
 
     const limit = { period_type: 'MONTHLY', amount: 400 };
+
+    it('reports the group and marks its period "do not carry over"', async () => {
+      await call('post', groupId, limit).expect(201);
+      const report = await http()
+        .get(`${base()}/report?period_type=MONTHLY`)
+        .set('Authorization', auth(user))
+        .expect(200);
+      const reported = report.body as LimitReportDto;
+      expect(reported.groups).toMatchObject([
+        {
+          target: { type: 'group', id: groupId, name: 'Groceries' },
+          base_limit: 400,
+          spent: 0,
+          categories: [],
+        },
+      ]);
+
+      const carry = (id: string): request.Test =>
+        http()
+          .put(`${base()}/groups/${id}/carry-over`)
+          .set('Authorization', auth(user))
+          .send({
+            period_type: 'MONTHLY',
+            period_start: reported.start,
+            carry_over: false,
+          });
+      const marked = await carry(groupId).expect(200);
+      expect(marked.body as LimitReportGroupDto).toMatchObject({
+        target: { type: 'group', id: groupId },
+        limit: 400,
+      });
+
+      // A group of another household is not found in this one.
+      const other = await registerUser(app, 'other-group');
+      const res = await http()
+        .post(`/households/${other.householdId}/category-groups`)
+        .set('Authorization', auth(other))
+        .send({ name: 'Theirs' })
+        .expect(201);
+      await carry((res.body as { id: string }).id).expect(404);
+    });
 
     it('sets, lists, replaces and removes a limit of a group', async () => {
       await create({ category_id: categoryId, ...limit }).expect(201);

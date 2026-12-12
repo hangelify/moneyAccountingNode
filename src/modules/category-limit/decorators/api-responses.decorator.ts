@@ -4,6 +4,7 @@ import { CategoryLimitDto } from '../dto/category-limit.dto';
 import { LimitConflictDto } from '../dto/limit-conflict.dto';
 import {
   LimitReportCategoryDto,
+  LimitReportGroupDto,
   LimitReportDto,
 } from '../dto/limit-report.dto';
 
@@ -102,7 +103,7 @@ export const ApiLimitReportResponses = (): Decorator =>
     ApiResponse({
       status: 200,
       description:
-        'Categories with a limit in the period: limit with carry-over, spent, remaining; totals and spending outside the limits',
+        'Categories and category groups with a limit in the period: limit with carry-over, spent, remaining, a group broken down by category; totals and spending outside the limits',
       type: LimitReportDto,
     }),
     ApiBadRequestResponse(
@@ -125,6 +126,23 @@ export const ApiSetCarryOverResponses = (): Decorator =>
     ),
     ApiNotFoundResponse(
       'Category not found in the household, or it has no limit of the type in that period',
+    ),
+    ApiUnauthorizedResponse(),
+    ApiForbiddenResponse(),
+  );
+export const ApiSetGroupCarryOverResponses = (): Decorator =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      description:
+        "Mark set or removed (idempotent); returns the group's report row of the period the marked one carries to (the next period, possibly of another period type), or of the marked period when it carries nowhere",
+      type: LimitReportGroupDto,
+    }),
+    ApiBadRequestResponse(
+      'Invalid body or malformed id; period_start is not the start of a period of the type, or is a future period',
+    ),
+    ApiNotFoundResponse(
+      'Group not found in the household or deleted, or it has no limit of the type in that period',
     ),
     ApiUnauthorizedResponse(),
     ApiForbiddenResponse(),

@@ -11,11 +11,11 @@ import { EXCHANGE_RATE_PROVIDER, ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { SpendingBreakdownService } from '../bill';
 import { CategoryLimitService } from './category-limit.service';
-import { readLimits } from './limit-report.queries';
 import { LimitReportService } from './limit-report.service';
 import type {
   LimitReportCategoryDto,
   LimitReportDto,
+  LimitReportGroupDto,
 } from './dto/limit-report.dto';
 
 jest.setTimeout(60_000);
@@ -648,48 +648,6 @@ describe('limits report (PostgreSQL)', () => {
   });
 
   // Groups get their own rows in HAN-197.
-  it('a limit and a mark of a group do not change the report', async () => {
-    const hid = await household();
-    const food = await category(hid);
-    const other = await category(hid);
-    await limit(food, MONTHLY, 100, '2026-09-05');
-    await bill(hid, '2026-10-10', [[food, 80]]);
-    await bill(hid, '2026-11-10', [
-      [food, 30],
-      [other, 20],
-      [null, 5],
-    ]);
-    const before = await report(hid, MONTHLY, '2026-11-15');
-    expect(before.categories).toHaveLength(1);
-    expect(before.other_spent).toBe(25);
-
-    const groupId = randomUUID();
-    await sql(
-      `insert into category_groups (id, household_id, name) values (?, ?, 'Group')`,
-      [groupId, hid],
-    );
-    await sql(
-      `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
-       values (?, ?, 'MONTHLY', 400, 'EUR', '2026-09-01')`,
-      [hid, groupId],
-    );
-    await sql(
-      `insert into category_limit_carry_stops (household_id, group_id, period_type, period_start)
-       values (?, ?, 'MONTHLY', '2026-10-01')`,
-      [hid, groupId],
-    );
-
-    expect(await report(hid, MONTHLY, '2026-11-15')).toEqual(before);
-    // The mark and the limit are not even read: without a category they match
-    // nothing in the report, so its output alone would not show them.
-    const read = await orm.em
-      .fork()
-      .transactional((tx) =>
-        readLimits(tx, hid, { start: '2026-11-01', end: '2026-12-01' }),
-      );
-    expect(read.stops).toEqual([]);
-  });
-
   it('archived category with a limit in force is listed', async () => {
     const hid = await household();
     const cat = await category(hid, 'Archived');
@@ -744,6 +702,7 @@ describe('limits report (PostgreSQL)', () => {
         remaining: 0,
         percent: null,
       },
+      groups: [],
       other_spent: 10,
       unconverted: [],
     });
@@ -1453,6 +1412,29 @@ describe('limits report (PostgreSQL)', () => {
       expect(r.other_spent).toBe(4);
     });
 
+    it('rounds once per sub-category when its lines have different manual groups', async () => {
+      // 0.08 MDL = 0.004 EUR a line: rounded together 0.008 → 0.01, rounded
+      // apart 0.00 + 0.00.
+      const hid = await household();
+      const food = await category(hid);
+      const pets = await group(hid);
+      await limit(food, MONTHLY, 100, '2026-11-01');
+      const b = await bill(
+        hid,
+        '2026-11-13',
+        [
+          [food, 0.08],
+          [food, 0.08],
+        ],
+        { currency: 'MDL' },
+      );
+      await manual(b.lines[1], pets);
+
+      expect(row(await report(hid, MONTHLY, '2026-11-15'), food).spent).toBe(
+        0.01,
+      );
+    });
+
     it('a manual group without a limit keeps the line in its category', async () => {
       const hid = await household();
       const food = await category(hid);
@@ -1484,6 +1466,347 @@ describe('limits report (PostgreSQL)', () => {
         expect(row(r, food)).toMatchObject({ carried_in: carried, spent: 0 });
       },
     );
+
+    describe('group rows (HAN-197)', () => {
+      /** A group limit inserted past the service, so any start is allowed. */
+      async function groupLimitOf(
+        hid: string,
+        groupId: string,
+        opts: { from: string; type?: LimitPeriodType; currency?: string },
+      ): Promise<void> {
+        await sql(
+          `insert into category_limits (household_id, group_id, period_type, amount, currency, effective_from)
+           values (?, ?, ?, 400, ?, ?)`,
+          [
+            hid,
+            groupId,
+            opts.type ?? MONTHLY,
+            opts.currency ?? 'EUR',
+            opts.from,
+          ],
+        );
+      }
+
+      async function inGroup(hid: string, groupId: string): Promise<string> {
+        const id = await category(hid);
+        await sql('update categories set group_id = ? where id = ?', [
+          groupId,
+          id,
+        ]);
+        return id;
+      }
+
+      function groupRow(
+        r: LimitReportDto,
+        groupId: string,
+      ): LimitReportGroupDto {
+        const found = r.groups.find((g) => g.target.id === groupId);
+        if (!found) throw new Error(`${groupId} is not in the report`);
+        return found;
+      }
+
+      it('a group row: its categories, manual lines from other categories, group-only lines', async () => {
+        const hid = await household();
+        const groceries = await group(hid);
+        const bread = await inGroup(hid, groceries);
+        const milk = await inGroup(hid, groceries);
+        const food = await category(hid);
+        const free = await category(hid);
+        await limit(food, MONTHLY, 100, '2026-11-01');
+        await groupLimitOf(hid, groceries, { from: '2026-11-01' });
+        const b = await bill(hid, '2026-11-10', [
+          [bread, 10],
+          [milk, 20],
+          [food, 30],
+          [food, 7],
+          [null, 5],
+          [free, 3],
+        ]);
+        await manual(b.lines[3], groceries);
+        await manual(b.lines[4], groceries);
+
+        const r = await report(hid, MONTHLY, '2026-11-15');
+        const row = groupRow(r, groceries);
+        expect(row).toMatchObject({
+          target: { type: 'group', id: groceries, name: groceries },
+          base_limit: 400,
+          spent: 42,
+          remaining: 358,
+        });
+        expect(row.categories.map((c) => [c.category_id, c.spent])).toEqual([
+          [milk, 20],
+          [bread, 10],
+          [food, 7],
+          [null, 5],
+        ]);
+        expect(r.categories.map((c) => [c.category_id, c.spent])).toEqual([
+          [food, 30],
+        ]);
+        expect(r.other_spent).toBe(3);
+        expect(r.total.spent).toBe(72);
+        // Every line of the period counts once.
+        expect(
+          r.categories.reduce((s, c) => s + c.spent, 0) +
+            r.groups.reduce((s, g) => s + g.spent, 0) +
+            r.other_spent,
+        ).toBe(75);
+      });
+
+      it('carries the group balance over three months', async () => {
+        const hid = await household();
+        const groceries = await group(hid);
+        const bread = await inGroup(hid, groceries);
+        await groupLimitOf(hid, groceries, { from: '2026-08-01' });
+        await bill(hid, '2026-08-10', [[bread, 450]]);
+        await bill(hid, '2026-09-10', [[bread, 300]]);
+        await bill(hid, '2026-10-10', [[bread, 380]]);
+
+        const row = groupRow(
+          await report(hid, MONTHLY, '2026-11-15'),
+          groceries,
+        );
+        expect(row).toMatchObject({
+          carried_in: 70,
+          limit: 470,
+          spent: 0,
+          carried_from: { period_type: MONTHLY, period_start: '2026-10-01' },
+        });
+      });
+
+      it('a group without a limit leaves the report as it was', async () => {
+        const hid = await household();
+        const groceries = await group(hid);
+        const food = await category(hid);
+        const bread = await inGroup(hid, groceries);
+        await limit(food, MONTHLY, 100, '2026-10-01');
+        await bill(hid, '2026-10-10', [[food, 120]]);
+        await bill(hid, '2026-11-10', [
+          [food, 30],
+          [bread, 9],
+        ]);
+        const grouped = await report(hid, MONTHLY, '2026-11-15');
+        expect(grouped.groups).toEqual([]);
+
+        await sql('update categories set group_id = null where id = ?', [
+          bread,
+        ]);
+        expect(await report(hid, MONTHLY, '2026-11-15')).toEqual(grouped);
+      });
+
+      it('an archived category stays in the breakdown', async () => {
+        const hid = await household();
+        const groceries = await group(hid);
+        const bread = await inGroup(hid, groceries);
+        await groupLimitOf(hid, groceries, { from: '2026-11-01' });
+        await bill(hid, '2026-11-10', [[bread, 10]]);
+        await sql('update categories set deleted_at = now() where id = ?', [
+          bread,
+        ]);
+
+        const row = groupRow(
+          await report(hid, MONTHLY, '2026-11-15'),
+          groceries,
+        );
+        expect(row.spent).toBe(10);
+        expect(row.categories).toEqual([
+          {
+            category_id: bread,
+            category_name: `Report ${bread}`,
+            category_archived: true,
+            spent: 10,
+            unconverted_lines: 0,
+          },
+        ]);
+      });
+
+      it('a group limit without a rate is listed but out of the total', async () => {
+        const hid = await household();
+        const groceries = await group(hid);
+        const food = await category(hid);
+        await limit(food, MONTHLY, 100, '2026-11-01');
+        await groupLimitOf(hid, groceries, {
+          from: '2026-11-01',
+          currency: 'USD',
+        });
+
+        const r = await report(hid, MONTHLY, '2026-11-15');
+        expect(groupRow(r, groceries)).toMatchObject({
+          base_limit: null,
+          limit: null,
+          limit_amount: 400,
+          limit_currency: 'USD',
+        });
+        expect(r.total.base_limit).toBe(100);
+      });
+
+      it('a group with only a quarterly limit has no monthly row, and its lines are not other', async () => {
+        const hid = await household();
+        const groceries = await group(hid);
+        const bread = await inGroup(hid, groceries);
+        await groupLimitOf(hid, groceries, {
+          from: '2026-10-01',
+          type: QUARTERLY,
+        });
+        await bill(hid, '2026-11-10', [[bread, 10]]);
+
+        const r = await report(hid, MONTHLY, '2026-11-15');
+        expect(r.groups).toEqual([]);
+        expect(r.other_spent).toBe(0);
+        expect(
+          groupRow(await report(hid, QUARTERLY, '2026-11-15'), groceries),
+        ).toMatchObject({ spent: 10 });
+      });
+
+      it('a deleted group is in no report, and its lines go back to other', async () => {
+        const hid = await household();
+        const groceries = await group(hid);
+        const bread = await inGroup(hid, groceries);
+        await groupLimitOf(hid, groceries, { from: '2026-09-01' });
+        await bill(hid, '2026-10-10', [[bread, 10]]);
+        // As deleting a group does (HAN-191): its categories leave it.
+        await sql(
+          'update category_groups set deleted_at = now() where id = ?',
+          [groceries],
+        );
+        await sql('update categories set group_id = null where id = ?', [
+          bread,
+        ]);
+
+        for (const day of ['2026-10-15', '2026-11-15']) {
+          expect((await report(hid, MONTHLY, day)).groups).toEqual([]);
+        }
+        expect((await report(hid, MONTHLY, '2026-10-15')).other_spent).toBe(10);
+      });
+
+      describe('group carry-over', () => {
+        const carryGroup = (
+          hid: string,
+          groupId: string,
+          [type, periodStart]: [LimitPeriodType, string],
+          carryOver: boolean,
+        ): Promise<LimitReportGroupDto> =>
+          reports.setGroupCarryOver(
+            hid,
+            userId,
+            groupId,
+            {
+              period_type: type,
+              period_start: periodStart,
+              carry_over: carryOver,
+            },
+            NOW,
+          );
+
+        async function overspent(): Promise<{ hid: string; groups: string }> {
+          const hid = await household();
+          const groceries = await group(hid);
+          const bread = await inGroup(hid, groceries);
+          await groupLimitOf(hid, groceries, { from: '2026-09-01' });
+          await bill(hid, '2026-09-10', [[bread, 450]]);
+          return { hid, groups: groceries };
+        }
+
+        it('marks and unmarks, both idempotent; the answer is the next period row', async () => {
+          const { hid, groups } = await overspent();
+          const sep: [LimitPeriodType, string] = [MONTHLY, '2026-09-01'];
+
+          for (let i = 0; i < 2; i++) {
+            expect(await carryGroup(hid, groups, sep, false)).toMatchObject({
+              target: { type: 'group', id: groups },
+              carried_in: 0,
+              limit: 400,
+              carried_from: null,
+            });
+          }
+          expect(
+            groupRow(await report(hid, MONTHLY, '2026-09-15'), groups),
+          ).toMatchObject({ carry_over: false });
+          for (let i = 0; i < 2; i++) {
+            expect(await carryGroup(hid, groups, sep, true)).toMatchObject({
+              carried_in: -50,
+              limit: 350,
+            });
+          }
+        });
+
+        it('an id in upper case marks the period and answers its row', async () => {
+          const { hid, groups } = await overspent();
+          expect(
+            await carryGroup(
+              hid,
+              groups.toUpperCase(),
+              [MONTHLY, '2026-09-01'],
+              false,
+            ),
+          ).toMatchObject({ target: { id: groups }, limit: 400 });
+          const food = await category(hid);
+          await limit(food, MONTHLY, 100, '2026-09-05');
+          expect(
+            await carry(
+              hid,
+              food.toUpperCase(),
+              [MONTHLY, '2026-09-01'],
+              false,
+            ),
+          ).toMatchObject({ category_id: food });
+        });
+
+        it('400 for a future period', async () => {
+          const { hid, groups } = await overspent();
+          await expect(
+            carryGroup(hid, groups, [MONTHLY, '2026-12-01'], false),
+          ).rejects.toBeInstanceOf(BadRequestException);
+        });
+
+        it('404 for a deleted group', async () => {
+          const { hid, groups } = await overspent();
+          await sql(
+            'update category_groups set deleted_at = now() where id = ?',
+            [groups],
+          );
+          await expect(
+            carryGroup(hid, groups, [MONTHLY, '2026-09-01'], false),
+          ).rejects.toBeInstanceOf(NotFoundException);
+        });
+
+        it('404 for a group of another household', async () => {
+          const { groups } = await overspent();
+          const other = await household();
+          await expect(
+            carryGroup(other, groups, [MONTHLY, '2026-09-01'], false),
+          ).rejects.toBeInstanceOf(NotFoundException);
+        });
+
+        it('404 without a limit of the type then', async () => {
+          const { hid, groups } = await overspent();
+          await expect(
+            carryGroup(hid, groups, [QUARTERLY, '2026-07-01'], false),
+          ).rejects.toBeInstanceOf(NotFoundException);
+        });
+      });
+
+      it('unconverted lines of a group: in the row, the breakdown and the carry', async () => {
+        const hid = await household();
+        const groceries = await group(hid);
+        const bread = await inGroup(hid, groceries);
+        await groupLimitOf(hid, groceries, { from: '2026-10-01' });
+        await bill(hid, '2026-10-10', [[bread, 10]], { currency: null });
+        await bill(hid, '2026-11-10', [[bread, 4]], { currency: null });
+
+        const row = groupRow(
+          await report(hid, MONTHLY, '2026-11-15'),
+          groceries,
+        );
+        expect(row).toMatchObject({
+          carry_incomplete: true,
+          unconverted_lines: 1,
+          spent: 0,
+        });
+        expect(row.categories).toMatchObject([
+          { category_id: bread, spent: 0, unconverted_lines: 1 },
+        ]);
+      });
+    });
 
     it('a quarterly report counts a manual group limited in one month of the quarter', async () => {
       const hid = await household();

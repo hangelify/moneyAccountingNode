@@ -32,6 +32,7 @@ import {
 } from './dto/category-limit.dto';
 import {
   LimitReportCategoryDto,
+  LimitReportGroupDto,
   LimitReportDto,
   LimitReportQueryDto,
 } from './dto/limit-report.dto';
@@ -42,6 +43,7 @@ import {
   ApiLimitReportResponses,
   ApiListCategoryLimitsResponses,
   ApiSetCarryOverResponses,
+  ApiSetGroupCarryOverResponses,
   ApiUpdateCategoryLimitResponses,
 } from './decorators/api-responses.decorator';
 
@@ -174,6 +176,28 @@ export class CategoryLimitController {
     @Body() dto: UpdateCategoryLimitDto,
   ): Promise<CategoryLimitDto> {
     return this.limits.updateForGroup({ householdId, groupId }, user.id, dto);
+  }
+
+  @Put('groups/:groupId/carry-over')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      "Mark or unmark a period of a group's limit: do not carry its balance to the next one",
+  })
+  @ApiParam(GROUP_ID_PARAM)
+  @ApiSetGroupCarryOverResponses()
+  setGroupCarryOver(
+    @CurrentHousehold() ctx: HouseholdContext,
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Body() dto: SetCarryOverDto,
+  ): Promise<LimitReportGroupDto> {
+    return this.reports.setGroupCarryOver(
+      ctx.householdId,
+      user.id,
+      groupId,
+      dto,
+    );
   }
 
   @Delete('groups/:groupId')

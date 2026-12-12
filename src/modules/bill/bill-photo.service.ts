@@ -3,6 +3,7 @@ import { InjectRepository } from '@mikro-orm/nestjs';
 import { EntityRepository } from '@mikro-orm/core';
 import { SubCategory } from '../../entities/sub-category.entity';
 import { BillAiOrchestrator } from './bill-ai.orchestrator';
+import { toLineGroupRef } from './bill-lines';
 import type { ParsedBill } from './tasks/schemas/parsed-bill.schema';
 import type { ParsedAndCategorizedBill } from './tasks/schemas/parsed-and-categorized-bill.schema';
 import type {
@@ -38,7 +39,7 @@ export class BillPhotoService {
         deleted_at: null,
         category: { household: { id: householdId }, deleted_at: null },
       },
-      { populate: ['category'] },
+      { populate: ['category.group'] },
     );
 
     if (subs.length === 0) {
@@ -94,6 +95,7 @@ export class BillPhotoService {
           final_price: it.final_price,
           sub_category: null,
           category: null,
+          group: null,
           category_confidence: 0,
         }),
       ),
@@ -130,6 +132,8 @@ export class BillPhotoService {
           category: sub
             ? { id: sub.category.id, name: sub.category.name }
             : null,
+          // A draft has no manual group yet: the category's group, if live.
+          group: toLineGroupRef({ category: sub?.category }),
           category_confidence: it.category_confidence ?? 0,
           category_reasoning: it.category_reasoning ?? undefined,
         };

@@ -66,7 +66,9 @@ import {
   lineCategoryOf,
   numberOrNull,
   toBillResponse,
+  LINE_REFS,
   toCategoryRef,
+  toLineGroupRef,
   type LineCategories,
 } from './bill-lines';
 import {
@@ -391,7 +393,8 @@ export class BillCrudService {
         populate: [
           'market',
           'billSubCategories.sub_category.category',
-          'billSubCategories.category',
+          'billSubCategories.category.group',
+          'billSubCategories.group',
         ],
       },
     );
@@ -452,7 +455,7 @@ export class BillCrudService {
         centsBefore,
       });
       await em.flush();
-      await em.populate(lines, ['sub_category.category', 'category']);
+      await em.populate(lines, [...LINE_REFS]);
       return { bill, dto: this.toDetailDto(bill, lines) };
     });
     await this.warmRate(householdId, updated.bill);
@@ -640,7 +643,8 @@ export class BillCrudService {
       {
         populate: [
           'billSubCategories.sub_category.category',
-          'billSubCategories.category',
+          'billSubCategories.category.group',
+          'billSubCategories.group',
         ],
       },
     );
@@ -674,6 +678,7 @@ export class BillCrudService {
                 }
               : null,
             category: toCategoryRef(bsc.category),
+            group: toLineGroupRef(bsc),
             category_confidence: Number(bsc.category_confidence ?? 0),
             category_reasoning: bsc.category_reasoning ?? undefined,
           }),
@@ -726,7 +731,8 @@ export class BillCrudService {
         populate: [
           'market',
           'billSubCategories.sub_category.category',
-          'billSubCategories.category',
+          'billSubCategories.category.group',
+          'billSubCategories.group',
         ],
         orderBy: { created_at: 'desc', id: 'desc' },
         limit,
@@ -1127,6 +1133,7 @@ export class BillCrudService {
               }
             : null,
           category: toCategoryRef(bsc.category),
+          group: toLineGroupRef(bsc),
           product_count: bsc.product_count,
           // decimal columns are read back as strings.
           amount: Number(bsc.amount),

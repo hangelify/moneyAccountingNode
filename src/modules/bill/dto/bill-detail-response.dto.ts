@@ -2,7 +2,11 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { BillResponseDto } from './bill-response.dto';
 import { PossibleDuplicateDto } from './bill-duplicates.dto';
 import { PaginationMetaDto } from './bill-list-response.dto';
-import { CategoryRefDto, SubCategoryRefDto } from './parsed-bill-response.dto';
+import {
+  CategoryRefDto,
+  LineGroupRefDto,
+  SubCategoryRefDto,
+} from './parsed-bill-response.dto';
 import { BillStatus } from '../../../types/bill-status.enum';
 import { BillParseErrorCode } from '../../../types/bill-parse-error.enum';
 import { BillExchangeRateDto } from './household-conversion.dto';
@@ -24,6 +28,14 @@ export class BillItemResponseDto {
       "The line's category, set with or without a sub-category; null when the line has none",
   })
   category!: CategoryRefDto | null;
+
+  @ApiProperty({
+    type: LineGroupRefDto,
+    nullable: true,
+    description:
+      "The line's group: its manual group, else its category's group; null with neither",
+  })
+  group!: LineGroupRefDto | null;
 
   @ApiProperty({ example: 2 })
   product_count!: number;

@@ -94,6 +94,7 @@ describe('Bill line with a category and no sub-category (e2e)', () => {
           final_price: 1,
           sub_category: { id, name: 'x', category_name: 'x' },
           category: null,
+          group: null,
           category_confidence: 0.9,
         })),
       }),

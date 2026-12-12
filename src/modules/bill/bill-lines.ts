@@ -1,10 +1,13 @@
 import { Bill } from '../../entities/bill.entity';
 import { BillSubCategory } from '../../entities/bill-sub-category.entity';
 import { Category } from '../../entities/category.entity';
+import type { CategoryGroup } from '../../entities/category-group.entity';
 import { Market } from '../../entities/market.entity';
 import { SubCategory } from '../../entities/sub-category.entity';
+import { toCategoryGroupRef } from '../category-group';
 import { isAmountMismatch } from './bill-totals';
 import { BillMarketRefDto, BillResponseDto } from './dto/bill-response.dto';
+import type { LineGroupRefDto } from './dto/parsed-bill-response.dto';
 
 /** Bill line and bill response helpers shared by the bill writers. */
 
@@ -45,6 +48,27 @@ export function assignLineCategory(
 ): void {
   bsc.sub_category = subCat;
   bsc.category = subCat?.category ?? category;
+}
+
+/** What a bill line answers its category and group from (HAN-201). */
+export const LINE_REFS = [
+  'sub_category.category',
+  'category.group',
+  'group',
+] as const;
+
+/**
+ * The line's group, as answered: its manual group, else its category's
+ * group (null when deleted). Needs `group` and `category.group` loaded.
+ */
+export function toLineGroupRef(line: {
+  group?: CategoryGroup | null;
+  category?: Category | null;
+}): LineGroupRefDto | null {
+  if (line.group)
+    return { id: line.group.id, name: line.group.name, manual: true };
+  const ref = toCategoryGroupRef(line.category?.group);
+  return ref && { id: ref.id, name: ref.name, manual: false };
 }
 
 /** The line's own category, as answered; `category` needs its name loaded. */

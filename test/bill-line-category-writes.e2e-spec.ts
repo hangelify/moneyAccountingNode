@@ -91,6 +91,7 @@ describe('Bill line category_id on writes (e2e)', () => {
           final_price: 1,
           sub_category: id ? { id, name: 'x', category_name: 'x' } : null,
           category: null,
+          group: null,
           category_confidence: 0.9,
         })),
       }),

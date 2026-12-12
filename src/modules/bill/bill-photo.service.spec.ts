@@ -92,6 +92,66 @@ describe('BillPhotoService', () => {
     });
   });
 
+  it('answers the group of the category as a non-manual group (HAN-201)', async () => {
+    const subs = [
+      {
+        id: 'sub-a',
+        name: 'bun',
+        category: {
+          id: 'cat-a',
+          name: 'Bread',
+          group: { id: 'grp-a', name: 'Food', deleted_at: undefined },
+        },
+      },
+      {
+        id: 'sub-b',
+        name: 'milk',
+        category: {
+          id: 'cat-b',
+          name: 'Dairy',
+          group: { id: 'grp-b', name: 'Gone', deleted_at: new Date() },
+        },
+      },
+    ];
+    const line = (name: string, sub: string | null): object => ({
+      name,
+      quantity: 1,
+      unit: 'piece',
+      weight_kg: null,
+      price_per_kg: null,
+      final_price: 1,
+      sub_category_id: sub,
+      category_confidence: 0.9,
+    });
+    const repo = makeRepo(subs);
+    const svc = new BillPhotoService(
+      makeOrchestrator({
+        bill: {
+          market_name: null,
+          bill_date: null,
+          currency: null,
+          total_amount: 3,
+          items: [line('BUN', 'sub-a'), line('MILK', 'sub-b'), line('X', null)],
+        },
+      }),
+      repo,
+    );
+    const { parsed: res } = await svc.parseAndCategorize(
+      Buffer.from('x'),
+      'image/png',
+      HOUSEHOLD_ID,
+      USER_ID,
+    );
+    expect(res.items.map((i) => i.group)).toEqual([
+      { id: 'grp-a', name: 'Food', manual: false },
+      null,
+      null,
+    ]);
+    expect(repo.find).toHaveBeenCalledWith(expect.anything(), {
+      populate: ['category.group'],
+    });
+  });
+
   it('sets sub_category null when AI returned null sub_category_id', async () => {
     const bill = {
       market_name: null,

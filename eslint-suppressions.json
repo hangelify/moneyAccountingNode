@@ -649,7 +649,7 @@
       "count": 3
     },
     "@typescript-eslint/no-unnecessary-condition": {
-      "count": 6
+      "count": 5
     },
     "@typescript-eslint/no-unnecessary-type-conversion": {
       "count": 5

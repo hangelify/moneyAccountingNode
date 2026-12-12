@@ -624,6 +624,7 @@ describe('BillCrudService', () => {
       const { service, subCategoryRepo, em } = makeService();
       const bill = {
         id: billId,
+        household: { id: householdId },
         status: BillStatus.DRAFT,
         amount: 9.99,
         bill_date: '2026-05-19',
@@ -663,6 +664,7 @@ describe('BillCrudService', () => {
       const { service, em, duplicates } = makeService();
       const bill = {
         id: billId,
+        household: { id: householdId },
         status: BillStatus.DRAFT,
         amount: 9.99,
         bill_date: '2026-05-19',

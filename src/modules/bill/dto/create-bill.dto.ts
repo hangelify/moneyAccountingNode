@@ -37,14 +37,18 @@ export const MAX_BILL_DESCRIPTION_LENGTH = 1000;
 export class CreateBillItemDto {
   @ApiPropertyOptional({
     format: 'uuid',
-    description: 'Send sub_category_id, category_id or both',
+    description: 'Send sub_category_id, category_id, group_id or a combination',
   })
-  // Required, with a "must be defined" error, when category_id is missing.
+  // Required, with a "must be defined" error, when the line names neither a
+  // category nor a group.
   @ValidateIf(
     (o: CreateBillItemDto) =>
-      o.sub_category_id != null || o.category_id == null,
+      o.sub_category_id != null ||
+      (o.category_id == null && o.group_id == null),
   )
-  @IsDefined({ message: 'Send sub_category_id, category_id or both' })
+  @IsDefined({
+    message: 'Send sub_category_id, category_id, group_id or a combination',
+  })
   @IsUUID()
   sub_category_id?: string | null;
 
@@ -56,6 +60,16 @@ export class CreateBillItemDto {
   @IsUUID()
   @IsOptional()
   category_id?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      "Manual group of the line (HAN-201); without one the line is in its category's group. On a line with id: omitted keeps its manual group, null resets it to the category's group",
+  })
+  @IsUUID()
+  @IsOptional()
+  group_id?: string | null;
 
   @ApiProperty({ example: 1 })
   @IsInt()

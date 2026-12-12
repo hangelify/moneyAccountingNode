@@ -80,12 +80,12 @@ export class ConfirmBillItemDto extends OmitType(CreateBillItemDto, [
   @ApiPropertyOptional({
     example: 'LAPTE 1L',
     description:
-      'Name as printed on the receipt. Defaults to the draft line name, else the sub-category name, else the category name; required on a new line with neither.',
+      'Name as printed on the receipt. Defaults to the draft line name, else the sub-category name, else the category name, else the group name; required on a new line with none of them.',
   })
   @ValidateIf(
     (o: ConfirmBillItemDto) =>
       o.raw_name !== undefined ||
-      (!o.id && !o.sub_category_id && !o.category_id),
+      (!o.id && !o.sub_category_id && !o.category_id && !o.group_id),
   )
   @IsString()
   @Length(1, 255)

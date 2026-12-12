@@ -102,6 +102,7 @@ import {
 } from './dto/bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
 import {
+  andCategory,
   categoryLines,
   countBills,
   inPeriod,
@@ -115,7 +116,9 @@ import {
   targetLines,
 } from './bill-slice.queries';
 import { BillsByCategoryQueryDto } from './dto/bills-by-category-query.dto';
-import { readCategoryRef } from './bill-slice-refs';
+import { readCategoryRef, readGroupRef } from './bill-slice-refs';
+import { BillsByGroupQueryDto } from './dto/bills-by-group-query.dto';
+import { BillsByGroupResponseDto } from './dto/bills-by-group-response.dto';
 import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
 import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
 
@@ -384,6 +387,64 @@ export class BillCrudService {
       start: period.start,
       end: period.end,
       other_total: list.total.total,
+      household_currency: currency,
+      unconverted_lines: list.total.unconverted_lines,
+    };
+  }
+
+  /**
+   * Confirmed bills of a limit period with a line counting against the
+   * group's limit (HAN-198), each whole with that contribution, and the
+   * total: the group's row of the limits report; with `category_id`, the row
+   * of the group's breakdown (`none`: lines without a category). 404 for a
+   * group not the household's or deleted, and a category not the household's.
+   */
+  async listBillsByGroup(
+    householdId: string,
+    groupId: string,
+    query: BillsByGroupQueryDto,
+    now: Date = new Date(),
+  ): Promise<BillsByGroupResponseDto> {
+    const base = listWhere(householdId, query);
+    const conn = this.em.getConnection();
+    const group = await readGroupRef(conn, householdId, groupId);
+    if (!group) throw new NotFoundException('Category group not found');
+    const categoryId = query.category_id;
+    const category =
+      categoryId && categoryId !== 'none'
+        ? await readCategoryRef(conn, householdId, categoryId)
+        : undefined;
+    if (categoryId && categoryId !== 'none' && !category) {
+      throw new NotFoundException('Category not found');
+    }
+
+    const period = limitPeriod(householdId, query.period_type, query.date, now);
+    const currency = await this.loadListRates(
+      householdId,
+      periodRateRange(query, period),
+      query,
+    );
+    const lines = targetLines(period, `group:${groupId}`);
+    const slice = categoryId
+      ? andCategory(lines, category ? category.id : null)
+      : lines;
+    const list = await this.readSlice(slice, inPeriod(base, period), query);
+
+    return {
+      data: list.rows.map((r) =>
+        Object.assign(toListItem(r), {
+          group_amount: numberOrNull(r.slice_amount),
+        }),
+      ),
+      meta: list.meta,
+      group,
+      category: category
+        ? { id: category.id, name: category.name, archived: category.archived }
+        : null,
+      period_type: query.period_type,
+      start: period.start,
+      end: period.end,
+      group_total: list.total.total,
       household_currency: currency,
       unconverted_lines: list.total.unconverted_lines,
     };

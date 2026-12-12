@@ -26,3 +26,17 @@ export async function readCategoryRef(
   )) as CategoryRefRow[];
   return rows[0];
 }
+
+/** The household's group, not deleted; undefined otherwise. */
+export async function readGroupRef(
+  conn: Connection,
+  householdId: string,
+  groupId: string,
+): Promise<{ id: string; name: string } | undefined> {
+  const rows = (await conn.execute(
+    `SELECT id, name FROM category_groups
+     WHERE  id = ? AND household_id = ? AND deleted_at IS NULL`,
+    [groupId, householdId],
+  )) as { id: string; name: string }[];
+  return rows[0];
+}

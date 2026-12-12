@@ -71,6 +71,8 @@ import { Currency } from '../../types/currency.enum';
 import { BillListResponseDto } from './dto/bill-list-response.dto';
 import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
 import { BillsByCategoryQueryDto } from './dto/bills-by-category-query.dto';
+import { BillsByGroupQueryDto } from './dto/bills-by-group-query.dto';
+import { BillsByGroupResponseDto } from './dto/bills-by-group-response.dto';
 import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
 import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
 import {
@@ -88,6 +90,7 @@ import {
   ApiMoveBillsResponses,
   ApiListBillsResponses,
   ApiBillsByCategoryResponses,
+  ApiBillsByGroupResponses,
   ApiBillsOutsideLimitsResponses,
   ApiGetBillResponses,
   ApiUpdateBillResponses,
@@ -369,6 +372,21 @@ export class BillController {
       categoryId,
       query,
     );
+  }
+
+  @Get('by-category-group/:groupId')
+  @ApiOperation({
+    summary:
+      "List confirmed bills of a limit period with a line counting against the group's limit, each with that contribution, and the total, equal to spent of the group's row in the limits report; with category_id ('none': lines without a category), equal to that row of the group's breakdown (same filters as GET /bills). Groups, manual groups of lines and the groups' categories are read as they are now, for past periods too.",
+  })
+  @ApiBillsByGroupResponses()
+  async listBillsByGroup(
+    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Query() query: BillsByGroupQueryDto,
+  ): Promise<BillsByGroupResponseDto> {
+    return this.billCrud.listBillsByGroup(ctx.householdId, groupId, query);
   }
 
   @Get('outside-limits')

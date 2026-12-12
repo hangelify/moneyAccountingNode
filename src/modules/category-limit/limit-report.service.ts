@@ -17,18 +17,22 @@ import {
   buildLimitReport,
   ChainPeriod,
   chainPeriods,
+  LimitPeriodRef,
   LimitRowFigures,
-  ReportTargetInfo,
   SpentRow,
 } from './limit-report';
 import {
-  BaseLimitKey,
   convertBaseLimits,
   fetchSpent,
   readCurrency,
   readLimits,
-  VersionRow,
 } from './limit-report.queries';
+import {
+  baseLimits,
+  foreignBaseLimits,
+  spentRanges,
+  targetInfo,
+} from './limit-report.inputs';
 import {
   assertLimitAt,
   CarryStopKey,
@@ -165,15 +169,17 @@ export class LimitReportService {
       dto: SetCarryOverDto;
       now: Date;
     },
-    target: LimitTarget,
+    { type, id }: LimitTarget,
     rows: (report: LimitReportDto) => Row[],
   ): Promise<Row> {
     const { householdId, userId, dto, now } = request;
-    const type = dto.period_type;
+    // A uuid compares case-blind in SQL, but the report answers lowercase.
+    const target: LimitTarget = { type, id: id.toLowerCase() };
+    const periodType = dto.period_type;
     const periodStart = dto.period_start;
-    if (periodStart !== limitPeriodStart(type, periodStart)) {
+    if (periodStart !== limitPeriodStart(periodType, periodStart)) {
       throw new BadRequestException(
-        `period_start ${periodStart} is not the start of a ${type} period`,
+        `period_start ${periodStart} is not the start of a ${periodType} period`,
       );
     }
     if (periodStart > todayIsoDate(now)) {
@@ -185,7 +191,7 @@ export class LimitReportService {
     const key: CarryStopKey = {
       householdId,
       target,
-      periodType: type,
+      periodType,
       periodStart,
     };
     await this.em.fork().transactional(async (tx) => {
@@ -197,22 +203,22 @@ export class LimitReportService {
       }
     });
 
-    const rowOf = async ([periodType, start]: [
-      LimitPeriodType,
-      string,
-    ]): Promise<Row> => {
-      const report = await this.report(householdId, periodType, start, now);
+    const rowOf = async (ref: LimitPeriodRef): Promise<Row> => {
+      const { period_type: refType, period_start: start } = ref;
+      const report = await this.report(householdId, refType, start, now);
       const found = rows(report).find(
         (r) => r.target.type === target.type && r.target.id === target.id,
       );
       if (found) return found;
       throw new InternalServerErrorException(
-        `${targetKey(target)} is not in the ${periodType} report of ${start}`,
+        `${targetKey(target)} is not in the ${refType} report of ${start}`,
       );
     };
-    const marked = await rowOf([type, periodStart]);
-    const next = marked.carries_to;
-    return next ? rowOf([next.period_type, next.period_start]) : marked;
+    const marked = await rowOf({
+      period_type: periodType,
+      period_start: periodStart,
+    });
+    return marked.carries_to ? rowOf(marked.carries_to) : marked;
   }
 
   /**
@@ -270,80 +276,4 @@ export class LimitReportService {
       };
     });
   }
-}
-
-/**
- * The range to read spending of, per period type of the chains: from the
- * earliest start to the latest end of its periods. The report type always
- * covers at least `[start, end)`, for the facts and `other_spent`.
- */
-function spentRanges(
-  type: LimitPeriodType,
-  range: { start: string; end: string },
-  chains: Map<string, ChainPeriod[]>,
-): Map<LimitPeriodType, { start: string; end: string }> {
-  const ranges = new Map([[type, { ...range }]]);
-  for (const p of [...chains.values()].flat()) {
-    const periodType = p.version.period_type;
-    const end = limitPeriodEnd(periodType, p.period_start);
-    const r = ranges.get(periodType);
-    if (!r) {
-      ranges.set(periodType, { start: p.period_start, end });
-      continue;
-    }
-    if (p.period_start < r.start) r.start = p.period_start;
-    if (end > r.end) r.end = end;
-  }
-  return ranges;
-}
-
-const baseKey = (p: ChainPeriod): string => `${p.version.id}|${p.period_start}`;
-
-/** Chain periods whose version is not in the household currency. */
-function foreignBaseLimits(
-  chains: Map<string, ChainPeriod[]>,
-  currency: Currency,
-  today: string,
-): BaseLimitKey[] {
-  return [...chains.values()].flat().flatMap((p) =>
-    p.version.currency === currency
-      ? []
-      : [
-          {
-            key: baseKey(p),
-            amount: p.version.amount,
-            currency: p.version.currency,
-            // A future period converts at today's rate.
-            day: p.period_start < today ? p.period_start : today,
-          },
-        ],
-  );
-}
-
-/** Base limits in household currency; null when no rate is saved. */
-function baseLimits(
-  chains: Map<string, ChainPeriod[]>,
-  currency: Currency,
-  converted: Map<string, string | null>,
-): Map<string, string | null> {
-  const result = new Map<string, string | null>();
-  for (const p of [...chains.values()].flat()) {
-    const key = baseKey(p);
-    result.set(
-      key,
-      p.version.currency === currency
-        ? p.version.amount
-        : (converted.get(key) ?? null),
-    );
-  }
-  return result;
-}
-
-function targetInfo(versions: VersionRow[]): Map<string, ReportTargetInfo> {
-  return new Map(
-    versions.map((v) => [
-      targetKey(v.target),
-      { target: v.target, name: v.name, archived: v.archived },
-    ]),
-  );
 }

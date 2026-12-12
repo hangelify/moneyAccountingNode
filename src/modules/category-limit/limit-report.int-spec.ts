@@ -1729,6 +1729,28 @@ describe('limits report (PostgreSQL)', () => {
           }
         });
 
+        it('an id in upper case marks the period and answers its row', async () => {
+          const { hid, groups } = await overspent();
+          expect(
+            await carryGroup(
+              hid,
+              groups.toUpperCase(),
+              [MONTHLY, '2026-09-01'],
+              false,
+            ),
+          ).toMatchObject({ target: { id: groups }, limit: 400 });
+          const food = await category(hid);
+          await limit(food, MONTHLY, 100, '2026-09-05');
+          expect(
+            await carry(
+              hid,
+              food.toUpperCase(),
+              [MONTHLY, '2026-09-01'],
+              false,
+            ),
+          ).toMatchObject({ category_id: food });
+        });
+
         it('400 for a future period', async () => {
           const { hid, groups } = await overspent();
           await expect(

@@ -841,6 +841,18 @@ describe('draft from AI output (PostgreSQL)', () => {
   });
 
   describe('a line with a category and no sub-category (HAN-96)', () => {
+    const otherHouseholds: string[] = [];
+
+    afterAll(async () => {
+      const conn = orm.em.getConnection();
+      for (const id of otherHouseholds) {
+        await conn.execute('DELETE FROM categories WHERE household_id = ?', [
+          id,
+        ]);
+        await conn.execute('DELETE FROM households WHERE id = ?', [id]);
+      }
+    });
+
     it('keeps the category of a line the model could only categorize', async () => {
       const modelAnswer = {
         is_receipt: true,
@@ -924,6 +936,58 @@ describe('draft from AI output (PostgreSQL)', () => {
       expect(items).toHaveLength(1);
       expect(defined(items[0]).category).toBeNull();
     });
+
+    it.each([
+      [
+        'deleted',
+        async (fork: EntityManager): Promise<string> => {
+          const cat = fork.create(Category, {
+            name: 'Gone',
+            household: fork.getReference(Household, householdId),
+            deleted_at: new Date(),
+          } as never);
+          await fork.flush();
+          return cat.id;
+        },
+      ],
+      [
+        "another household's",
+        async (fork: EntityManager): Promise<string> => {
+          const household = fork.create(Household, {
+            name: 'HAN-96 other',
+            currency: Currency.EUR,
+            created_by: fork.getReference(User, userId),
+          } as never);
+          const cat = fork.create(Category, {
+            name: 'Foreign',
+            household,
+          } as never);
+          await fork.flush();
+          otherHouseholds.push(household.id);
+          return cat.id;
+        },
+      ],
+    ])(
+      'saves a line without a category when its category is %s',
+      async (_kind, makeCategory) => {
+        const categoryOfLine = await makeCategory(orm.em.fork());
+        const { id } = await crud(orm.em.fork()).createDraftFromParsed(
+          householdId,
+          userId,
+          parsedDto({
+            items: [
+              lineWith({
+                sub_category: null,
+                category: { id: categoryOfLine, name: 'X' },
+              }),
+            ],
+          }),
+        );
+
+        const { items } = await loadDraft(id);
+        expect(defined(items[0]).category).toBeNull();
+      },
+    );
 
     it("takes the sub-category's category over the line's category", async () => {
       const { id } = await crud(orm.em.fork()).createDraftFromParsed(

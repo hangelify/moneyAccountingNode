@@ -1,16 +1,28 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { BillListItemDto } from './bill-response.dto';
 
+/** A bill in the batch answer: a resend also returns the bills deleted since. */
+export class ManualBatchBillDto extends BillListItemDto {
+  @ApiProperty({
+    type: String,
+    format: 'date-time',
+    nullable: true,
+    description:
+      'Set when the bill was deleted after the first submit; null otherwise',
+  })
+  deleted_at!: string | null;
+}
+
 export class ManualBatchResponseDto {
   @ApiProperty({ format: 'uuid' })
   client_batch_id!: string;
 
   @ApiProperty({
-    type: [BillListItemDto],
+    type: [ManualBatchBillDto],
     description:
       'One bill per row, in row order; on a replay, the bills the first submit saved',
   })
-  bills!: BillListItemDto[];
+  bills!: ManualBatchBillDto[];
 }
 
 export class ManualBatchRowErrorDto {

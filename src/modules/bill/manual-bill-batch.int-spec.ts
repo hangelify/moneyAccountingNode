@@ -412,10 +412,42 @@ describe('manual expense batch (PostgreSQL)', () => {
       (
         (await sql('select deleted_at from bills where id = ?', [
           defined(first.body.bills[0]).id,
-        ])) as { deleted_at: Date | null }[]
+        ])) as { deleted_at: string | null }[]
       )[0],
     );
     expect(deleted.deleted_at).not.toBeNull();
+    // The answer says which bill is gone (HAN-131).
+    expect(defined(again.body.bills[0]).deleted_at).toBe(
+      new Date(deleted.deleted_at ?? '').toISOString(),
+    );
+    expect(again.body.bills.slice(1).map((x) => x.deleted_at)).toEqual([
+      null,
+      null,
+    ]);
+  });
+
+  it('marks every bill as live in a new batch', async () => {
+    const { body } = await save(batch([row(), row()]));
+
+    expect(body.bills.map((x) => x.deleted_at)).toEqual([null, null]);
+  });
+
+  it('answers a resend whose bills were all deleted', async () => {
+    const dto = batch([row(), row()]);
+    const first = await save(dto);
+    for (const bill of first.body.bills) {
+      await services().crud.softDeleteBill(bill.id, a.id);
+    }
+
+    const again = await save(dto);
+
+    expect(again.created).toBe(false);
+    expect(again.body.bills.map((x) => x.id)).toEqual(
+      first.body.bills.map((x) => x.id),
+    );
+    for (const bill of again.body.bills) {
+      expect(bill.deleted_at).toEqual(expect.any(String));
+    }
   });
 
   it('answers a resend after its category was deleted', async () => {

@@ -31,9 +31,11 @@ import {
   DEFAULT_BILL_ITEM_TOLERANCE,
 } from './bill-totals';
 import { BillConversionService } from './household-conversion';
-import { BillListItemDto } from './dto/bill-response.dto';
 import { ManualBatchDto, ManualBatchRowDto } from './dto/manual-batch.dto';
-import { ManualBatchResponseDto } from './dto/manual-batch-response.dto';
+import {
+  ManualBatchBillDto,
+  ManualBatchResponseDto,
+} from './dto/manual-batch-response.dto';
 
 /**
  * Saves the manual quick-entry form: each row becomes a confirmed bill with
@@ -265,7 +267,7 @@ export class ManualBillBatchService {
     );
     return {
       client_batch_id: key,
-      bills: bills.map((bill): BillListItemDto => {
+      bills: bills.map((bill): ManualBatchBillDto => {
         const conversion = converted.get(bill.id);
         return {
           ...toBillResponse(
@@ -277,6 +279,7 @@ export class ManualBillBatchService {
           duplicate_of_id: bill.duplicate_of?.id ?? null,
           household_currency: conversion?.household_currency,
           household_amount: conversion?.household_amount ?? null,
+          deleted_at: bill.deleted_at?.toISOString() ?? null,
         };
       }),
     };

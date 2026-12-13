@@ -186,14 +186,23 @@ export class ManualBillBatchService {
     refs: BatchRefs,
   ): Promise<Bill[]> {
     // One market per name, ignoring case; the first spelling names it.
-    const byName = new Map<string, Market>();
+    const spellings = new Map<string, string>();
     for (const { market_name: name } of dto.rows) {
-      if (name && !byName.has(name.toLowerCase())) {
-        byName.set(
-          name.toLowerCase(),
-          await this.markets.findOrCreate(em, householdId, { name }),
-        );
+      if (name && !spellings.has(name.toLowerCase())) {
+        spellings.set(name.toLowerCase(), name);
       }
+    }
+    // Created in name order, so two batches naming the same new markets
+    // lock them in the same order and cannot deadlock (HAN-131).
+    const byName = new Map<string, Market>();
+    // The keys are unique, so no two compare equal.
+    for (const [key, name] of [...spellings].sort(([x], [y]) =>
+      x < y ? -1 : 1,
+    )) {
+      byName.set(
+        key,
+        await this.markets.findOrCreate(em, householdId, { name }),
+      );
     }
 
     const groups = await this.lockGroups(em, householdId, dto.rows);

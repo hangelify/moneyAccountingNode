@@ -490,6 +490,53 @@ describe('manual expense batch (PostgreSQL)', () => {
     expect(live.map((m) => m.id)).toEqual([defined(body.bills[0]).market!.id]);
   });
 
+  it('does not deadlock two batches that create the same markets in opposite order', async () => {
+    // Each batch inserts its first market, then waits until the other batch
+    // has inserted its own: in row order the two then wait on each other's
+    // uncommitted market. In a fixed order the second batch waits on the
+    // first one's insert instead, so the wait gives up after a while (HAN-131).
+    const original = MarketService.prototype.findOrCreate;
+    const started = new WeakSet<MarketService>();
+    let inserted = 0;
+    let release!: () => void;
+    const bothInserted = new Promise<void>((r) => (release = r));
+    const spy = jest
+      .spyOn(MarketService.prototype, 'findOrCreate')
+      .mockImplementation(async function (this: MarketService, ...args) {
+        const market = await original.apply(this, args);
+        if (!started.has(this)) {
+          started.add(this);
+          if (++inserted === 2) release();
+          await Promise.race([
+            bothInserted,
+            new Promise((r) => setTimeout(r, 500)),
+          ]);
+        }
+        return market;
+      });
+    try {
+      const [x, y] = await Promise.all([
+        save(
+          batch([row({ market_name: 'Alpha' }), row({ market_name: 'Beta' })]),
+        ),
+        save(
+          batch([row({ market_name: 'beta' }), row({ market_name: 'alpha' })]),
+        ),
+      ]);
+
+      expect(x.created && y.created).toBe(true);
+      const live = await sql(
+        `select lower(name) as n from markets where household_id = ? and lower(name) in ('alpha', 'beta') and deleted_at is null order by n`,
+        [a.id],
+      );
+      expect(live).toEqual([{ n: 'alpha' }, { n: 'beta' }]);
+      expect(y.body.bills[0]?.market?.id).toBe(x.body.bills[1]?.market?.id);
+      expect(y.body.bills[1]?.market?.id).toBe(x.body.bills[0]?.market?.id);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('uses the market named by id', async () => {
     const { body } = await save(batch([row({ market_id: a.market })]));
 

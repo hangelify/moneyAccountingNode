@@ -1,17 +1,11 @@
-import {
-  BadRequestException,
-  Inject,
-  Injectable,
-  Logger,
-  Optional,
-} from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   EntityManager,
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
 import { Bill, BILLS_CLIENT_BATCH_UNIQUE } from '../../entities/bill.entity';
-import { BillSubCategory } from '../../entities/bill-sub-category.entity';
 import { Category } from '../../entities/category.entity';
+import type { CategoryGroup } from '../../entities/category-group.entity';
 import { Household } from '../../entities/household.entity';
 import { Market } from '../../entities/market.entity';
 import { SubCategory } from '../../entities/sub-category.entity';
@@ -22,7 +16,16 @@ import { Currency } from '../../types/currency.enum';
 import { ExchangeRateService } from '../exchange-rate';
 import { MarketService } from '../market';
 import { warmBillRates } from './bill-rates';
-import { assignLineCategory, toBillResponse } from './bill-lines';
+import { toBillResponse } from './bill-lines';
+import { findLockedGroups } from './line-groups';
+import {
+  addRowLines,
+  type BatchRefs,
+  groupErrors,
+  rejectRows,
+  rowErrors,
+  rowParts,
+} from './manual-batch-lines';
 import {
   BILL_ITEM_TOLERANCE,
   DEFAULT_BILL_ITEM_TOLERANCE,
@@ -30,22 +33,13 @@ import {
 import { BillConversionService } from './household-conversion';
 import { BillListItemDto } from './dto/bill-response.dto';
 import { ManualBatchDto, ManualBatchRowDto } from './dto/manual-batch.dto';
-import {
-  ManualBatchResponseDto,
-  ManualBatchRowErrorDto,
-} from './dto/manual-batch-response.dto';
-
-/** What each row of a checked batch names, by id. */
-interface RowRefs {
-  categories: Map<string, Category>;
-  subCats: Map<string, SubCategory>;
-  markets: Map<string, Market>;
-}
+import { ManualBatchResponseDto } from './dto/manual-batch-response.dto';
 
 /**
  * Saves the manual quick-entry form: each row becomes a confirmed bill with
- * one line (HAN-48). The batch is all or nothing, and `client_batch_id`
- * makes a resent submit return the bills it saved instead of copies.
+ * one line (HAN-48), or one line per part of a split row (HAN-175). The
+ * batch is all or nothing, and `client_batch_id` makes a resent submit return
+ * the bills it saved instead of copies.
  */
 @Injectable()
 export class ManualBillBatchService {
@@ -132,22 +126,24 @@ export class ManualBillBatchService {
   private async checkRows(
     householdId: string,
     rows: ManualBatchRowDto[],
-  ): Promise<RowRefs> {
-    const ids = (pick: (r: ManualBatchRowDto) => string | undefined) => [
-      ...new Set(rows.map(pick).filter((v): v is string => !!v)),
+  ): Promise<BatchRefs> {
+    const parts = rows.flatMap(rowParts);
+    const ids = <T>(items: T[], pick: (x: T) => string | undefined) => [
+      ...new Set(items.map(pick).filter((v): v is string => !!v)),
     ];
-    const categoryIds = ids((r) => r.category_id);
-    const subCatIds = ids((r) => r.sub_category_id);
-    const marketIds = ids((r) => r.market_id);
+    const categoryIds = ids(parts, (p) => p.category_id);
+    const subCatIds = ids(parts, (p) => p.sub_category_id);
+    const marketIds = ids(rows, (r) => r.market_id);
 
-    const refs: RowRefs = {
+    const refs: BatchRefs = {
       categories: new Map(
-        (
-          await this.em.find(Category, {
-            id: { $in: categoryIds },
-            household: householdId,
-            deleted_at: null,
-          })
+        (categoryIds.length
+          ? await this.em.find(Category, {
+              id: { $in: categoryIds },
+              household: householdId,
+              deleted_at: null,
+            })
+          : []
         ).map((c) => [c.id, c]),
       ),
       subCats: new Map(
@@ -176,31 +172,8 @@ export class ManualBillBatchService {
       ),
     };
 
-    const errors: ManualBatchRowErrorDto[] = [];
-    rows.forEach((row, index) => {
-      const fail = (field: string, message: string) =>
-        errors.push({ index, field, message });
-      if (!refs.categories.has(row.category_id)) {
-        fail('category_id', 'Category not found');
-      }
-      if (row.sub_category_id) {
-        const subCat = refs.subCats.get(row.sub_category_id);
-        if (!subCat) fail('sub_category_id', 'Sub-category not found');
-        else if (subCat.category.id !== row.category_id) {
-          fail('sub_category_id', 'Sub-category is not in this category');
-        }
-      }
-      if (row.market_id && !refs.markets.has(row.market_id)) {
-        fail('market_id', 'Market not found');
-      }
-    });
-    if (errors.length) {
-      throw new BadRequestException({
-        statusCode: 400,
-        message: 'Some rows are invalid',
-        errors,
-      });
-    }
+    const errors = rows.flatMap((row, index) => rowErrors(row, index, refs));
+    if (errors.length) rejectRows(errors);
     return refs;
   }
 
@@ -210,7 +183,7 @@ export class ManualBillBatchService {
     userId: string,
     householdCurrency: Currency,
     dto: ManualBatchDto,
-    refs: RowRefs,
+    refs: BatchRefs,
   ): Promise<Bill[]> {
     // One market per name, ignoring case; the first spelling names it.
     const byName = new Map<string, Market>();
@@ -222,6 +195,8 @@ export class ManualBillBatchService {
         );
       }
     }
+
+    const groups = await this.lockGroups(em, householdId, dto.rows);
 
     const bills = dto.rows.map((row, index) => {
       const bill = new Bill();
@@ -242,22 +217,32 @@ export class ManualBillBatchService {
           : undefined;
       if (market) bill.market = market;
 
-      const subCat = row.sub_category_id
-        ? refs.subCats.get(row.sub_category_id)!
-        : null;
-      const category = refs.categories.get(row.category_id)!;
-      const line = new BillSubCategory();
-      line.bill = bill;
-      assignLineCategory(line, subCat, category);
-      line.raw_name = row.note ?? subCat?.name ?? category.name;
-      line.product_count = 1;
-      line.amount = row.amount;
-      bill.billSubCategories.add(line);
+      addRowLines(bill, row, index, { refs, groups });
       em.persist(bill);
       return bill;
     });
     await em.flush();
     return bills;
+  }
+
+  /**
+   * The groups the rows' lines name, locked for the write; 400 by row and
+   * field when one is unknown, deleted or of another household.
+   */
+  private async lockGroups(
+    em: EntityManager,
+    householdId: string,
+    rows: ManualBatchRowDto[],
+  ): Promise<Map<string, CategoryGroup>> {
+    const parts = rows.flatMap(rowParts);
+    const groups = await findLockedGroups(
+      em,
+      householdId,
+      parts.flatMap((p) => (p.group_id ? [p.group_id] : [])),
+    );
+    const errors = groupErrors(parts, groups);
+    if (errors.length) rejectRows(errors);
+    return groups;
   }
 
   private async toResponse(

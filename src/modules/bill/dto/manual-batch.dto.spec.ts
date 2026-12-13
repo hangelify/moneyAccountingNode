@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, ValidationError } from 'class-validator';
-import { ManualBatchDto, MAX_MANUAL_BATCH_ROWS } from './manual-batch.dto';
+import {
+  ManualBatchDto,
+  MAX_MANUAL_BATCH_ROWS,
+  MAX_MANUAL_PARTS,
+} from './manual-batch.dto';
 
 const row = (over: Record<string, unknown> = {}) => ({
   bill_date: '2026-11-09',
@@ -104,10 +108,7 @@ describe('ManualBatchDto', () => {
     ).toEqual(['rows.0.market_id.notWithMarketName']);
   });
 
-  it('requires a category and a batch key', () => {
-    expect(rowFailures({ category_id: undefined })).toContain(
-      'rows.0.category_id.isUuid',
-    );
+  it('requires a batch key', () => {
     expect(failuresOf({ client_batch_id: 'nope' })).toEqual([
       'client_batch_id.isUuid',
     ]);
@@ -117,5 +118,98 @@ describe('ManualBatchDto', () => {
     expect(rowFailures({ currency: 'XYZ' })).toEqual([
       'rows.0.currency.isEnum',
     ]);
+  });
+  it('accepts a group alone, a group with a category, and parts', () => {
+    expect(
+      rowFailures({ category_id: undefined, group_id: randomUUID() }),
+    ).toEqual([]);
+    expect(rowFailures({ group_id: randomUUID() })).toEqual([]);
+    expect(
+      rowFailures({ category_id: undefined, sub_category_id: randomUUID() }),
+    ).toEqual([]);
+    expect(
+      rowFailures({
+        category_id: undefined,
+        amount: 100,
+        parts: [
+          { group_id: randomUUID(), amount: 27 },
+          {
+            category_id: randomUUID(),
+            group_id: randomUUID(),
+            amount: 30,
+            note: 'milk',
+          },
+          { sub_category_id: randomUUID(), amount: 43 },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it('needs a target on a row without parts and on each part', () => {
+    expect(rowFailures({ category_id: undefined })).toEqual([
+      'rows.0.sub_category_id.isDefined',
+      'rows.0.sub_category_id.isUuid',
+    ]);
+    expect(
+      rowFailures({
+        category_id: undefined,
+        parts: [{ amount: 1 }, { group_id: randomUUID(), amount: 0.5 }],
+      }),
+    ).toEqual([
+      'rows.0.parts.0.sub_category_id.isDefined',
+      'rows.0.parts.0.sub_category_id.isUuid',
+    ]);
+  });
+
+  it('refuses a row target together with parts', () => {
+    const parts = [
+      { group_id: randomUUID(), amount: 1 },
+      { group_id: randomUUID(), amount: 0.5 },
+    ];
+    expect(rowFailures({ parts })).toEqual(['rows.0.category_id.notWithParts']);
+    expect(
+      rowFailures({ category_id: undefined, group_id: randomUUID(), parts }),
+    ).toEqual(['rows.0.group_id.notWithParts']);
+    expect(
+      rowFailures({
+        category_id: undefined,
+        sub_category_id: randomUUID(),
+        parts,
+      }),
+    ).toEqual(['rows.0.sub_category_id.notWithParts']);
+  });
+
+  it('takes 2 to 20 parts with valid amounts', () => {
+    const part = (): { group_id: string; amount: number } => ({
+      group_id: randomUUID(),
+      amount: 1,
+    });
+    expect(rowFailures({ category_id: undefined, parts: [part()] })).toEqual([
+      'rows.0.parts.arrayMinSize',
+    ]);
+    expect(
+      rowFailures({
+        category_id: undefined,
+        parts: Array.from({ length: MAX_MANUAL_PARTS + 1 }, part),
+      }),
+    ).toEqual(['rows.0.parts.arrayMaxSize']);
+    expect(
+      rowFailures({
+        category_id: undefined,
+        parts: Array.from({ length: MAX_MANUAL_PARTS }, part),
+      }),
+    ).toEqual([]);
+    expect(
+      rowFailures({
+        category_id: undefined,
+        parts: [part(), { group_id: randomUUID(), amount: 0 }],
+      }),
+    ).toEqual(['rows.0.parts.1.amount.isPositive']);
+    expect(
+      rowFailures({
+        category_id: undefined,
+        parts: [part(), { group_id: 'x', amount: 1 }],
+      }),
+    ).toEqual(['rows.0.parts.1.group_id.isUuid']);
   });
 });

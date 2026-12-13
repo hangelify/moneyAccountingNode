@@ -2,6 +2,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsDefined,
   IsEnum,
   IsNumber,
   IsOptional,
@@ -11,6 +12,7 @@ import {
   Length,
   Max,
   ValidateBy,
+  ValidateIf,
   ValidateNested,
   type ValidationArguments,
 } from 'class-validator';
@@ -23,6 +25,8 @@ import { MaxDecimalPlaces } from '../../../common/validators/max-decimal-places'
 import { NotAfterTomorrow } from '../../../common/validators/not-after-tomorrow';
 
 export const MAX_MANUAL_BATCH_ROWS = 50;
+const MIN_MANUAL_PARTS = 2;
+export const MAX_MANUAL_PARTS = 20;
 /** The length of a bill line's `raw_name`, where the note is kept. */
 const MAX_MANUAL_NOTE_LENGTH = 255;
 const MAX_MANUAL_MARKET_NAME_LENGTH = 255;
@@ -30,7 +34,77 @@ const MAX_MANUAL_MARKET_NAME_LENGTH = 255;
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
 
-/** One manual expense: it becomes a confirmed bill with one line. */
+const TARGET_MESSAGE =
+  'Send sub_category_id, category_id, group_id or a combination';
+
+/** True when the line names neither a category nor a group. */
+const lacksTarget = (o: {
+  sub_category_id?: string;
+  category_id?: string;
+  group_id?: string;
+}): boolean =>
+  o.sub_category_id != null || (o.category_id == null && o.group_id == null);
+
+/** A row's own target is refused when the row is split into parts. */
+const NotWithParts = (): PropertyDecorator =>
+  ValidateBy({
+    name: 'notWithParts',
+    validator: {
+      validate: (_: unknown, args?: ValidationArguments): boolean =>
+        (args?.object as ManualBatchRowDto).parts == null,
+      defaultMessage: () => '$property must not be sent with parts',
+    },
+  });
+
+/** One part of a split row: one line of the row's bill (HAN-175). */
+export class ManualBatchPartDto {
+  @ApiPropertyOptional({ format: 'uuid', description: TARGET_MESSAGE })
+  @ValidateIf(lacksTarget)
+  @IsDefined({ message: TARGET_MESSAGE })
+  @IsUUID()
+  sub_category_id?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      "The line's category; with a sub_category_id, the sub-category's category",
+  })
+  @IsUUID()
+  @IsOptional()
+  category_id?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Manual group of the line; with or without a category',
+  })
+  @IsUUID()
+  @IsOptional()
+  group_id?: string;
+
+  @ApiProperty({ example: 1.5 })
+  @IsNumber()
+  @MaxDecimalPlaces(2)
+  @IsPositive()
+  @Max(MAX_MONEY_AMOUNT)
+  amount!: number;
+
+  @ApiPropertyOptional({
+    example: 'milk',
+    maxLength: MAX_MANUAL_NOTE_LENGTH,
+    description:
+      "The line's name; the row's note or the target's name when omitted",
+  })
+  @Transform(trim)
+  @IsString()
+  @Length(1, MAX_MANUAL_NOTE_LENGTH)
+  @IsOptional()
+  note?: string;
+}
+
+/**
+ * One manual expense: it becomes a confirmed bill with one line, or with one
+ * line per part when it is split (HAN-175).
+ */
 export class ManualBatchRowDto {
   @ApiProperty({
     example: '2026-11-09',
@@ -48,17 +122,54 @@ export class ManualBatchRowDto {
   @Max(MAX_MONEY_AMOUNT)
   amount!: number;
 
-  @ApiProperty({ format: 'uuid' })
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      "The line's category; with a sub_category_id, the sub-category's category. Not with parts",
+  })
+  @NotWithParts()
   @IsUUID()
-  category_id!: string;
+  @IsOptional()
+  category_id?: string;
 
   @ApiPropertyOptional({
     format: 'uuid',
-    description: 'Must be a sub-category of category_id',
+    description: `${TARGET_MESSAGE}, or parts. Not with parts`,
   })
+  @NotWithParts()
+  // A split row checks only that it sends no target; a row without parts
+  // needs one.
+  @ValidateIf((o: ManualBatchRowDto) =>
+    o.parts != null ? o.sub_category_id != null : lacksTarget(o),
+  )
+  @IsDefined({ message: TARGET_MESSAGE })
+  @IsUUID()
+  sub_category_id?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'Manual group of the line; with or without a category. Not with parts',
+  })
+  @NotWithParts()
   @IsUUID()
   @IsOptional()
-  sub_category_id?: string;
+  group_id?: string;
+
+  @ApiPropertyOptional({
+    type: [ManualBatchPartDto],
+    minItems: MIN_MANUAL_PARTS,
+    maxItems: MAX_MANUAL_PARTS,
+    description:
+      "Splits the row's amount: one bill, one line per part; the parts sum to amount",
+  })
+  @IsArray()
+  @ArrayMinSize(MIN_MANUAL_PARTS)
+  @ArrayMaxSize(MAX_MANUAL_PARTS)
+  @ValidateNested({ each: true })
+  @Type(() => ManualBatchPartDto)
+  @IsOptional()
+  parts?: ManualBatchPartDto[];
 
   @ApiPropertyOptional({
     example: 'coffee',

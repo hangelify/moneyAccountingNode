@@ -1003,15 +1003,9 @@
   },
   "src/modules/bill/manual-bill-batch.service.ts": {
     "@typescript-eslint/explicit-function-return-type": {
-      "count": 2
-    },
-    "@typescript-eslint/no-misused-spread": {
       "count": 1
     },
-    "@typescript-eslint/no-non-null-assertion": {
-      "count": 2
-    },
-    "max-lines-per-function": {
+    "@typescript-eslint/no-misused-spread": {
       "count": 1
     },
     "max-params": {

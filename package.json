@@ -41,7 +41,8 @@
     "migration:fresh": "mikro-orm migration:fresh",
     "seed": "mikro-orm seeder:run",
     "seed:create": "mikro-orm seeder:create",
-    "prepare": "husky"
+    "prepare": "husky",
+    "fixtures:bank-statement": "ts-node -r tsconfig-paths/register scripts/bank-statement-fixtures.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.95.1",
@@ -89,6 +90,7 @@
     "@nestjs/cli": "^12.0.15",
     "@nestjs/schematics": "^12.0.17",
     "@nestjs/testing": "^12.6.3",
+    "@pdf-lib/fontkit": "^1.1.1",
     "@swc-node/register": "^1.12.1",
     "@swc/core": "^1.16.18",
     "@types/bcrypt": "^6.0.0",
@@ -111,6 +113,8 @@
     "jscpd": "^5.4.3",
     "knip": "^6.45.1",
     "lint-staged": "^16.2.7",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
     "prettier": "^3.4.2",
     "squawk-cli": "^2.72.0",
     "supertest": "^7.0.0",

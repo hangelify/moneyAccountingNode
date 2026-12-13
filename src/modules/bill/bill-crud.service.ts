@@ -673,6 +673,7 @@ export class BillCrudService {
     this.em.persist(bill);
 
     const subCats = await this.findDraftSubCategories(householdId, dto.items);
+    const cats = await this.findDraftCategories(householdId, dto.items);
     // One row per receipt line, even when lines share a sub-category.
     for (const raw of dto.items) {
       const item = toDraftItem(raw);
@@ -688,10 +689,13 @@ export class BillCrudService {
       bsc.category_confidence = item.category_confidence;
       if (item.category_reasoning != null)
         bsc.category_reasoning = item.category_reasoning;
-      assignLineCategory(
-        bsc,
-        (item.sub_category && subCats.get(item.sub_category.id)) || null,
-      );
+      // A known sub-category decides the category; otherwise the line keeps
+      // the category the model could still name (HAN-96).
+      const subCat = item.sub_category
+        ? subCats.get(item.sub_category.id)
+        : undefined;
+      const cat = item.category ? cats.get(item.category.id) : undefined;
+      assignLineCategory(bsc, subCat ?? null, cat ?? null);
       this.em.persist(bsc);
     }
 
@@ -1099,6 +1103,28 @@ export class BillCrudService {
       { populate: ['category'] },
     );
     return new Map(found.map((s) => [s.id, s]));
+  }
+
+  /**
+   * The household's live categories named by draft lines, by id. An unknown
+   * or deleted id is left out instead of failing: the AI call is paid for.
+   */
+  private async findDraftCategories(
+    householdId: string,
+    items: ParsedBillItemResponseDto[],
+  ): Promise<Map<string, Category>> {
+    const ids = new Set<string>();
+    for (const { category } of items) {
+      if (category) ids.add(category.id);
+    }
+    if (!ids.size) return new Map();
+
+    const found = await this.em.find(Category, {
+      id: { $in: [...ids] },
+      household: { id: householdId },
+      deleted_at: null,
+    });
+    return new Map(found.map((c) => [c.id, c]));
   }
 
   /** Throws 400 when two items name the same bill line. */

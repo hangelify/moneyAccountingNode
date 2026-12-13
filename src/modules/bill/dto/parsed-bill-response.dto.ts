@@ -76,7 +76,7 @@ export class ParsedBillItemResponseDto {
     type: CategoryRefDto,
     nullable: true,
     description:
-      "The line's category, set with or without a sub-category; null when the line has none. Ignored when saving a draft: the category follows the sub-category",
+      "The line's category, set with or without a sub-category; null when the line has none. When saving a draft it is used only for a line without a sub-category",
   })
   category!: CategoryRefDto | null;
 

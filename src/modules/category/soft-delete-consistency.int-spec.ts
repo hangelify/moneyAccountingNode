@@ -200,14 +200,16 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
       await new BillPhotoService(
         orchestrator,
         em.getRepository(SubCategory),
+        em.getRepository(Category),
       ).parseAndCategorize(Buffer.from('x'), 'image/png', householdId, userId);
 
       const calls = (orchestrator.parseAndCategorize as jest.Mock).mock
         .calls as unknown[][];
       expect(calls).toHaveLength(1);
-      const offered = (defined(calls[0])[3] as { id: string }[]).map(
-        (s) => s.id,
-      );
+      const lists = defined(calls[0])[3] as {
+        subcategories: { id: string }[];
+      };
+      const offered = lists.subcategories.map((s) => s.id);
       expect(offered).toEqual(expect.arrayContaining(live.subIds));
       expect(offered).not.toContain(subId);
     });

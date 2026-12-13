@@ -657,9 +657,6 @@
     "@typescript-eslint/no-unsafe-enum-assignment": {
       "count": 1
     },
-    "@typescript-eslint/prefer-nullish-coalescing": {
-      "count": 1
-    },
     "max-lines": {
       "count": 1
     },

@@ -6,13 +6,13 @@ import { BillParseCategorizeTask } from './tasks/bill-parse-categorize.task';
 import { ParsedBill } from './tasks/schemas/parsed-bill.schema';
 import { ParsedAndCategorizedBill } from './tasks/schemas/parsed-and-categorized-bill.schema';
 
-export interface SubCategoryInfo {
+interface SubCategoryInfo {
   id: string;
   category_name: string;
   sub_category_name: string;
 }
 
-export interface CategoryInfo {
+interface CategoryInfo {
   id: string;
   name: string;
 }

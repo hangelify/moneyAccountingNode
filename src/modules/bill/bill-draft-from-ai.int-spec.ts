@@ -23,7 +23,10 @@ import { BillConversionService } from './household-conversion';
 import { BillPhotoService } from './bill-photo.service';
 import type { BillAiOrchestrator } from './bill-ai.orchestrator';
 import { ParsedAndCategorizedBillSchema } from './tasks/schemas/parsed-and-categorized-bill.schema';
-import type { ParsedBillResponseDto } from './dto/parsed-bill-response.dto';
+import type {
+  ParsedBillResponseDto,
+  ParsedBillItemResponseDto,
+} from './dto/parsed-bill-response.dto';
 import { Currency } from '../../types/currency.enum';
 import { defined } from '../../common/testing/defined';
 
@@ -38,6 +41,7 @@ describe('draft from AI output (PostgreSQL)', () => {
   let householdId: string;
   let subCategoryId: string;
   let categoryId: string;
+  let otherCategoryId: string;
 
   beforeAll(async () => {
     const mod = await Test.createTestingModule({
@@ -73,7 +77,9 @@ describe('draft from AI output (PostgreSQL)', () => {
       household,
     } as never);
     const sub = em.create(SubCategory, { name: 'Bread', category } as never);
+    const other = em.create(Category, { name: 'Other', household } as never);
     await em.flush();
+    otherCategoryId = other.id;
     userId = user.id;
     householdId = household.id;
     subCategoryId = sub.id;
@@ -831,6 +837,114 @@ describe('draft from AI output (PostgreSQL)', () => {
 
       const { bill } = await loadDraft(id);
       expect(bill.image_key).toBe('bills/stored.jpg');
+    });
+  });
+
+  describe('a line with a category and no sub-category (HAN-96)', () => {
+    it('keeps the category of a line the model could only categorize', async () => {
+      const modelAnswer = {
+        is_receipt: true,
+        market_name: 'Lidl',
+        bill_date: '2026-05-07',
+        currency: 'EUR',
+        total_amount: 3,
+        items: [
+          {
+            name: 'SOME CHEESE',
+            quantity: 1,
+            unit: 'piece',
+            weight_kg: null,
+            price_per_kg: null,
+            final_price: 3,
+            sub_category_id: null,
+            category_id: categoryId,
+            category_confidence: 0.7,
+            category_reasoning: 'Cheese is food.',
+          },
+        ],
+      };
+      const orchestrator = {
+        parseAndCategorize: jest.fn().mockResolvedValue({
+          data: ParsedAndCategorizedBillSchema.parse(modelAnswer),
+          requestId: 'req-1',
+        }),
+      } as unknown as BillAiOrchestrator;
+      const fork = orm.em.fork();
+      const { parsed } = await new BillPhotoService(
+        orchestrator,
+        fork.getRepository(SubCategory),
+        fork.getRepository(Category),
+      ).parseAndCategorize(Buffer.from('x'), 'image/png', householdId, userId);
+
+      const { id } = await crud(orm.em.fork()).createDraftFromParsed(
+        householdId,
+        userId,
+        parsed,
+      );
+
+      const { items } = await loadDraft(id);
+      expect(defined(items[0]).sub_category).toBeNull();
+      expect(defined(items[0]).category?.id).toBe(categoryId);
+      expect(Number(items[0]?.category_confidence)).toBe(0.7);
+    });
+
+    // One receipt line, categorized as given.
+    function lineWith(
+      refs: Pick<ParsedBillItemResponseDto, 'sub_category' | 'category'>,
+    ): ParsedBillItemResponseDto {
+      return {
+        name: 'BREAD',
+        quantity: 1,
+        unit: 'piece',
+        weight_kg: null,
+        price_per_kg: null,
+        final_price: 1,
+        sub_category: refs.sub_category,
+        category: refs.category,
+        group: null,
+        category_confidence: 0.5,
+      };
+    }
+
+    it('saves a line without a category when its category is gone or foreign', async () => {
+      const { id } = await crud(orm.em.fork()).createDraftFromParsed(
+        householdId,
+        userId,
+        parsedDto({
+          items: [
+            lineWith({
+              sub_category: null,
+              category: { id: randomUUID(), name: 'X' },
+            }),
+          ],
+        }),
+      );
+
+      const { items } = await loadDraft(id);
+      expect(items).toHaveLength(1);
+      expect(defined(items[0]).category).toBeNull();
+    });
+
+    it("takes the sub-category's category over the line's category", async () => {
+      const { id } = await crud(orm.em.fork()).createDraftFromParsed(
+        householdId,
+        userId,
+        parsedDto({
+          items: [
+            lineWith({
+              sub_category: {
+                id: subCategoryId,
+                name: 'Bread',
+                category_name: 'Food',
+              },
+              category: { id: otherCategoryId, name: 'Other' },
+            }),
+          ],
+        }),
+      );
+
+      const { items } = await loadDraft(id);
+      expect(defined(items[0]).category?.id).toBe(categoryId);
     });
   });
 });

@@ -52,7 +52,7 @@ const NotWithParts = (): PropertyDecorator =>
     validator: {
       validate: (_: unknown, args?: ValidationArguments): boolean =>
         (args?.object as ManualBatchRowDto).parts == null,
-      defaultMessage: () => 'Send parts or a row target, not both',
+      defaultMessage: () => '$property must not be sent with parts',
     },
   });
 

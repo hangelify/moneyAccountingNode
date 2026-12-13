@@ -2,12 +2,21 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/core';
-import { createTestApp, registerUser, TestUser } from './utils/app';
+import {
+  createTestApp,
+  registerUser,
+  resetThrottling,
+  TestUser,
+} from './utils/app';
 import { Category } from '../src/entities/category.entity';
+import { CategoryGroup } from '../src/entities/category-group.entity';
 import { SubCategory } from '../src/entities/sub-category.entity';
 import { EXCHANGE_RATE_PROVIDER } from '../src/modules/exchange-rate';
 import { StubProvider } from '../src/modules/exchange-rate/testing';
-import type { ManualBatchResponseDto } from '../src/modules/bill';
+import type {
+  BillDetailResponseDto,
+  ManualBatchResponseDto,
+} from '../src/modules/bill';
 import type { RecentCategoryDto } from '../src/modules/category';
 import { defined } from '../src/common/testing/defined';
 
@@ -18,6 +27,7 @@ describe('POST /households/:hid/bills/manual-batch (e2e)', () => {
   let user: TestUser;
   let categoryId: string;
   let subCategoryId: string;
+  let groupId: string;
 
   const post = (body: unknown, as: TestUser = user, hid = user.householdId) =>
     request(app.getHttpServer())
@@ -41,6 +51,8 @@ describe('POST /households/:hid/bills/manual-batch (e2e)', () => {
   });
 
   beforeEach(async () => {
+    // Each test signs up a user; the sign-up limit would stop the later ones.
+    resetThrottling(app);
     user = await registerUser(app, 'manual-batch');
     const em = app.get(MikroORM).em.fork();
     const category = em.create(Category, {
@@ -48,7 +60,12 @@ describe('POST /households/:hid/bills/manual-batch (e2e)', () => {
       household: user.householdId,
     } as never);
     const sub = em.create(SubCategory, { name: 'Bread', category } as never);
+    const group = em.create(CategoryGroup, {
+      name: 'Pets HAN175',
+      household: user.householdId,
+    } as never);
     await em.flush();
+    groupId = group.id;
     categoryId = category.id;
     subCategoryId = sub.id;
   });
@@ -116,6 +133,61 @@ describe('POST /households/:hid/bills/manual-batch (e2e)', () => {
     });
   });
 
+  it('saves a split row as one bill through the app', async () => {
+    const res = await post({
+      client_batch_id: randomUUID(),
+      rows: [
+        row({
+          category_id: undefined,
+          amount: 10,
+          parts: [
+            { group_id: groupId, amount: 4 },
+            { category_id: categoryId, amount: 6 },
+          ],
+        }),
+      ],
+    }).expect(201);
+
+    const saved = res.body as ManualBatchResponseDto;
+    expect(saved.bills).toHaveLength(1);
+    expect(saved.bills[0]).toMatchObject({
+      total_amount: 10,
+      amount_mismatch: false,
+    });
+    const detail = (
+      await request(app.getHttpServer())
+        .get(
+          `/households/${user.householdId}/bills/${defined(saved.bills[0]).id}`,
+        )
+        .set('Authorization', `Bearer ${user.accessToken}`)
+        .expect(200)
+    ).body as BillDetailResponseDto;
+    expect(detail.items).toHaveLength(2);
+    expect(detail.items.map((i) => i.group)).toContainEqual({
+      id: groupId,
+      name: 'Pets HAN175',
+      manual: true,
+    });
+  });
+
+  it('answers a row target with parts through the validation pipe', async () => {
+    const res = await post({
+      client_batch_id: randomUUID(),
+      rows: [
+        row({
+          parts: [
+            { group_id: groupId, amount: 1 },
+            { group_id: groupId, amount: 1.5 },
+          ],
+        }),
+      ],
+    }).expect(400);
+
+    expect((res.body as { message: string[] }).message).toContain(
+      'rows.0.category_id must not be sent with parts',
+    );
+  });
+
   it("refuses another household's batch", async () => {
     const stranger = await registerUser(app, 'manual-batch-stranger');
 
@@ -178,6 +250,32 @@ describe('POST /households/:hid/bills/manual-batch (e2e)', () => {
       '#/components/schemas/ValidationErrorResponseDto',
       '#/components/schemas/ManualBatchErrorResponseDto',
     ]);
+  });
+
+  it('documents group_id and parts of a row', async () => {
+    const doc = (
+      await request(app.getHttpServer()).get('/api-json').expect(200)
+    ).body as {
+      components: {
+        schemas: Record<string, { properties: Record<string, unknown> }>;
+      };
+    };
+
+    const rowProps = defined(
+      doc.components.schemas['ManualBatchRowDto'],
+    ).properties;
+    expect(rowProps['group_id']).toMatchObject({ format: 'uuid' });
+    expect(rowProps['parts']).toMatchObject({
+      type: 'array',
+      minItems: 2,
+      maxItems: 20,
+      items: { $ref: '#/components/schemas/ManualBatchPartDto' },
+    });
+    expect(
+      Object.keys(
+        defined(doc.components.schemas['ManualBatchPartDto']).properties,
+      ).sort(),
+    ).toEqual(['amount', 'category_id', 'group_id', 'note', 'sub_category_id']);
   });
 
   it('needs a signed-in user', async () => {

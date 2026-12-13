@@ -31,6 +31,10 @@ describe('BillAiOrchestrator', () => {
       },
     ];
 
+    const categories = [
+      { id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', name: 'Bakery' },
+    ];
+
     const runMock = jest
       .fn()
       .mockResolvedValueOnce({ data: bill, requestId: 'req-1' });
@@ -50,14 +54,14 @@ describe('BillAiOrchestrator', () => {
       buf,
       'image/png',
       { userId: 'user-123', householdId: 'hh-1' },
-      subcategories,
+      { subcategories, categories },
     );
 
     expect(result).toEqual({ data: bill, requestId: 'req-1' });
     expect(runMock).toHaveBeenCalledTimes(1);
     expect(runMock).toHaveBeenCalledWith(
       parseCategorize,
-      { image: buf, mediaType: 'image/png', subcategories },
+      { image: buf, mediaType: 'image/png', subcategories, categories },
       { userId: 'user-123', householdId: 'hh-1' },
     );
   });

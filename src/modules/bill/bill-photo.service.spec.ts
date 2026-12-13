@@ -2,7 +2,9 @@ import { BillPhotoService } from './bill-photo.service';
 import type { BillAiOrchestrator } from './bill-ai.orchestrator';
 import type { EntityRepository } from '@mikro-orm/core';
 import type { SubCategory } from '../../entities/sub-category.entity';
+import type { Category } from '../../entities/category.entity';
 import { defined } from '../../common/testing/defined';
+import type { ParsedBillItemResponseDto } from './dto/parsed-bill-response.dto';
 
 describe('BillPhotoService', () => {
   const USER_ID = 'user-1';
@@ -29,10 +31,28 @@ describe('BillPhotoService', () => {
     } as never;
   }
 
-  function makeRepo(found: unknown[]): EntityRepository<SubCategory> {
+  function makeRepo<T extends object = SubCategory>(
+    found: unknown[],
+  ): EntityRepository<T> {
     return {
       find: jest.fn().mockResolvedValue(found),
     } as never;
+  }
+
+  /** The household's categories: by default those of its sub-categories. */
+  function catRepoFor(
+    subRepo: EntityRepository<SubCategory>,
+  ): EntityRepository<Category> {
+    return {
+      find: jest.fn(async () => {
+        const subs = (await subRepo.find({})) as unknown as {
+          category: { id: string };
+        }[];
+        return [
+          ...new Map(subs.map((x) => [x.category.id, x.category])).values(),
+        ];
+      }),
+    } as unknown as EntityRepository<Category>;
   }
 
   it('merges parsed + categorized into a single item list with sub_category names', async () => {
@@ -68,6 +88,7 @@ describe('BillPhotoService', () => {
     const svc = new BillPhotoService(
       makeOrchestrator({ bill }),
       makeRepo(makeSubs()),
+      catRepoFor(makeRepo(makeSubs())),
     );
     const { parsed: res } = await svc.parseAndCategorize(
       Buffer.from('x'),
@@ -135,6 +156,7 @@ describe('BillPhotoService', () => {
         },
       }),
       repo,
+      catRepoFor(repo),
     );
     const { parsed: res } = await svc.parseAndCategorize(
       Buffer.from('x'),
@@ -174,6 +196,7 @@ describe('BillPhotoService', () => {
     const svc = new BillPhotoService(
       makeOrchestrator({ bill }),
       makeRepo(makeSubs()),
+      catRepoFor(makeRepo(makeSubs())),
     );
     const { parsed: res } = await svc.parseAndCategorize(
       Buffer.from('x'),
@@ -208,6 +231,7 @@ describe('BillPhotoService', () => {
     const svc = new BillPhotoService(
       makeOrchestrator({ bill }),
       makeRepo(makeSubs()),
+      catRepoFor(makeRepo(makeSubs())),
     );
     const { parsed: res } = await svc.parseAndCategorize(
       Buffer.from('x'),
@@ -241,6 +265,7 @@ describe('BillPhotoService', () => {
     const svc = new BillPhotoService(
       makeOrchestrator({ bill }),
       makeRepo(makeSubs()),
+      catRepoFor(makeRepo(makeSubs())),
     );
     const { parsed: res } = await svc.parseAndCategorize(
       Buffer.from('x'),
@@ -263,7 +288,11 @@ describe('BillPhotoService', () => {
         bill: empty,
         parseOnlyResult: empty,
       });
-      const svc = new BillPhotoService(orchestrator, makeRepo([...subs]));
+      const svc = new BillPhotoService(
+        orchestrator,
+        makeRepo([...subs]),
+        catRepoFor(makeRepo([...subs])),
+      );
       await svc.parseAndCategorize(
         Buffer.from('x'),
         'image/png',
@@ -294,6 +323,7 @@ describe('BillPhotoService', () => {
       const svc = new BillPhotoService(
         makeOrchestrator({ bill: empty, parseOnlyResult: empty }),
         makeRepo(subs),
+        catRepoFor(makeRepo(subs)),
       );
       const { requestId } = await svc.parseAndCategorize(
         Buffer.from('x'),
@@ -331,6 +361,7 @@ describe('BillPhotoService', () => {
       const svc = new BillPhotoService(
         makeOrchestrator({ bill, parseOnlyResult: bill }),
         makeRepo(subs),
+        catRepoFor(makeRepo(subs)),
       );
       const res = await svc.parseAndCategorize(
         Buffer.from('x'),
@@ -388,7 +419,7 @@ describe('BillPhotoService', () => {
     const orchestrator = makeOrchestrator({ parseOnlyResult });
     const repo = makeRepo([]);
 
-    const svc = new BillPhotoService(orchestrator, repo);
+    const svc = new BillPhotoService(orchestrator, repo, catRepoFor(repo));
     const { parsed: res } = await svc.parseAndCategorize(
       Buffer.from('x'),
       'image/png',
@@ -425,7 +456,11 @@ describe('BillPhotoService', () => {
         items: [],
       },
     });
-    const svc = new BillPhotoService(orchestrator, makeRepo(subs));
+    const svc = new BillPhotoService(
+      orchestrator,
+      makeRepo(subs),
+      catRepoFor(makeRepo(subs)),
+    );
 
     await svc.parseAndCategorize(
       Buffer.from('x'),
@@ -441,10 +476,148 @@ describe('BillPhotoService', () => {
       expect.any(Buffer),
       'image/png',
       { userId: USER_ID, householdId: HOUSEHOLD_ID },
-      [
-        { id: 'sub-a', category_name: 'Bread', sub_category_name: 'bun' },
-        { id: 'sub-b', category_name: 'Dairy', sub_category_name: 'milk' },
-      ],
+      {
+        subcategories: [
+          { id: 'sub-a', category_name: 'Bread', sub_category_name: 'bun' },
+          { id: 'sub-b', category_name: 'Dairy', sub_category_name: 'milk' },
+        ],
+        categories: [
+          { id: 'cat-a', name: 'Bread' },
+          { id: 'cat-b', name: 'Dairy' },
+        ],
+      },
     );
+  });
+
+  describe('category without a sub-category (HAN-96)', () => {
+    const CATS = [
+      { id: 'cat-a', name: 'Bread', group: null },
+      { id: 'cat-b', name: 'Dairy', group: null },
+      { id: 'cat-c', name: 'Snacks', group: null },
+    ];
+
+    function line(fields: Record<string, unknown>): object {
+      return {
+        name: 'X',
+        quantity: 1,
+        unit: 'piece',
+        weight_kg: null,
+        price_per_kg: null,
+        final_price: 1,
+        sub_category_id: null,
+        category_id: null,
+        category_confidence: 0.7,
+        ...fields,
+      };
+    }
+
+    function billOf(...items: object[]): object {
+      return {
+        is_receipt: true,
+        market_name: null,
+        bill_date: null,
+        currency: null,
+        total_amount: 1,
+        items,
+      };
+    }
+
+    async function parse(
+      bill: unknown,
+      subs: unknown[] = makeSubs(),
+      cats: unknown[] = CATS,
+    ): Promise<{
+      orchestrator: BillAiOrchestrator;
+      item: ParsedBillItemResponseDto;
+    }> {
+      const orchestrator = makeOrchestrator({ bill, parseOnlyResult: bill });
+      const svc = new BillPhotoService(
+        orchestrator,
+        makeRepo(subs),
+        makeRepo<Category>(cats),
+      );
+      const { parsed } = await svc.parseAndCategorize(
+        Buffer.from('x'),
+        'image/png',
+        HOUSEHOLD_ID,
+        USER_ID,
+      );
+      return { orchestrator, item: defined(parsed.items[0]) };
+    }
+
+    it('sends categories, including ones without sub-categories, to the model', async () => {
+      const { orchestrator } = await parse(billOf(line({})));
+      expect(
+        jest.mocked(orchestrator.parseAndCategorize).mock.calls[0]?.[3]
+          ?.categories,
+      ).toEqual([
+        { id: 'cat-a', name: 'Bread' },
+        { id: 'cat-b', name: 'Dairy' },
+        { id: 'cat-c', name: 'Snacks' },
+      ]);
+    });
+
+    it('keeps the category when the sub-category is unclear', async () => {
+      const { item } = await parse(billOf(line({ category_id: 'cat-c' })));
+      expect(item.sub_category).toBeNull();
+      expect(item.category).toEqual({ id: 'cat-c', name: 'Snacks' });
+      expect(item.category_confidence).toBe(0.7);
+      expect(item.group).toBeNull();
+    });
+
+    it("takes the category of a known sub-category over the model's category_id", async () => {
+      const { item } = await parse(
+        billOf(line({ sub_category_id: 'sub-a', category_id: 'cat-b' })),
+      );
+      expect(item.category).toEqual({ id: 'cat-a', name: 'Bread' });
+    });
+
+    it('falls back to the category when the sub-category id is unknown', async () => {
+      const { item } = await parse(
+        billOf(line({ sub_category_id: 'sub-x', category_id: 'cat-b' })),
+      );
+      expect(item.sub_category).toBeNull();
+      expect(item.category?.id).toBe('cat-b');
+    });
+
+    it('drops a category id not in the household list', async () => {
+      const { item } = await parse(
+        billOf(line({ category_id: 'cat-foreign' })),
+      );
+      expect(item.category).toBeNull();
+      expect(item.group).toBeNull();
+    });
+
+    it('categorizes when the household has categories but no sub-categories', async () => {
+      const { orchestrator, item } = await parse(
+        billOf(line({ category_id: 'cat-c' })),
+        [],
+        [CATS[2]],
+      );
+      expect(orchestrator.parseAndCategorize).toHaveBeenCalled();
+      expect(orchestrator.parseOnly).not.toHaveBeenCalled();
+      expect(item.category?.id).toBe('cat-c');
+    });
+
+    it('parses only when the household has no categories', async () => {
+      const { orchestrator } = await parse(billOf(line({})), [], []);
+      expect(orchestrator.parseOnly).toHaveBeenCalled();
+      expect(orchestrator.parseAndCategorize).not.toHaveBeenCalled();
+    });
+
+    it('answers the group of a category-only line', async () => {
+      const { item } = await parse(
+        billOf(line({ category_id: 'cat-g' })),
+        [],
+        [
+          {
+            id: 'cat-g',
+            name: 'Cheese',
+            group: { id: 'grp-a', name: 'Food', deleted_at: undefined },
+          },
+        ],
+      );
+      expect(item.group).toEqual({ id: 'grp-a', name: 'Food', manual: false });
+    });
   });
 });

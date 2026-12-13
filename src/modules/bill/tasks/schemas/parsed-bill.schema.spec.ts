@@ -25,6 +25,7 @@ const bill = {
 const categorizedItem = {
   ...item,
   sub_category_id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+  category_id: null,
   category_confidence: 0.9,
   category_reasoning: 'Bread.',
 };

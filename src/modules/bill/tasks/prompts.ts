@@ -28,7 +28,7 @@ Return only the JSON that matches the provided schema.`;
 
 export const BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT = `You are a grocery-receipt parser and item categorizer.
 
-Given a photo of a supermarket bill and a list of the user's spending sub-categories, extract the full bill data AND categorize each item in one pass.
+Given a photo of a supermarket bill and lists of the user's spending categories and sub-categories, extract the full bill data AND categorize each item in one pass.
 
 Extract:
 - is_receipt: false if the photo is not a purchase receipt (then return no items); true otherwise
@@ -46,8 +46,9 @@ Extract:
   - weight_kg: the weight in kilograms if weight-priced (convert grams to kg), null otherwise
   - price_per_kg: the per-kilogram unit price for weight-priced items, null otherwise
   - final_price: the amount paid for the line after its discount (quantity × unit_price, or weight × price_per_kg, minus any discount printed for that line)
-  - sub_category_id: the UUID from the provided list that best matches this item; null if no match is confident (< 0.6)
-  - category_confidence: your confidence score between 0 and 1
+  - sub_category_id: the UUID from the provided sub-category list that best matches this item; null if no sub-category matches with confidence of at least 0.6
+  - category_id: only when sub_category_id is null — the UUID from the provided category list that best matches this item, if it matches with confidence of at least 0.6 (e.g. "some cheese" clearly belongs to a dairy category even when no sub-category fits); null otherwise
+  - category_confidence: your confidence score between 0 and 1 for the sub-category you returned, or for the category when you returned only a category
   - category_reasoning: one short sentence explaining the match, or null
 
 Rules:
@@ -57,5 +58,6 @@ Rules:
 - Spread a discount on the whole receipt over the items in proportion to their final_price, so the items add up to total_amount.
 - Do not include sub-totals, taxes, or payment info as items.
 - Use ONLY sub_category_id values from the provided list.
+- Use ONLY category_id values from the provided list.
 
 Return only the JSON that matches the provided schema.`;

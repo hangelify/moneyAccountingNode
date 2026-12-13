@@ -36,3 +36,13 @@ describe('ParsedBillItemSchema', () => {
     );
   });
 });
+
+describe('parse-and-categorize prompt: category fallback', () => {
+  it('lets the model return a category when the sub-category is unclear', () => {
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).toContain('category_id');
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).toMatch(
+      /Use ONLY category_id values from the provided list/,
+    );
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).toMatch(/0\.6/);
+  });
+});

@@ -12,6 +12,17 @@ export interface SubCategoryInfo {
   sub_category_name: string;
 }
 
+export interface CategoryInfo {
+  id: string;
+  name: string;
+}
+
+/** What the model may categorize an item into. */
+export interface CategoryLists {
+  subcategories: SubCategoryInfo[];
+  categories: CategoryInfo[];
+}
+
 /** Who the AI call is made for: budget user and data-owning household. */
 export interface AiCallOwner {
   userId: string;
@@ -30,11 +41,11 @@ export class BillAiOrchestrator {
     image: Buffer,
     mediaType: 'image/png' | 'image/jpeg' | 'image/webp',
     owner: AiCallOwner,
-    subcategories: SubCategoryInfo[],
+    { subcategories, categories }: CategoryLists,
   ): Promise<AiTaskResult<ParsedAndCategorizedBill>> {
     return this.gateway.run(
       this.parseCategorize,
-      { image, mediaType, subcategories },
+      { image, mediaType, subcategories, categories },
       owner,
     );
   }

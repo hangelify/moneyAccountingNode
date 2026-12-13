@@ -159,9 +159,13 @@ describe('draft from AI output (PostgreSQL)', () => {
     const subRepo = {
       find: jest.fn().mockResolvedValue([knownSub]),
     } as unknown as EntityRepository<SubCategory>;
+    const catRepo = {
+      find: jest.fn().mockResolvedValue([knownSub.category]),
+    } as unknown as EntityRepository<Category>;
     const { parsed } = await new BillPhotoService(
       orchestrator,
       subRepo,
+      catRepo,
     ).parseAndCategorize(Buffer.from('x'), 'image/png', householdId, userId);
 
     const { id } = await crud(orm.em.fork()).createDraftFromParsed(

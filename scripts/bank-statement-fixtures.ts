@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
-import { dirname } from 'path';
+import { dirname, join } from 'path';
 import {
   anonymize,
   findLeaks,
@@ -7,7 +7,11 @@ import {
 } from './bank-statement-fixtures/anonymize';
 import type { Secrets } from './bank-statement-fixtures/anonymize';
 import { extractPdf, periodOf } from './bank-statement-fixtures/extract';
+import { compareRoundTrip, renderPdf } from './bank-statement-fixtures/render';
 import type { StatementFixture } from './bank-statement-fixtures/types';
+
+const FONTS_DIR = join(__dirname, '../test/fixtures/bank-statements/fonts');
+const ROUND_TRIP_TOLERANCE_PT = 0.5;
 
 /**
  * Turns a real bank statement PDF into an anonymized test fixture.
@@ -46,9 +50,15 @@ async function main(): Promise<void> {
     fonts,
     pages: clean,
   };
+  const pdf = await renderPdf(fixture, FONTS_DIR);
+  const reread = await extractPdf(pdf);
+  const drift = compareRoundTrip(clean, reread.pages, ROUND_TRIP_TOLERANCE_PT);
+  if (drift.length > 0) fail(drift);
+
   mkdirSync(dirname(outBase), { recursive: true });
   writeFileSync(`${outBase}.json`, toJson(fixture));
-  console.log(`wrote ${outBase}.json`);
+  writeFileSync(`${outBase}.pdf`, pdf);
+  console.log(`wrote ${outBase}.json and ${outBase}.pdf`);
 }
 
 /** Lengths only: the values themselves are never printed. */

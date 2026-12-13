@@ -252,6 +252,29 @@ describe('POST /households/:hid/bills/manual-batch (e2e)', () => {
     ]);
   });
 
+  it('documents deleted_at of a batch bill', async () => {
+    const doc = (
+      await request(app.getHttpServer()).get('/api-json').expect(200)
+    ).body as {
+      components: {
+        schemas: Record<string, { properties: Record<string, unknown> }>;
+      };
+    };
+
+    expect(
+      defined(doc.components.schemas['ManualBatchResponseDto']).properties[
+        'bills'
+      ],
+    ).toMatchObject({
+      items: { $ref: '#/components/schemas/ManualBatchBillDto' },
+    });
+    expect(
+      defined(doc.components.schemas['ManualBatchBillDto']).properties[
+        'deleted_at'
+      ],
+    ).toMatchObject({ type: 'string', format: 'date-time', nullable: true });
+  });
+
   it('documents group_id and parts of a row', async () => {
     const doc = (
       await request(app.getHttpServer()).get('/api-json').expect(200)

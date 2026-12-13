@@ -2,7 +2,9 @@
 
 Source: maib internet banking, "Extras de cont" (account statement), PDF.
 Fixtures: `2026-06-01_2026-11-30` (12 pages, 3 284 text items, 420
-transactions).
+transactions) and `2026-12-01_2026-12-13` (2 pages, 330 text items, 33
+transactions + 3 in processing). Numbers below are for the first one unless
+stated.
 
 ## The file
 
@@ -95,7 +97,53 @@ this statement. A fingerprint must tell them apart by their order (HAN-67).
 
 ## Comparing exports
 
-Pending: a second export with an overlapping period. To answer for HAN-67:
-whether the overlap has the same rows in the same order, whether
-descriptions and processing dates change between exports, and how rows
-"in processing" (`Total în procesare` ≠ 0) look.
+The second export (`2026-12-01_2026-12-13`, generated 13.12) directly follows
+the first (`2026-06-01_2026-11-30`, generated 10.12): the periods do **not**
+overlap. Same layout, labels, column positions, fonts and sections.
+
+**Balance chain.** `Sold inițial` of the second (152.74) equals the balance
+after the last row of the first and its `Sold Disponibil`, but not its
+`Sold final` (147.74). maib computes `Sold final` as inițial − ieșiri + intrări
+− comision, although ieșiri already contains the fee (ATM row: ieșiri 5 005.00,
+comision 5.00), so the fee is subtracted twice. A parser should check
+inițial − ieșiri + intrări = balance after the last processed row, and chain
+exports by that, not by `Sold final`. With comision 0 (second export) both
+agree.
+
+**Rows in processing.** They are a separate block at the end, after the last
+section: a bold row `Tranzacții în procesare #Cardul <card mask>`, then rows
+with the transaction date only (no processing date), description, signed
+amount with currency and ieșiri or intrări — no balance after. In the second
+export:
+
+| Date | Description | Amount |
+|---|---|---|
+| 2026-12-12 | merchant A | `-480.00 MDL`, ieșiri 480.00 |
+| 2026-12-12 | merchant A | `480.00 MDL`, intrări 480.00 (hold released) |
+| 2026-12-12 | `LOCAL` | `-23.99 MDL`, ieșiri 23.99 |
+
+- They are **not** in `Total ieșiri` / `Total intrări` (the column sums of
+  the sections equal the totals without them).
+- `Total în procesare` (503.99) is the sum of their ieșiri only; the
+  incoming +480.00 is not netted. `Sold Disponibil` = `Sold final` −
+  `Total în procesare` (6 359.14 − 503.99 = 5 855.15).
+- A hold and its release appear as two rows with the same date, merchant and
+  amount, opposite signs.
+
+**Conclusions for HAN-67** (dedup on re-import):
+
+- Rows in processing have no processing date and will reappear in a later
+  export as ordinary `#Cardul` rows with one (or disappear, if released).
+  Do not import them as transactions; at most show them as pending.
+- Whether processed rows keep the same description, dates and order in
+  overlapping exports is **still unverified**: there is no overlap yet. Until
+  an overlapping export is checked, the fingerprint should rely on
+  section + transaction date + processing date + signed amount + currency +
+  ordinal among identical rows, and treat the description as data, not as
+  part of the key.
+- Exports can be chained by balance: a gap or an overlap shows as
+  `Sold inițial` ≠ the stored balance after the last imported row.
+
+The second export also has a third-party person's name as a merchant
+(individual entrepreneur); merchant names are not anonymized — only the
+account holder's data is.

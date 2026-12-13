@@ -1,9 +1,18 @@
-import { readFileSync } from 'fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { dirname } from 'path';
+import {
+  anonymize,
+  findLeaks,
+  findSecrets,
+} from './bank-statement-fixtures/anonymize';
+import type { Secrets } from './bank-statement-fixtures/anonymize';
 import { extractPdf, periodOf } from './bank-statement-fixtures/extract';
+import type { StatementFixture } from './bank-statement-fixtures/types';
 
 /**
  * Turns a real bank statement PDF into an anonymized test fixture.
  * Usage: npm run fixtures:bank-statement -- <statement.pdf> <out base path>
+ * Writes nothing unless every check passes; raw data never touches the disk.
  */
 async function main(): Promise<void> {
   const [pdfPath, outBase] = process.argv.slice(2);
@@ -21,6 +30,54 @@ async function main(): Promise<void> {
   console.log(
     `pages ${String(pages.length)}, items ${String(items)}, ` +
       `fonts ${String(fonts.length)} (bold ${String(bold)}), period ${periodOf(pages)}`,
+  );
+
+  const secrets = findSecrets(pages);
+  console.log(describe(secrets));
+  if (findLeaks(pages, secrets).length === 0) {
+    fail(['leak check found nothing in the original: the detector is broken']);
+  }
+  const clean = anonymize(pages, secrets);
+  const leaks = findLeaks(clean, secrets);
+  if (leaks.length > 0) fail(leaks);
+
+  const fixture: StatementFixture = {
+    source: { bank: 'maib', format: 'pdf', period: periodOf(clean) },
+    fonts,
+    pages: clean,
+  };
+  mkdirSync(dirname(outBase), { recursive: true });
+  writeFileSync(`${outBase}.json`, toJson(fixture));
+  console.log(`wrote ${outBase}.json`);
+}
+
+/** Lengths only: the values themselves are never printed. */
+function describe(s: Secrets): string {
+  return (
+    `secrets: name ${String(s.fullName.length)} chars, ` +
+    `short name ${String(s.shortName.length)}, account ${String(s.account.length)}, ` +
+    `IBAN ${String(s.iban.length)}, cards ${String(s.cards.length)}`
+  );
+}
+
+function fail(messages: string[]): never {
+  for (const m of messages) console.error(m);
+  process.exit(1);
+}
+
+/** Stable JSON with one text item per line, so fixture diffs stay readable. */
+function toJson(fixture: StatementFixture): string {
+  const pages = fixture.pages.map((page) => {
+    const items = page.items.map((i) => `      ${JSON.stringify(i)}`);
+    return (
+      `    {"width": ${String(page.width)}, "height": ${String(page.height)}, "items": [\n` +
+      `${items.join(',\n')}\n    ]}`
+    );
+  });
+  return (
+    `{\n  "source": ${JSON.stringify(fixture.source)},\n` +
+    `  "fonts": ${JSON.stringify(fixture.fonts)},\n` +
+    `  "pages": [\n${pages.join(',\n')}\n  ]\n}\n`
   );
 }
 

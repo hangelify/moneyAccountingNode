@@ -30,8 +30,18 @@ describe('manual expense batch (PostgreSQL)', () => {
   let orm: MikroORM;
   let userId: string;
   // Household A (EUR) is written to; B owns the foreign ids.
-  const a = { id: '', food: '', bread: '', fun: '', market: '' };
-  const b = { id: '', food: '', bread: '', market: '' };
+  const a = {
+    id: '',
+    food: '',
+    bread: '',
+    fun: '',
+    market: '',
+    groceries: '',
+    pets: '',
+    home: '',
+    gone: '',
+  };
+  const b = { id: '', food: '', bread: '', market: '', pets: '' };
 
   const sql = (query: string, params: unknown[] = []) =>
     orm.em.getConnection().execute(query, params);
@@ -60,6 +70,18 @@ describe('manual expense batch (PostgreSQL)', () => {
     );
     return id;
   }
+  async function group(
+    householdId: string,
+    name: string,
+    deleted = false,
+  ): Promise<string> {
+    const id = randomUUID();
+    await sql(
+      `insert into category_groups (id, name, household_id, deleted_at) values (?, ?, ?, ?)`,
+      [id, name, householdId, deleted ? new Date() : null],
+    );
+    return id;
+  }
   async function market(householdId: string, name: string, deleted = false) {
     const id = randomUUID();
     await sql(
@@ -81,10 +103,19 @@ describe('manual expense batch (PostgreSQL)', () => {
     a.bread = await subCategory(a.food, 'Bread');
     a.fun = await category(a.id, 'Fun');
     a.market = await market(a.id, 'Corner shop');
+    a.groceries = await group(a.id, 'Groceries');
+    a.pets = await group(a.id, 'Pets');
+    a.home = await group(a.id, 'Home');
+    a.gone = await group(a.id, 'Gone', true);
+    await sql('update categories set group_id = ? where id = ?', [
+      a.groceries,
+      a.food,
+    ]);
     b.id = await household('Manual B');
     b.food = await category(b.id, 'Food');
     b.bread = await subCategory(b.food, 'Bread');
     b.market = await market(b.id, 'Other shop');
+    b.pets = await group(b.id, 'Pets');
   });
 
   const households = () => [a.id, b.id];
@@ -117,6 +148,7 @@ describe('manual expense batch (PostgreSQL)', () => {
         [hid],
       );
       await sql('delete from categories where household_id = ?', [hid]);
+      await sql('delete from category_groups where household_id = ?', [hid]);
       await sql('delete from households where id = ?', [hid]);
     }
     await sql('delete from users where id = ?', [userId]);
@@ -175,6 +207,26 @@ describe('manual expense batch (PostgreSQL)', () => {
       `select id from bills where client_batch_id = ? order by client_batch_index`,
       [key],
     )) as { id: string }[];
+
+  interface BatchLine {
+    bill_id: string;
+    client_batch_index: number;
+    raw_name: string;
+    amount: number;
+    category_id: string | null;
+    sub_category_id: string | null;
+    group_id: string | null;
+  }
+  /** The lines of a batch's bills, by bill then by amount. */
+  const linesOfKey = async (key: string): Promise<BatchLine[]> =>
+    (await sql(
+      `select b.id as bill_id, b.client_batch_index, l.raw_name,
+              l.amount::float8 as amount, l.category_id, l.sub_category_id,
+              l.group_id
+       from bills b join bill_sub_categories l on l.bill_id = b.id
+       where b.client_batch_id = ? order by b.client_batch_index, l.amount`,
+      [key],
+    )) as BatchLine[];
 
   it('creates one confirmed manual bill per row', async () => {
     const rows = Array.from({ length: 10 }, (_, i) =>
@@ -480,5 +532,227 @@ describe('manual expense batch (PostgreSQL)', () => {
     );
 
     expect(candidates.map((c) => c.id)).toContain(defined(body.bills[0]).id);
+  });
+  it('saves a row with a group and no category as a group-only line', async () => {
+    const dto = batch([row({ category_id: undefined, group_id: a.pets })]);
+
+    await save(dto);
+
+    expect(await linesOfKey(dto.client_batch_id)).toMatchObject([
+      {
+        category_id: null,
+        sub_category_id: null,
+        group_id: a.pets,
+        raw_name: 'Pets',
+        amount: 2.5,
+      },
+    ]);
+  });
+
+  it('keeps a group equal to the category group as manual', async () => {
+    const dto = batch([row({ group_id: a.groceries })]);
+
+    await save(dto);
+
+    expect(await linesOfKey(dto.client_batch_id)).toMatchObject([
+      { category_id: a.food, group_id: a.groceries, raw_name: 'Food' },
+    ]);
+  });
+
+  it('takes the category from a sub-category alone', async () => {
+    const dto = batch([
+      row({ category_id: undefined, sub_category_id: a.bread }),
+    ]);
+
+    await save(dto);
+
+    expect(await linesOfKey(dto.client_batch_id)).toMatchObject([
+      {
+        category_id: a.food,
+        sub_category_id: a.bread,
+        group_id: null,
+        raw_name: 'Bread',
+      },
+    ]);
+  });
+
+  it('splits a row into one bill with a line per part', async () => {
+    const dto = batch([
+      row({
+        category_id: undefined,
+        amount: 100,
+        note: 'Kaufland run',
+        parts: [
+          { group_id: a.home, amount: 27 },
+          { category_id: a.food, amount: 30, note: 'milk' },
+          { sub_category_id: a.bread, group_id: a.pets, amount: 43 },
+        ],
+      }),
+    ]);
+
+    const { body } = await save(dto);
+
+    expect(body.bills).toHaveLength(1);
+    expect(body.bills[0]).toMatchObject({
+      total_amount: 100,
+      amount_mismatch: false,
+    });
+    const lines = await linesOfKey(dto.client_batch_id);
+    expect(new Set(lines.map((l) => l.bill_id)).size).toBe(1);
+    expect(lines).toMatchObject([
+      {
+        amount: 27,
+        category_id: null,
+        sub_category_id: null,
+        group_id: a.home,
+        raw_name: 'Kaufland run',
+      },
+      {
+        amount: 30,
+        category_id: a.food,
+        sub_category_id: null,
+        group_id: null,
+        raw_name: 'milk',
+      },
+      {
+        amount: 43,
+        category_id: a.food,
+        sub_category_id: a.bread,
+        group_id: a.pets,
+        raw_name: 'Kaufland run',
+      },
+    ]);
+  });
+
+  it('names a part by its target without notes', async () => {
+    const dto = batch([
+      row({
+        category_id: undefined,
+        amount: 3,
+        parts: [
+          { group_id: a.home, amount: 1 },
+          { category_id: a.fun, amount: 2 },
+        ],
+      }),
+    ]);
+
+    await save(dto);
+
+    expect(
+      (await linesOfKey(dto.client_batch_id)).map((l) => l.raw_name),
+    ).toEqual(['Home', 'Fun']);
+  });
+
+  it('accepts parts that sum to the amount despite float error', async () => {
+    const dto = batch([
+      row({
+        category_id: undefined,
+        amount: 0.3,
+        parts: [
+          { group_id: a.home, amount: 0.1 },
+          { group_id: a.pets, amount: 0.2 },
+        ],
+      }),
+    ]);
+
+    const { body } = await save(dto);
+
+    expect(body.bills).toHaveLength(1);
+    expect(await linesOfKey(dto.client_batch_id)).toHaveLength(2);
+  });
+
+  it('rejects parts that miss the amount by a cent and saves nothing', async () => {
+    const dto = batch([
+      row(),
+      row({
+        category_id: undefined,
+        amount: 10,
+        parts: [
+          { group_id: a.home, amount: 5 },
+          { group_id: a.pets, amount: 4.99 },
+        ],
+      }),
+    ]);
+
+    const body = await rejection(dto);
+
+    expect(body.errors).toEqual([
+      { index: 1, field: 'parts', message: 'Parts must sum to the amount' },
+    ]);
+    expect(await billsOfKey(dto.client_batch_id)).toEqual([]);
+  });
+
+  it('rejects a foreign or deleted group, in a row and in a part', async () => {
+    const dto = batch([
+      row({ category_id: undefined, group_id: b.pets }),
+      row({
+        category_id: undefined,
+        amount: 2,
+        parts: [
+          { group_id: a.home, amount: 1 },
+          { group_id: a.gone, amount: 1 },
+        ],
+      }),
+    ]);
+
+    const body = await rejection(dto);
+
+    expect(body.errors).toEqual([
+      { index: 0, field: 'group_id', message: 'Category group not found' },
+      {
+        index: 1,
+        field: 'parts.1.group_id',
+        message: 'Category group not found',
+      },
+    ]);
+    expect(await billsOfKey(dto.client_batch_id)).toEqual([]);
+  });
+
+  it('reports bad categories of parts by part', async () => {
+    const body = await rejection(
+      batch([
+        row({
+          category_id: undefined,
+          amount: 2,
+          parts: [
+            { category_id: b.food, amount: 1 },
+            { category_id: a.fun, sub_category_id: a.bread, amount: 1 },
+          ],
+        }),
+      ]),
+    );
+
+    expect(body.errors).toEqual([
+      { index: 0, field: 'parts.0.category_id', message: 'Category not found' },
+      {
+        index: 0,
+        field: 'parts.1.sub_category_id',
+        message: 'Sub-category is not in this category',
+      },
+    ]);
+  });
+
+  it('answers a resent split submit with the same single bill', async () => {
+    const dto = batch([
+      row({
+        category_id: undefined,
+        amount: 5,
+        parts: [
+          { group_id: a.home, amount: 2 },
+          { group_id: a.pets, amount: 3 },
+        ],
+      }),
+    ]);
+    const first = await save(dto);
+
+    const again = await save(dto);
+
+    expect(again.created).toBe(false);
+    expect(again.body.bills.map((x) => x.id)).toEqual(
+      first.body.bills.map((x) => x.id),
+    );
+    expect(again.body.bills[0]?.amount_mismatch).toBe(false);
+    expect(await billsOfKey(dto.client_batch_id)).toHaveLength(1);
+    expect(await linesOfKey(dto.client_batch_id)).toHaveLength(2);
   });
 });

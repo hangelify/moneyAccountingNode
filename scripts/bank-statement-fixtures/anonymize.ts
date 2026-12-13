@@ -7,7 +7,10 @@ export interface Secrets {
   shortName: string;
   account: string;
   iban: string;
-  /** Card masks from `#Cardul` rows, e.g. `123456******7890`. */
+  /**
+   * Card masks from `#Cardul` rows, e.g. `123456******7890`. Reported only:
+   * every masked card tail in the statement is replaced, listed or not.
+   */
   cards: string[];
 }
 
@@ -15,6 +18,7 @@ const FAKE_NAME = 'ION POPESCU';
 const FAKE_SHORT_NAME = 'ION P.';
 const FAKE_CARD_TAIL = '0000';
 const ROW_TOLERANCE_PT = 1.5;
+const MASKED_CARD_TAIL = /(\*{3})\d{4}(?!\d)/g;
 
 const sameRow = (a: FixtureItem, b: FixtureItem): boolean =>
   Math.abs(a.y - b.y) <= ROW_TOLERANCE_PT;
@@ -26,12 +30,41 @@ function rowAfter(page: FixturePage, anchor: FixtureItem): FixtureItem[] {
     .sort((a, b) => a.x - b.x);
 }
 
+const labelOn = (
+  page: FixturePage | undefined,
+  label: string,
+): FixtureItem | undefined => page?.items.find((i) => i.s.trim() === label);
+
 function valueRightOf(pages: FixturePage[], label: string): string {
   const page = pages[0];
-  const anchor = page?.items.find((i) => i.s.trim() === label);
+  const anchor = labelOn(page, label);
   const value = page && anchor ? rowAfter(page, anchor)[0]?.s.trim() : '';
   if (!value) throw new Error(`header label not found: ${label}`);
   return value;
+}
+
+/**
+ * The client name: every item right of `Client:` on its row, plus lines it
+ * wraps onto above the `Număr cont:` row.
+ */
+function clientName(pages: FixturePage[]): string {
+  const page = pages[0];
+  const label = labelOn(page, 'Client:');
+  const next = labelOn(page, 'Număr cont:');
+  if (!page || !label) throw new Error('header label not found: Client:');
+  const below = next?.y ?? -Infinity;
+  const parts = page.items
+    .filter(
+      (o) =>
+        o.x > label.x &&
+        (sameRow(o, label) ||
+          (o.y < label.y && o.y > below + ROW_TOLERANCE_PT)),
+    )
+    .sort((a, b) => b.y - a.y || a.x - b.x)
+    .map((o) => o.s.trim());
+  const name = parts.join(' ').trim();
+  if (!name) throw new Error('header label not found: Client:');
+  return name;
 }
 
 /** Rows that start with `marker` (`#Cont`, `#Cardul`), as the items after it. */
@@ -47,7 +80,7 @@ const lastDigits = (mask: string): string => /(\d{4})$/.exec(mask)?.[1] ?? '';
 
 /** Finds the personal values from the statement header and section rows. */
 export function findSecrets(pages: FixturePage[]): Secrets {
-  const fullName = valueRightOf(pages, 'Client:');
+  const fullName = clientName(pages);
   const account = valueRightOf(pages, 'Număr cont:');
   const iban = valueRightOf(pages, 'Cod IBAN:').replace(/\s/g, '');
   const contRow = markedRows(pages, '#Cont')[0] ?? [];
@@ -94,11 +127,9 @@ function rules(secrets: Secrets): [RegExp, string][] {
       new RegExp(escape(from), 'gi'),
       to,
     ]);
-  const cards = secrets.cards.map((mask): [RegExp, string] => [
-    new RegExp(`(\\*{3,})${lastDigits(mask)}(?!\\d)`, 'g'),
-    `$1${FAKE_CARD_TAIL}`,
-  ]);
-  return [...byValue, ...cards];
+  // Every masked card tail, including cards with no `#Cardul` section.
+  const cards: [RegExp, string] = [MASKED_CARD_TAIL, `$1${FAKE_CARD_TAIL}`];
+  return [...byValue, cards];
 }
 
 /** New pages with every personal value replaced; the input is not changed. */
@@ -157,14 +188,23 @@ function accountFragments(account: string): string[] {
   return out;
 }
 
+/** Upper case without diacritics: `Ștefănescu`, `ŞTEFĂNESCU` → `STEFANESCU`. */
+const fold = (s: string): string =>
+  s.normalize('NFD').replace(/\p{M}/gu, '').toUpperCase();
+
+function nameTokens(secrets: Secrets): string[] {
+  return fold(`${secrets.fullName} ${secrets.shortName}`)
+    .split(/[\s.-]+/)
+    .filter((t) => t.length >= MIN_NAME_TOKEN);
+}
+
+const hasName = (text: string, secrets: Secrets): boolean =>
+  nameTokens(secrets).some((t) => fold(text).includes(t));
+
 /** What kind of personal value `text` still holds, or null. */
 function leakIn(text: string, secrets: Secrets): string | null {
   const upper = text.toUpperCase();
-  const nameTokens = `${secrets.fullName} ${secrets.shortName}`
-    .toUpperCase()
-    .split(/[\s.]+/)
-    .filter((t) => t.length >= MIN_NAME_TOKEN);
-  if (nameTokens.some((t) => upper.includes(t))) return 'client name';
+  if (hasName(text, secrets)) return 'client name';
   const runs = text.match(/\d+/g) ?? [];
   const fragments = accountFragments(secrets.account);
   if (runs.some((r) => fragments.some((f) => r.includes(f)))) {
@@ -176,8 +216,7 @@ function leakIn(text: string, secrets: Secrets): string | null {
   const rest = upper.replaceAll(fakeIban(secrets), ' ');
   if (ibanLike(rest).length > 0) return 'IBAN-like string';
   if (CARD_NUMBER_LIKE.test(rest)) return 'card-number-like digits';
-  const tails = new Set(secrets.cards.map(lastDigits));
-  if (maskedTails(text).some((t) => tails.has(t))) {
+  if (maskedTails(text).some((t) => t !== FAKE_CARD_TAIL)) {
     return 'card digits';
   }
   return null;
@@ -187,7 +226,15 @@ function leakIn(text: string, secrets: Secrets): string | null {
 export function findLeaks(pages: FixturePage[], secrets: Secrets): string[] {
   return pages.flatMap((page, p) =>
     page.items.flatMap((item, i) => {
-      const kind = leakIn(item.s, secrets);
+      const next = page.items[i + 1];
+      // A description wraps at a fixed width, possibly mid-name.
+      const wrapsInto =
+        next &&
+        Math.abs(next.x - item.x) <= ROW_TOLERANCE_PT &&
+        next.y < item.y;
+      const kind =
+        leakIn(item.s, secrets) ??
+        (wrapsInto && hasName(item.s + next.s, secrets) ? 'client name' : null);
       return kind ? [`page ${String(p + 1)} item ${String(i)}: ${kind}`] : [];
     }),
   );

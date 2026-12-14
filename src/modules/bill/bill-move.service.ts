@@ -5,6 +5,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { EntityManager } from '@mikro-orm/core';
+import { uuids } from '../../common/utils/uuid-array';
 import { Bill } from '../../entities/bill.entity';
 import { Household } from '../../entities/household.entity';
 import { HouseholdMember } from '../../entities/household-member.entity';
@@ -14,7 +15,7 @@ import { Currency } from '../../types/currency.enum';
 import { ExchangeRateService } from '../exchange-rate';
 import { findHouseholdRole } from '../household';
 import { MarketService } from '../market';
-import { billsToMove, execRows, LockedBill, uuids } from './bill-move-checks';
+import { billsToMove, execRows, LockedBill } from './bill-move-checks';
 import { warmBillRates } from './bill-rates';
 import {
   MoveBillsDto,

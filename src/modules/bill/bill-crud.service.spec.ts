@@ -291,8 +291,8 @@ describe('BillCrudService', () => {
       });
 
       const [sql, params] = defined(mockExecute.mock.calls[0]);
-      expect(sql).toContain('m.name = ANY(?)');
-      expect(params).toContainEqual(['Lidl']);
+      expect(sql).toContain('lower(m.name) IN (lower(?))');
+      expect(params).toContain('Lidl');
     });
 
     it('appends market_names condition (multiple values)', async () => {
@@ -306,8 +306,8 @@ describe('BillCrudService', () => {
       });
 
       const [sql, params] = defined(mockExecute.mock.calls[0]);
-      expect(sql).toContain('m.name = ANY(?)');
-      expect(params).toContainEqual(['Lidl', 'Kaufland']);
+      expect(sql).toContain('lower(m.name) IN (lower(?), lower(?))');
+      expect(params).toEqual(expect.arrayContaining(['Lidl', 'Kaufland']));
     });
 
     it('appends currency condition when provided', async () => {

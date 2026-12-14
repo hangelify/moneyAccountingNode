@@ -1,4 +1,4 @@
-import { uuids } from './bill-move-checks';
+import { uuids } from './uuid-array';
 
 describe('uuids', () => {
   const id = '3f2b8c1e-7a4d-4e5f-9b6a-1c2d3e4f5a6b';

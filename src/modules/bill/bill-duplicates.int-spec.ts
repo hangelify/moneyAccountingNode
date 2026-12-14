@@ -1292,33 +1292,9 @@ describe('totals and the bill list with a duplicate (PostgreSQL)', () => {
   });
 
   it('the market bill count counts the receipt once', async () => {
-    // MarketService.listMarkets passes an array to `ANY(?)`, which the driver
-    // expands into a value list and Postgres rejects (the same known bug as the
-    // skipped market_names test in bill-queries.int-spec.ts). Hand the SQL its
-    // array as a Postgres array literal so the status filter is what is tested
-    // (only uuid arrays are expected, so joining by comma is safe).
-    const fork = orm.em.fork();
-    const conn = fork.getConnection();
-    const execute = conn.execute.bind(conn);
-    const spy = jest.spyOn(conn, 'execute').mockImplementation(((
-      sql: string,
-      params: unknown[] = [],
-      ...rest: unknown[]
-    ) =>
-      (execute as (...a: unknown[]) => unknown)(
-        sql,
-        params.map((p) => (Array.isArray(p) ? `{${p.join(',')}}` : p)),
-        ...rest,
-      )) as never);
-    const markets = new MarketService(fork.getRepository(Market), fork);
+    const list = await services().markets.listMarkets(householdId);
 
-    try {
-      const list = await markets.listMarkets(householdId);
-
-      expect(list.find((m) => m.id === marketId)!.bill_count).toBe(1);
-    } finally {
-      spy.mockRestore();
-    }
+    expect(list.find((m) => m.id === marketId)!.bill_count).toBe(1);
   });
 
   it('GET /bills hides the duplicate by default', async () => {

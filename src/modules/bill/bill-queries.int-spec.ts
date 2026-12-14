@@ -36,6 +36,8 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
   let dashboard: BillDashboardService;
   let householdId: string;
   let mixedHouseholdId: string;
+  let otherHouseholdId: string;
+  let otherBillId: string;
   const ids: Record<'march5' | 'march20' | 'april2', string> = {
     march5: '',
     march20: '',
@@ -85,6 +87,10 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
       name: 'Lidl',
       city: 'Berlin',
       household,
+    } as never);
+    const oneill = em.create(Market, {
+      name: `O'Neill, "Best"`,
+      household: other,
     } as never);
     const food = em.create(Category, { name: 'Food', household } as never);
     const home = em.create(Category, { name: 'Home', household } as never);
@@ -163,9 +169,15 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
       },
       [[bread, 555]],
     );
-    bill({ bill_date: '2026-03-12', amount: 777, household: other }, [
-      [bread, 777],
-    ]);
+    const otherBill = bill(
+      {
+        bill_date: '2026-03-12',
+        amount: 777,
+        household: other,
+        market: oneill,
+      },
+      [[bread, 777]],
+    );
 
     // A household mixing MDL, EUR and bills without a currency on one day.
     const mixed = em.create(Household, {
@@ -184,6 +196,8 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
     await em.flush();
     householdId = household.id;
     mixedHouseholdId = mixed.id;
+    otherHouseholdId = other.id;
+    otherBillId = otherBill.id;
     ids.march5 = march5.id;
     ids.march20 = march20.id;
     ids.april2 = april2.id;
@@ -226,12 +240,28 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
       expect(data.map((b) => b.id)).toEqual([ids.march20, ids.march5]);
     });
 
-    // BUG (found here, not fixed in P32): knex expands the array parameter
-    // into a value list, so `m.name = ANY(?)` becomes `ANY('Lidl')` and
-    // Postgres fails with "malformed array literal" (the endpoint answers 500).
-    it.skip('filters by market name', async () => {
+    it('filters by market name', async () => {
       const { data } = await list({ market_names: ['Lidl'] });
       expect(data.map((b) => b.id)).toEqual([ids.april2, ids.march5]);
+    });
+
+    it('filters by several market names', async () => {
+      const { data, meta } = await list({ market_names: ['Lidl', 'Kaufland'] });
+      expect(data.map((b) => b.id)).toEqual([ids.april2, ids.march5]);
+      expect(meta.total).toBe(2);
+    });
+
+    it('ignores case in market names', async () => {
+      const { data, meta } = await list({ market_names: ['LIDL', 'lidl'] });
+      expect(data.map((b) => b.id)).toEqual([ids.april2, ids.march5]);
+      expect(meta.total).toBe(2);
+    });
+
+    it('takes quotes and commas in a market name', async () => {
+      const { data } = await crud.listBills(otherHouseholdId, {
+        market_names: ['Nobody', `O'Neill, "Best"`],
+      });
+      expect(data.map((b) => b.id)).toEqual([otherBillId]);
     });
 
     it('filters by currency', async () => {

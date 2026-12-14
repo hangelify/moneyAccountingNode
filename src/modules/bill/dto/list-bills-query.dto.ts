@@ -48,7 +48,7 @@ export class ListBillsQueryDto {
     type: [String],
     example: ['Lidl', 'Kaufland'],
     description:
-      'Filter by one or more market names (exact, case-sensitive). Repeat the param for multiple values: ?market_names=Lidl&market_names=Kaufland. Bills with no linked market are excluded when this filter is set.',
+      'Filter by one or more market names (exact, case-insensitive). Repeat the param for multiple values: ?market_names=Lidl&market_names=Kaufland. Bills with no linked market are excluded when this filter is set.',
   })
   @Transform(({ value }: { value: unknown }) =>
     Array.isArray(value) ? value : typeof value === 'string' ? [value] : value,

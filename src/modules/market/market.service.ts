@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@mikro-orm/nestjs';
 import { EntityRepository, EntityManager, sql } from '@mikro-orm/core';
+import { uuids } from '../../common/utils/uuid-array';
 import { Market } from '../../entities/market.entity';
 import { Household } from '../../entities/household.entity';
 import { CreateMarketDto } from './dto/create-market.dto';
@@ -90,8 +91,8 @@ export class MarketService {
 
     const conn = this.em.getConnection();
     const counts = (await conn.execute(
-      `SELECT market_id, COUNT(*) AS cnt FROM bills WHERE market_id = ANY(?) AND status = 'confirmed' AND deleted_at IS NULL GROUP BY market_id`,
-      [markets.map((m) => m.id)],
+      `SELECT market_id, COUNT(*) AS cnt FROM bills WHERE market_id = ANY(?::uuid[]) AND status = 'confirmed' AND deleted_at IS NULL GROUP BY market_id`,
+      [uuids(markets.map((m) => m.id))],
     )) as { market_id: string; cnt: string }[];
     const countMap = new Map<string, number>(
       counts.map((r) => [r.market_id, Number(r.cnt)]),

@@ -293,17 +293,10 @@ describe('Household isolation (e2e)', () => {
       expect(ids.length).toBeGreaterThan(0);
     };
 
-    it.each(['categories', 'sub-categories', 'bills'])(
+    it.each(['categories', 'sub-categories', 'markets', 'bills'])(
       '%s: the list contains only own records',
       expectOnlyOwn,
     );
-
-    // BUG (found here, not fixed in P32): GET /markets answers 500 as soon as
-    // the household has a market. MarketService counts bills with
-    // `market_id = ANY(?)`; knex expands the id array into a value list, so
-    // Postgres gets `ANY('<uuid>')` and fails with "malformed array literal".
-    it.skip('markets: the list contains only own records', () =>
-      expectOnlyOwn('markets'));
 
     it('removing a non-member from own household answers 404', async () => {
       await call(alice, 'delete', `${own()}/members/${bobId}`).expect(404);

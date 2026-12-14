@@ -9,7 +9,7 @@ jest.setTimeout(30_000);
 
 // Market names against the real schema: findOrCreate matches the name
 // exactly, ignoring case, and the unique index keeps a household to one live
-// market per name.
+// market per name. Also the market list with its bill counts.
 describe('market names (PostgreSQL)', () => {
   let orm: MikroORM;
   let userId: string;
@@ -18,6 +18,12 @@ describe('market names (PostgreSQL)', () => {
 
   const sql = (query: string, params: unknown[] = []) =>
     orm.em.getConnection().execute(query, params);
+
+  const clearMarkets = async (): Promise<void> => {
+    const hids = [householdId, otherHouseholdId];
+    await sql('delete from bills where household_id in (?, ?)', hids);
+    await sql('delete from markets where household_id in (?, ?)', hids);
+  };
 
   beforeAll(async () => {
     orm = await MikroORM.init(createMikroOrmConfig());
@@ -37,18 +43,12 @@ describe('market names (PostgreSQL)', () => {
   });
 
   beforeEach(async () => {
-    await sql('delete from markets where household_id in (?, ?)', [
-      householdId,
-      otherHouseholdId,
-    ]);
+    await clearMarkets();
   });
 
   afterAll(async () => {
     if (!orm) return;
-    await sql('delete from markets where household_id in (?, ?)', [
-      householdId,
-      otherHouseholdId,
-    ]);
+    await clearMarkets();
     await sql('delete from households where id in (?, ?)', [
       householdId,
       otherHouseholdId,
@@ -198,5 +198,41 @@ describe('market names (PostgreSQL)', () => {
     });
 
     expect(market.name).toBe('Lidl');
+  });
+
+  it('lists live markets with their confirmed bill counts, most used first', async () => {
+    await insertMarket('Lidl');
+    const aldi = await insertMarket('Aldi');
+    const rewe = await insertMarket('Rewe');
+    await insertMarket('Metro', householdId, true);
+    await insertMarket('Spar', otherHouseholdId);
+    const bill = (
+      market: string,
+      status = 'confirmed',
+      deleted = false,
+    ): Promise<unknown> =>
+      sql(
+        `insert into bills (amount, bill_date, household_id, market_id, status, deleted_at)
+         values (1, '2026-03-05', ?, ?, ?, ${deleted ? 'now()' : 'null'})`,
+        [householdId, market, status],
+      );
+    await bill(aldi);
+    await bill(aldi);
+    await bill(rewe);
+    // Not counted: a draft and a deleted bill.
+    await bill(rewe, 'draft');
+    await bill(rewe, 'confirmed', true);
+
+    const list = await service().listMarkets(householdId);
+
+    expect(list.map((m) => [m.name, m.bill_count])).toEqual([
+      ['Aldi', 2],
+      ['Rewe', 1],
+      ['Lidl', 0],
+    ]);
+  });
+
+  it('lists no markets for a household without any', async () => {
+    await expect(service().listMarkets(householdId)).resolves.toEqual([]);
   });
 });

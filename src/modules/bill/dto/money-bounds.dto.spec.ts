@@ -167,8 +167,15 @@ describe.each([
       expect(await errorsFor(-1e18)).not.toHaveLength(0);
     });
 
-    it('rejects a zero amount', async () => {
-      expect(await errorsFor(0)).not.toHaveLength(0);
+    it('accepts a zero amount (part of a set)', async () => {
+      expect(await errorsFor(0)).toHaveLength(0);
+    });
+
+    it('still rejects a zero total_amount', async () => {
+      const errors = await validate(
+        plainToInstance(Dto, { ...base, total_amount: 0 }),
+      );
+      expect(errors.map((e) => e.property)).toContain('total_amount');
     });
   },
 );

@@ -641,6 +641,22 @@ describe('confirm and create bill (PostgreSQL)', () => {
       expect(result.amount_mismatch).toBe(false);
     });
 
+    it('is false with a zero line (part of a set), which is saved', async () => {
+      const id = await makeDraft();
+      const result = await crud().confirmBill(id, householdId, userId, {
+        ...required,
+        total_amount: 10,
+        items: priced(10, 0),
+      });
+      expect(result.amount_mismatch).toBe(false);
+      const { items: saved } = await load(id);
+      // The driver returns decimals as strings.
+      expect(saved.map((i) => String(i.amount)).sort()).toEqual([
+        '0.00',
+        '10.00',
+      ]);
+    });
+
     it('is true when the confirmed items exceed a discounted total', async () => {
       const id = await makeDraft();
       const result = await crud().confirmBill(id, householdId, userId, {

@@ -237,6 +237,20 @@ describe('bills by category (PostgreSQL)', () => {
     expect(r.meta.total).toBe(1);
   });
 
+  it('filters by market name', async () => {
+    const marketId = randomUUID();
+    await sql(
+      `insert into markets (id, name, household_id) values (?, 'Spar', ?)`,
+      [marketId, hid],
+    );
+    await sql('update bills set market_id = ? where id = ?', [marketId, b.b1]);
+
+    const r = await list({ ...OCTOBER, market_names: ['spar', 'Lidl'] });
+
+    expect(ids(r)).toEqual([b.b1]);
+    expect(r.category_total).toBe(30);
+  });
+
   it('excludes duplicates by default and includes them on request', async () => {
     expect(ids(await list())).not.toContain(b.b6);
     const r = await list({ ...OCTOBER, include_duplicates: true });

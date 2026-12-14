@@ -48,8 +48,11 @@ export function listWhere(
     params.push(filters.date_to);
   }
   if (filters.market_names?.length) {
-    conditions.push(`m.name = ANY(?)`);
-    params.push(filters.market_names);
+    // Ignoring case, like the unique index on live market names.
+    conditions.push(
+      `lower(m.name) IN (${filters.market_names.map(() => 'lower(?)').join(', ')})`,
+    );
+    params.push(...filters.market_names);
   }
   if (filters.currency) {
     conditions.push(`b.currency = ?`);

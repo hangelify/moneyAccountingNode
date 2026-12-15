@@ -28,10 +28,15 @@ describe('database indexes (PostgreSQL)', () => {
     return new Map(rows.map((r) => [r.indexname, r.indexdef]));
   };
 
-  const plan = async (sql: string): Promise<string> => {
+  const plan = async (
+    sql: string,
+    disabled: string[] = ['enable_seqscan'],
+  ): Promise<string> => {
     const conn = orm.em.getConnection();
     return conn.transactional(async (trx) => {
-      await conn.execute('set local enable_seqscan = off', [], 'run', trx);
+      for (const setting of disabled) {
+        await conn.execute(`set local ${setting} = off`, [], 'run', trx);
+      }
       const rows = await (conn.execute(
         `explain ${sql}`,
         [],
@@ -176,10 +181,20 @@ describe('database indexes (PostgreSQL)', () => {
 
   it('parse-photo: household sub-categories use categories_household_id_index without a categories.deleted_at filter', async () => {
     // Shape of BillPhotoService.parseAndCategorize's sub-category load.
+    // On a table of one row, reading all of categories_pkey costs the same as
+    // the household index, and autovacuum may leave such statistics at any
+    // time (HAN-138). A bitmap scan needs an index condition, and without
+    // nested loops the only one on categories is the household.
     const p = await plan(
       `select s0.* from sub_categories s0
          left join categories c1 on s0.category_id = c1.id
         where s0.deleted_at is null and c1.household_id = '${hid}'`,
+      [
+        'enable_seqscan',
+        'enable_indexscan',
+        'enable_indexonlyscan',
+        'enable_nestloop',
+      ],
     );
     expect(p).toContain('categories_household_id_index');
     expect(p).not.toMatch(/Seq Scan on categories/);

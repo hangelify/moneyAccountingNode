@@ -619,7 +619,11 @@ export class BillCrudService {
     const groups = found
       ? await lockLineGroups(em, bill.household.id, [dto])
       : new Map<string, CategoryGroup>();
-    const lines = await em.find(BillSubCategory, { bill: bill.id });
+    const lines = await em.find(
+      BillSubCategory,
+      { bill: bill.id },
+      { orderBy: { position: 'asc', id: 'asc' } },
+    );
     const [only] = lines;
     if (found && hasLineShortcut(dto)) {
       checkLineShortcut(bill, lines);
@@ -675,10 +679,11 @@ export class BillCrudService {
     const subCats = await this.findDraftSubCategories(householdId, dto.items);
     const cats = await this.findDraftCategories(householdId, dto.items);
     // One row per receipt line, even when lines share a sub-category.
-    for (const raw of dto.items) {
+    for (const [position, raw] of dto.items.entries()) {
       const item = toDraftItem(raw);
       const bsc = new BillSubCategory();
       bsc.bill = bill;
+      bsc.position = position;
       bsc.raw_name = item.name;
       bsc.product_count = item.quantity ?? 1;
       bsc.amount = item.final_price;
@@ -1170,7 +1175,8 @@ export class BillCrudService {
   /**
    * Updates the bill lines named by id in place, adds the lines without
    * one and removes the rest. A kept line keeps what the model read (name,
-   * unit, confidence) unless the user changed it.
+   * unit, confidence) unless the user changed it. The lines take the order
+   * of `items`.
    */
   private async applyItems(
     em: EntityManager,
@@ -1183,7 +1189,7 @@ export class BillCrudService {
     const drafted = new Map(
       (await em.find(BillSubCategory, { bill: bill.id })).map((l) => [l.id, l]),
     );
-    const lines = items.map((item) => {
+    const lines = items.map((item, position) => {
       const { subCat, category } = lineCategoryOf(item, found);
       let bsc: BillSubCategory;
       if (item.id) {
@@ -1219,6 +1225,7 @@ export class BillCrudService {
         bsc.bill = bill;
         em.persist(bsc);
       }
+      bsc.position = position;
       assignLineCategory(bsc, subCat, category);
       applyLineGroup(bsc, item.group_id, groups);
       // The DTO requires raw_name on a new line with none of them.
@@ -1241,11 +1248,12 @@ export class BillCrudService {
     found: LineCategories,
     groups: Map<string, CategoryGroup>,
   ): BillSubCategory[] {
-    return items.map((item) => {
+    return items.map((item, position) => {
       // The DTO requires a sub-category, a category or a group.
       const { subCat, category } = lineCategoryOf(item, found);
       const bsc = new BillSubCategory();
       bsc.bill = bill;
+      bsc.position = position;
       assignLineCategory(bsc, subCat, category);
       applyLineGroup(bsc, item.group_id, groups);
       bsc.raw_name = (subCat ?? category ?? bsc.group)!.name;

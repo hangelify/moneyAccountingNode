@@ -54,6 +54,10 @@ export class BillSubCategory extends BaseEntity {
   })
   group?: Rel<CategoryGroup> | null;
 
+  /** The line's place in its bill, from 0 (HAN-245). */
+  @Property({ type: 'integer', nullable: false, default: 0 })
+  position = 0;
+
   @Property({ type: 'varchar', length: 255, nullable: false })
   raw_name!: string;
 

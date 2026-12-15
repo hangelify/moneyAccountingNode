@@ -703,6 +703,38 @@ describe('manual expense batch (PostgreSQL)', () => {
     ]);
   });
 
+  it('keeps the order of parts', async () => {
+    const dto = batch([
+      // A row before it: the place is counted inside the row's own bill.
+      row(),
+      row({
+        category_id: undefined,
+        amount: 6,
+        parts: [
+          { category_id: a.food, amount: 3, note: 'C' },
+          { category_id: a.food, amount: 1, note: 'A' },
+          { category_id: a.food, amount: 2, note: 'B' },
+        ],
+      }),
+    ]);
+
+    await save(dto);
+
+    expect(
+      await sql(
+        `select l.raw_name, l.position
+           from bills b join bill_sub_categories l on l.bill_id = b.id
+          where b.client_batch_id = ? and b.client_batch_index = 1
+          order by l.position, l.raw_name`,
+        [dto.client_batch_id],
+      ),
+    ).toEqual([
+      { raw_name: 'C', position: 0 },
+      { raw_name: 'A', position: 1 },
+      { raw_name: 'B', position: 2 },
+    ]);
+  });
+
   it('names a part by its target without notes', async () => {
     const dto = batch([
       row({

@@ -131,7 +131,7 @@ export function addRowLines(
   index: number,
   { refs, groups }: { refs: BatchRefs; groups: Map<string, CategoryGroup> },
 ): void {
-  for (const part of rowParts(row, index)) {
+  for (const [position, part] of rowParts(row, index).entries()) {
     const subCat = pick(refs.subCats, part.sub_category_id);
     const category = pick(refs.categories, part.category_id);
     const group = pick(groups, part.group_id);
@@ -139,6 +139,7 @@ export function addRowLines(
     if (!target) throw new Error('A batch line names no target');
     const line = new BillSubCategory();
     line.bill = bill;
+    line.position = position;
     assignLineCategory(line, subCat, category);
     line.group = group;
     line.raw_name = part.note ?? row.note ?? target.name;

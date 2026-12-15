@@ -10,6 +10,8 @@ import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';
 import { BillCrudService } from './bill-crud.service';
 import { BillDuplicatesService } from './bill-duplicates.service';
+import type { BillDetailResponseDto } from './dto/bill-detail-response.dto';
+import type { ParsedBillItemResponseDto } from './dto/parsed-bill-response.dto';
 import { BillConversionService } from './household-conversion';
 
 jest.setTimeout(30_000);
@@ -19,6 +21,10 @@ describe('bill line order (PostgreSQL)', () => {
   let orm: MikroORM;
   let userId: string;
   let householdId: string;
+  /** Sub-category ids by name. */
+  const subs = new Map<string, string>();
+  // Neither alphabetic nor sorted by anything else a line holds.
+  const RECEIPT = ['Milk', 'Bread', 'Apples', 'Soap', 'Brush'];
 
   const sql = <T = unknown>(
     query: string,
@@ -56,6 +62,19 @@ describe('bill line order (PostgreSQL)', () => {
       `insert into households (id, name, created_by, currency) values (?, 'Order', ?, 'EUR')`,
       [householdId, userId],
     );
+    const categoryId = randomUUID();
+    await sql(
+      `insert into categories (id, name, household_id) values (?, 'All', ?)`,
+      [categoryId, householdId],
+    );
+    for (const name of RECEIPT) {
+      const id = randomUUID();
+      await sql(
+        `insert into sub_categories (id, name, category_id) values (?, ?, ?)`,
+        [id, name, categoryId],
+      );
+      subs.set(name, id);
+    }
   });
 
   afterEach(async () => {
@@ -63,6 +82,11 @@ describe('bill line order (PostgreSQL)', () => {
   });
 
   afterAll(async () => {
+    await sql(
+      'delete from sub_categories where category_id in (select id from categories where household_id = ?)',
+      [householdId],
+    );
+    await sql('delete from categories where household_id = ?', [householdId]);
     await sql('delete from households where id = ?', [householdId]);
     await sql('delete from users where id = ?', [userId]);
     await orm.close(true);
@@ -157,6 +181,164 @@ describe('bill line order (PostgreSQL)', () => {
       for (const { items } of [first, updated, second]) {
         expect(items.map((i) => i.id)).toEqual(expected);
       }
+    });
+  });
+
+  describe('writes', () => {
+    interface Item {
+      sub_category_id: string;
+      product_count: number;
+      amount: number;
+    }
+    const item = (name: string, amount = 1): Item => ({
+      sub_category_id: defined(subs.get(name)),
+      product_count: 1,
+      amount,
+    });
+
+    /** The stored lines of a bill, by place. */
+    const stored = (
+      billId: string,
+    ): Promise<{ raw_name: string; amount: number; position: number }[]> =>
+      sql(
+        `select raw_name, amount::float8 as amount, position
+           from bill_sub_categories where bill_id = ? order by position, id`,
+        [billId],
+      );
+
+    /** The bill reads back as `expected`, its lines numbered from 0. */
+    async function expectOrder(
+      billId: string,
+      expected: string[],
+    ): Promise<void> {
+      const read = await crud().getBill(billId, householdId);
+      expect(names(read.items)).toEqual(expected);
+      expect(
+        (await stored(billId)).map((l) => [l.raw_name, l.position]),
+      ).toEqual(expected.map((name, i) => [name, i]));
+    }
+
+    const create = (lines: string[]): Promise<BillDetailResponseDto> =>
+      crud().createBill(householdId, userId, {
+        bill_date: '2026-05-07',
+        total_amount: lines.length,
+        items: lines.map((name) => item(name)),
+      });
+
+    async function draft(sha: string): Promise<string> {
+      const { id } = await crud().createDraftFromParsed(householdId, userId, {
+        draft_id: '',
+        market_name: null,
+        bill_date: '2026-05-07',
+        currency: 'EUR',
+        total_amount: RECEIPT.length,
+        fiscal_register_id: null,
+        fiscal_receipt_number: null,
+        purchase_time: null,
+        items: RECEIPT.map(
+          (name): ParsedBillItemResponseDto => ({
+            name,
+            quantity: 1,
+            unit: null,
+            weight_kg: null,
+            price_per_kg: null,
+            final_price: 1,
+            sub_category: null,
+            category: null,
+            group: null,
+            category_confidence: 0,
+          }),
+        ),
+      });
+      await sql('update bills set image_sha256 = ? where id = ?', [sha, id]);
+      return id;
+    }
+
+    it('createBill keeps the order of items', async () => {
+      const bill = await create(RECEIPT);
+
+      expect(names(bill.items)).toEqual(RECEIPT);
+      await expectOrder(bill.id, RECEIPT);
+    });
+
+    it('two lines alike but for the amount keep their places', async () => {
+      const bill = await crud().createBill(householdId, userId, {
+        bill_date: '2026-05-07',
+        total_amount: 6,
+        items: [3, 1, 2].map((amount) => item('Milk', amount)),
+      });
+
+      expect(bill.items.map((i) => i.amount)).toEqual([3, 1, 2]);
+      const read = await crud().getBill(bill.id, householdId);
+      expect(read.items.map((i) => i.amount)).toEqual([3, 1, 2]);
+      expect(
+        (await stored(bill.id)).map((l) => [l.amount, l.position]),
+      ).toEqual([
+        [3, 0],
+        [1, 1],
+        [2, 2],
+      ]);
+    });
+
+    it('a draft from a photo keeps the receipt order', async () => {
+      const sha = 'b'.repeat(64);
+      const id = await draft(sha);
+
+      await expectOrder(id, RECEIPT);
+      const { data } = await crud().listDrafts(householdId, {});
+      expect(names(defined(data[0]).items)).toEqual(RECEIPT);
+      const found = await crud().findDraftByImageHash(householdId, sha);
+      expect(found?.parsed.items.map((i) => i.name)).toEqual(RECEIPT);
+    });
+
+    it('confirm keeps the order of items', async () => {
+      const id = await draft('c'.repeat(64));
+      const { items } = await crud().getBill(id, householdId);
+      // Another order than the draft's: the request decides.
+      const order = [...items].reverse();
+
+      const confirmed = await crud().confirmBill(id, householdId, userId, {
+        bill_date: '2026-05-07',
+        total_amount: RECEIPT.length,
+        items: order.map((i) => ({ id: i.id, product_count: 1, amount: 1 })),
+      });
+
+      expect(names(confirmed.items)).toEqual(names(order));
+      await expectOrder(id, names(order));
+    });
+
+    it('an update puts a new line last and closes the gap', async () => {
+      const bill = await create(['Milk', 'Bread', 'Apples']);
+      const id = (name: string): string =>
+        defined(bill.items.find((i) => i.raw_name === name)).id;
+
+      const updated = await crud().updateBill(bill.id, householdId, {
+        items: [
+          { ...item('Milk'), id: id('Milk') },
+          { ...item('Apples'), id: id('Apples') },
+          item('Soap'),
+        ],
+      });
+
+      const expected = ['Milk', 'Apples', 'Soap'];
+      expect(names(updated.items)).toEqual(expected);
+      await expectOrder(bill.id, expected);
+    });
+
+    it('an update can reorder lines and keeps the total', async () => {
+      const bill = await create(['Milk', 'Bread', 'Apples']);
+      const expected = ['Apples', 'Milk', 'Bread'];
+
+      const updated = await crud().updateBill(bill.id, householdId, {
+        items: expected.map((name) => ({
+          ...item(name),
+          id: defined(bill.items.find((i) => i.raw_name === name)).id,
+        })),
+      });
+
+      expect(names(updated.items)).toEqual(expected);
+      expect(updated.total_amount).toBe(3);
+      await expectOrder(bill.id, expected);
     });
   });
 });

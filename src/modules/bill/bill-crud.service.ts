@@ -619,7 +619,11 @@ export class BillCrudService {
     const groups = found
       ? await lockLineGroups(em, bill.household.id, [dto])
       : new Map<string, CategoryGroup>();
-    const lines = await em.find(BillSubCategory, { bill: bill.id });
+    const lines = await em.find(
+      BillSubCategory,
+      { bill: bill.id },
+      { orderBy: { position: 'asc', id: 'asc' } },
+    );
     const [only] = lines;
     if (found && hasLineShortcut(dto)) {
       checkLineShortcut(bill, lines);

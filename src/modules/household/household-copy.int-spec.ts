@@ -454,6 +454,33 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     ]);
   });
 
+  it('copies the order of lines', async () => {
+    const s = await seedRichHousehold();
+    await sql(
+      `insert into bill_sub_categories (bill_id, amount, raw_name, position)
+       values (?, 1, 'B', 2), (?, 1, 'A', 1)`,
+      [s.c2, s.c2],
+    );
+
+    const c = await copy(s.h, s.b, 'Mine');
+
+    expect(
+      await sql(
+        `select l.raw_name, l.position
+           from bill_sub_categories l
+           join bills b on b.id = l.bill_id
+           join markets m on m.id = b.market_id
+          where b.household_id = ? and m.name = 'Closed'
+          order by l.position`,
+        [c],
+      ),
+    ).toEqual([
+      { raw_name: 'item', position: 0 },
+      { raw_name: 'A', position: 1 },
+      { raw_name: 'B', position: 2 },
+    ]);
+  });
+
   it('copies limits and marks of groups', async () => {
     const s = await seedRichHousehold();
 

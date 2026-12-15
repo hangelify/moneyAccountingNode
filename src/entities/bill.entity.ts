@@ -230,7 +230,10 @@ export class Bill extends BaseEntity {
   @Property({ type: 'varchar', nullable: true })
   image_key?: string | null;
 
-  @OneToMany(() => BillSubCategory, (bsc) => bsc.bill)
+  /** In the order of the bill; the id settles lines saved without a place. */
+  @OneToMany(() => BillSubCategory, (bsc) => bsc.bill, {
+    orderBy: { position: 'asc', id: 'asc' },
+  })
   billSubCategories = new Collection<BillSubCategory>(this);
 
   @BeforeCreate()

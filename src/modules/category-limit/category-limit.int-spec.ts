@@ -256,8 +256,8 @@ describe('category limits (PostgreSQL)', () => {
 
     const removed = await service.remove(a, userId, cat, at('2026-11-20'));
 
+    expect(removed.id).not.toBe(created.id);
     expect(removed).toMatchObject({
-      id: created.id,
       effective_from: '2026-11-01',
       effective_to: '2026-12-01',
     });
@@ -267,6 +267,37 @@ describe('category limits (PostgreSQL)', () => {
         .then((xs) => xs.filter((x) => x.category_id === cat));
     expect(await inForce(at('2026-11-30'))).toEqual([removed]);
     expect(await inForce(at('2026-12-01'))).toEqual([]);
+  });
+
+  // An old confirmation of a replacement must not cover it (HAN-247).
+  it('remove gives the version a new id and keeps the rest', async () => {
+    const cat = await category();
+    await create(cat);
+    const rows = (): Promise<LimitRow[]> =>
+      sql('select * from category_limits where category_id = ?', [cat]);
+    const [before] = await rows();
+
+    await orm.em
+      .fork()
+      .transactional((tx) =>
+        writeCategoryLimit(
+          tx,
+          a,
+          cat,
+          { kind: 'remove' },
+          { userId: null, today: '2026-11-15', requireOpen: true },
+        ),
+      );
+
+    const after = await rows();
+    expect(after).toHaveLength(1);
+    expect(after[0]?.id).not.toBe(before?.id);
+    expect(after[0]).toEqual({
+      ...before,
+      id: after[0]?.id,
+      effective_to: after[0]?.effective_to,
+      updated_at: after[0]?.updated_at,
+    });
   });
 
   it('create after remove in the same month → one open version from 2026-11-01', async () => {
@@ -389,6 +420,7 @@ describe('category limits (PostgreSQL)', () => {
   it('writeCategoryLimit joins the caller transaction: a rollback undoes it', async () => {
     const cat = await category();
     await create(cat);
+    const before = await versionsOf(cat);
     const remove: LimitChange = { kind: 'remove' };
 
     await expect(
@@ -403,6 +435,6 @@ describe('category limits (PostgreSQL)', () => {
       }),
     ).rejects.toThrow('caller fails after the write');
 
-    expect(await intervals(cat)).toEqual([[MONTHLY, 300, '2026-11-01', null]]);
+    expect(await versionsOf(cat)).toEqual(before);
   });
 });

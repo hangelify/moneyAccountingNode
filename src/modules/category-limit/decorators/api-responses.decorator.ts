@@ -23,7 +23,7 @@ const ApiNotFoundResponse = (description: string): Decorator =>
   ApiResponse({ status: 404, description });
 
 const REPLACING =
-  'Repeat with the ids of `conflicts` in `replace_limit_ids` to replace these limits: they end at the start of the current period of the new limit, and their versions starting later are deleted. Replacing the limit of a group leaves its other categories without one. A limit set or changed meanwhile answers a new 409';
+  'Repeat with the ids of `conflicts` in `replace_limit_ids` to replace these limits: they end at the start of the current period of the new limit, and their versions starting later are deleted. Replacing the limit of a group leaves its other categories without one. A limit set, changed or removed meanwhile answers a new 409';
 
 const ApiLimitRuleResponse = (alreadyLimited = ''): Decorator =>
   ApiResponse({
@@ -87,7 +87,7 @@ export const ApiDeleteCategoryLimitResponses = (): Decorator =>
     ApiResponse({
       status: 200,
       description:
-        'Limit closed at the end of its current period; returns the closed version',
+        'Limit closed at the end of its current period; returns the closed version, which has a new id',
       type: CategoryLimitDto,
     }),
     ApiBadRequestResponse('Malformed id'),

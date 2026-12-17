@@ -133,13 +133,13 @@ function assertOpenAllowed(
 /**
  * Locks the target's row (FOR UPDATE), plans and applies `change`; removing
  * the open limit also gives it a new id and marks its current period "do not
- * carry over", setting one clears that mark from the new type's current period. Setting one
- * after the old limit expired marks the old version's period that ends where
- * the new version starts, so the new limit starts from zero. Setting one also
- * keeps the rule "a group or its categories" (see `limit-rule.ts`). Must run
- * inside `tx`'s transaction; it neither forks nor opens one, so a caller can
- * combine it with its own writes. Returns the version in force today after
- * the write, or null.
+ * carry over", setting one clears that mark from the new type's current
+ * period. Setting one after the old limit expired marks the old version's
+ * period that ends where the new version starts, so the new limit starts from
+ * zero. Setting one also keeps the rule "a group or its categories" (see
+ * `limit-rule.ts`). Must run inside `tx`'s transaction; it neither forks nor
+ * opens one, so a caller can combine it with its own writes. Returns the
+ * version in force today after the write, or null.
  */
 export async function writeLimit(
   tx: EntityManager,

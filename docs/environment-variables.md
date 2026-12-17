@@ -52,7 +52,7 @@ catches them (web UI at http://localhost:8025).
 
 `POST /households/{hid}/bills/parse-photos` stores 1–20 receipt photos and parses them
 in a BullMQ worker (queue `bill-photo`); progress is sent over SSE
-(`GET /households/{hid}/bills/events`). Needs Redis (`REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD`).
+(`GET /households/{hid}/bills/events`). Needs Redis (`REDIS_HOST`/`REDIS_PORT`/`REDIS_PASSWORD`/`REDIS_DB`).
 
 | Variable | Description | Default | Required |
 |----------|-------------|---------|----------|

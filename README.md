@@ -349,6 +349,7 @@ All AI provider keys are **optional**. An adapter is silently skipped at boot if
 | `REDIS_HOST` | yes | `localhost` | Redis host |
 | `REDIS_PORT` | yes | `6379` | Redis port |
 | `REDIS_PASSWORD` | no | — | Redis password (omit if none) |
+| `REDIS_DB` | no | `0` | Redis database number; an invalid value stops startup |
 
 ---
 

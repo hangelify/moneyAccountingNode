@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
+import { assertRedisDbExists } from './redis-db';
 import { applyTestEnv } from './test-env';
 
 interface PgClient {
@@ -16,6 +17,7 @@ interface PgClient {
 // specs' realms. Hence plain pg, and the migrations in a child process.
 export default async function globalSetup(): Promise<void> {
   applyTestEnv();
+  await assertRedisDbExists();
   const dbName = process.env['DB_NAME']!;
 
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- pg грузится только после applyTestEnv(), до него в процессе ничего не импортируется

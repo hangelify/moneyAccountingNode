@@ -1,10 +1,12 @@
 // Env for the e2e/integration run. Applied in the Jest main process (global
 // setup) and in every worker before the first spec import, so no external
-// .env is needed. Only the Postgres server may come from outside (CI service,
-// docker compose); the database itself is always a throw-away one. Redis
-// (REDIS_HOST/PORT) is used only by login-attempt-store.int-spec.ts.
+// .env is needed. Only the Postgres and Redis servers may come from outside
+// (CI services, docker compose); the databases are the suite's own. Redis is
+// used by bill-batch.e2e-spec.ts, login-attempt-store.int-spec.ts and
+// ai-user-quota.service.int-spec.ts.
 
 export const DEFAULT_TEST_DB_NAME = 'accounting_e2e';
+export const DEFAULT_TEST_REDIS_DB = '15';
 
 // The test database is dropped and recreated on every run.
 export function testDbName(env: NodeJS.ProcessEnv = process.env): string {
@@ -17,6 +19,19 @@ export function testDbName(env: NodeJS.ProcessEnv = process.env): string {
   return name;
 }
 
+// Never database 0: a dev server there would take the suite's photo jobs, and
+// the suite wipes the queue of its database (HAN-236).
+export function testRedisDb(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env['E2E_REDIS_DB'] ?? '';
+  const db = raw === '' ? DEFAULT_TEST_REDIS_DB : raw;
+  if (!/^\d+$/.test(db) || Number(db) === 0) {
+    throw new Error(
+      `E2E_REDIS_DB "${db}" must be an integer above 0: database 0 belongs to the dev server, and the suite wipes the photo queue of its own`,
+    );
+  }
+  return db;
+}
+
 export function applyTestEnv(env: NodeJS.ProcessEnv = process.env): void {
   env['NODE_ENV'] = 'test';
 
@@ -25,6 +40,7 @@ export function applyTestEnv(env: NodeJS.ProcessEnv = process.env): void {
   env['DB_USER'] ||= 'postgres';
   env['DB_PASSWORD'] ||= 'postgres';
   env['DB_NAME'] = testDbName(env);
+  env['REDIS_DB'] = testRedisDb(env);
 
   env['FRONTEND_URL'] = 'http://frontend.e2e.test';
   env['JWT_SECRET'] = 'e2e-access-secret-at-least-32-characters-long';

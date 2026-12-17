@@ -140,9 +140,12 @@ describe('moving categories and limits (PostgreSQL)', () => {
     );
 
   /** The 409 body of a refused move, which must have changed nothing. */
-  async function refused(ids: string[]): Promise<LimitConflict> {
+  async function refused(
+    ids: string[],
+    replaceLimitIds?: string[],
+  ): Promise<LimitConflict> {
     const before = await stored();
-    const error: unknown = await move(ids).then(
+    const error: unknown = await move(ids, replaceLimitIds).then(
       () => null,
       (e: unknown) => e,
     );
@@ -236,6 +239,19 @@ describe('moving categories and limits (PostgreSQL)', () => {
     expect(await groupOf(bread)).toBe(groupId);
     expect(await versions(bread)).toEqual([['2026-10-01', '2026-11-01']]);
     expect(await versions(groupId)).toEqual([['2026-10-01', null]]);
+  });
+
+  it('an old confirmation does not cover a removed limit', async () => {
+    const old = await limit('category_id', bread, ['2026-10-01', null]);
+    await limit('group_id', groupId, ['2026-10-01', null]);
+    const removed = await limits.remove(householdId, userId, bread, NOW);
+
+    const { conflicts } = await refused([bread], [old]);
+
+    expect(conflicts.map((l) => l.id)).toEqual([removed.id]);
+    await move([bread], [removed.id]);
+    expect(await groupOf(bread)).toBe(groupId);
+    expect(await versions(bread)).toEqual([['2026-10-01', '2026-11-01']]);
   });
 
   it("ends the limit at the start of the group's period", async () => {

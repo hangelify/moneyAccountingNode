@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { EntityManager } from '@mikro-orm/core';
 import { CategoryLimit } from '../../entities/category-limit.entity';
@@ -62,6 +63,23 @@ function loadVersions(
   );
 }
 
+/**
+ * Gives the target's open version, if any, a new id. A client confirms
+ * ending limits by their ids (`replace_limit_ids`), so a confirmation given
+ * before the limit was removed must not cover it (HAN-247). Runs before the
+ * versions are loaded: none is then held under its old id.
+ */
+async function renewOpenId(
+  tx: EntityManager,
+  target: LockedTarget,
+): Promise<void> {
+  await tx.nativeUpdate(
+    CategoryLimit,
+    { ...target, effective_to: null },
+    { id: randomUUID() },
+  );
+}
+
 /** `change` with the household currency read in this transaction. */
 async function withCurrency(
   tx: EntityManager,
@@ -114,8 +132,8 @@ function assertOpenAllowed(
 
 /**
  * Locks the target's row (FOR UPDATE), plans and applies `change`; removing
- * the open limit also marks its current period "do not carry over", setting
- * one clears that mark from the new type's current period. Setting one
+ * the open limit also gives it a new id and marks its current period "do not
+ * carry over", setting one clears that mark from the new type's current period. Setting one
  * after the old limit expired marks the old version's period that ends where
  * the new version starts, so the new limit starts from zero. Setting one also
  * keeps the rule "a group or its categories" (see `limit-rule.ts`). Must run
@@ -135,6 +153,7 @@ export async function writeLimit(
       ? await lockForSet(tx, scope)
       : await lockTarget(tx, scope);
   await clearCarryStop(tx, scope, change, opts.today);
+  if (change.kind === 'remove') await renewOpenId(tx, locked);
   const rows = await loadVersions(tx, locked, opts.today);
 
   const open = rows.find((r) => r.effective_to === null);

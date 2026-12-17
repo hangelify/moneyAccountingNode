@@ -231,8 +231,8 @@ describe('the group or category rule of limits (PostgreSQL)', () => {
     });
 
     it('a removed limit still in force', async () => {
-      const id = await limit({ category: bread }, '2026-10-01');
-      await service.remove(householdId, userId, bread, NOW);
+      await limit({ category: bread }, '2026-10-01');
+      const { id } = await service.remove(householdId, userId, bread, NOW);
       expect(await versions(bread)).toEqual([['2026-10-01', '2026-12-01']]);
 
       expect(idsOf(await refused(() => limitGroup()))).toEqual([id]);
@@ -398,6 +398,34 @@ describe('the group or category rule of limits (PostgreSQL)', () => {
       ]);
     });
 
+    it('an old one does not cover a removed limit', async () => {
+      const old = await limit({ category: bread }, '2026-10-01');
+      const other = await limit({ category: dairy }, '2026-10-01');
+      const removed = await service.remove(householdId, userId, bread, NOW);
+
+      const conflict = await refused(() => limitGroup([old, other]));
+
+      expect(conflict.conflicts).toMatchObject([
+        { id: removed.id, effective_to: '2026-12-01' },
+        { id: other, effective_to: null },
+      ]);
+      await limitGroup(idsOf(conflict));
+      expect(await versions(bread)).toEqual([['2026-10-01', '2026-11-01']]);
+      expect(await versions(dairy)).toEqual([['2026-10-01', '2026-11-01']]);
+    });
+
+    it('an old one does not cover a removed limit of the group', async () => {
+      const old = await limit({ group: groupId }, '2026-10-01');
+      await service.removeForGroup({ householdId, groupId }, userId, NOW);
+
+      const conflict = await refused(() => limitCategory(bread, [old]));
+
+      expect(conflict.reason).toBe('category_in_limited_group');
+      expect(idsOf(conflict)).not.toContain(old);
+      await limitCategory(bread, idsOf(conflict));
+      expect(await versions(groupId)).toEqual([['2026-10-01', '2026-11-01']]);
+    });
+
     it('extra ids are harmless', async () => {
       const id = await limit({ category: bread }, '2026-10-01');
       const foreign = await category('Foreign', null, await household());
@@ -443,6 +471,29 @@ describe('the group or category rule of limits (PostgreSQL)', () => {
           ((errors[0] as ConflictException).getResponse() as LimitConflict)
             .reason,
         );
+      }
+    });
+
+    it('a removal and a replacement at once: one wins', async () => {
+      for (let round = 0; round < ROUNDS; round++) {
+        groupId = await group(`Removal ${String(round)}`);
+        const member = await category(`Removal ${String(round)}`, groupId);
+        const id = await limit({ category: member }, '2026-10-01');
+
+        const [removal, replacement] = await Promise.allSettled([
+          service.remove(householdId, userId, member, NOW),
+          limitGroup([id]),
+        ]);
+
+        if (removal.status === 'fulfilled') {
+          expect(replacement).toMatchObject({
+            status: 'rejected',
+            reason: expect.any(ConflictException) as unknown,
+          });
+        } else {
+          expect(removal.reason).toBeInstanceOf(NotFoundException);
+          expect(replacement.status).toBe('fulfilled');
+        }
       }
     });
 

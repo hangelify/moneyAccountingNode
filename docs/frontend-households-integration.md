@@ -401,7 +401,7 @@ from the active `hid`.
 | Area / screen | Base path | Endpoints |
 |---|---|---|
 | Household settings, members, invites | `/households/{hid}` | See [§5](#5-other-household-endpoints) |
-| Category limits | `/households/{hid}/category-limits` | `GET` (`?include_history=true` lists every version), `POST`, `PUT /{categoryId}`, `DELETE /{categoryId}` (keeps the limit until the end of its current period); the same for a category group: `POST`, `PUT`, `DELETE /groups/{groupId}`, body `period_type` and `amount`. Every limit has `target: { type: 'category' \| 'group', id, name }`; for a group `category_id`, `category_name` and `category_archived` are `null`. `GET` lists groups first and leaves out limits of deleted groups. A limit is on a group or on its categories, see [below](#group-or-category-limit) |
+| Category limits | `/households/{hid}/category-limits` | `GET` (`?include_history=true` lists every version), `POST`, `PUT /{categoryId}`, `DELETE /{categoryId}` (keeps the limit until the end of its current period and gives it a new id); the same for a category group: `POST`, `PUT`, `DELETE /groups/{groupId}`, body `period_type` and `amount`. Every limit has `target: { type: 'category' \| 'group', id, name }`; for a group `category_id`, `category_name` and `category_archived` are `null`. `GET` lists groups first and leaves out limits of deleted groups. A limit is on a group or on its categories, see [below](#group-or-category-limit) |
 | Categories | `/households/{hid}/categories` | `POST /seed-defaults`, `POST /bulk`, `POST`, `GET`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}` |
 | Sub-categories | `/households/{hid}/sub-categories` | `POST /bulk`, `POST`, `GET`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}` |
 | Markets (shops) | `/households/{hid}/markets` | `POST`, `GET`, `GET /{id}`, `PUT /{id}`, `DELETE /{id}` |
@@ -442,8 +442,8 @@ new limit (for a move: of the group's limit). Warn the user before that:
 - versions that started in that period are deleted, history included: a yearly
   limit of a group deletes this year's versions of its categories' limits.
 
-If somebody set or changed a limit meanwhile, the answer is a new `409` with the
-fresh list: show it and ask again.
+If somebody set, changed or removed a limit meanwhile, the answer is a new `409`
+with the fresh list: show it and ask again.
 
 Notes per area:
 

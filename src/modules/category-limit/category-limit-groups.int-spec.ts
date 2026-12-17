@@ -129,8 +129,10 @@ describe('limits of groups in the service (PostgreSQL)', () => {
     });
 
     const removed = await service.removeForGroup(scope, userId, NOW);
+    // A removed limit has a new id (HAN-247).
+    expect(removed.id).not.toBe(updated.id);
     expect(removed).toEqual(
-      Object.assign(updated, { effective_to: '2026-12-01' }),
+      Object.assign(updated, { id: removed.id, effective_to: '2026-12-01' }),
     );
 
     expect(await list(false)).toEqual([removed]);

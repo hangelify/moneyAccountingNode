@@ -349,7 +349,7 @@ All AI provider keys are **optional**. An adapter is silently skipped at boot if
 | `REDIS_HOST` | yes | `localhost` | Redis host |
 | `REDIS_PORT` | yes | `6379` | Redis port |
 | `REDIS_PASSWORD` | no | — | Redis password (omit if none) |
-| `REDIS_DB` | no | `0` | Redis database number; an invalid value stops startup |
+| `REDIS_DB` | no | `0` | Redis database number. Anything but an integer ≥ 0 stops startup. The server must have it (0–15 by default): otherwise the connection logs an error and stays on 0 |
 
 ---
 
@@ -660,7 +660,7 @@ docker compose up -d postgres redis
 npm run test:e2e
 ```
 
-`npm run test:e2e` needs no `.env`: `test/setup/test-env.ts` sets every variable the app reads. It only takes the Postgres server from `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` (default `localhost:5432`, `postgres`/`postgres`) and the Redis server from `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` (default `localhost:6379`, no password). On each run the suite drops and recreates its own database, `accounting_e2e` (override with `E2E_DB_NAME`; the name must end with `_e2e` or `_test`), applies the migrations, and empties all tables before every spec file. Spec files run one at a time. The dev database is never touched. Redis is used by the batch photo queue and the specs of the Redis stores, in database 15 (override with `E2E_REDIS_DB`; 0 is refused, because a dev server there would take the suite's jobs). To run the suite from two worktrees at once, give each its own `E2E_DB_NAME` and `E2E_REDIS_DB`. Rate-limit counters are kept in memory per test app. Build test apps with `createTestApp()` from `test/utils/app.ts`: it applies the same `configureApp()` as `main.ts`.
+`npm run test:e2e` needs no `.env`: `test/setup/test-env.ts` sets every variable the app reads. It only takes the Postgres server from `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` (default `localhost:5432`, `postgres`/`postgres`) and the Redis server from `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` (default `localhost:6379`, no password). On each run the suite drops and recreates its own database, `accounting_e2e` (override with `E2E_DB_NAME`; the name must end with `_e2e` or `_test`), applies the migrations, and empties all tables before every spec file. Spec files run one at a time. The dev database is never touched. Redis is used by the batch photo queue and the specs of the Redis stores, in database 15 (override with `E2E_REDIS_DB`, 1–15 on a default Redis; a database the server does not have stops the run, and 0 is refused, because a dev server there would take the suite's jobs). To run the suite from two worktrees at once, give each its own `E2E_DB_NAME` and `E2E_REDIS_DB`. Rate-limit counters are kept in memory per test app. Build test apps with `createTestApp()` from `test/utils/app.ts`: it applies the same `configureApp()` as `main.ts`.
 
 `npm test` sets `NODE_OPTIONS=--experimental-vm-modules` automatically so the AWS SDK v3's dynamic imports work cleanly inside Jest.
 
@@ -774,7 +774,7 @@ CI only blocks a merge when the branch requires it. In **Settings → Branches �
 | `npm run format` | Format all source files with Prettier |
 | `npm run type-check` | TypeScript type check without emitting |
 | `npm test` | Run unit tests |
-| `npm run test:e2e` | Run e2e and integration tests (needs PostgreSQL) |
+| `npm run test:e2e` | Run e2e and integration tests (needs PostgreSQL and Redis) |
 | `npm run test:cov` | Run tests with coverage report |
 | `npm run migration:up` | Apply pending migrations |
 | `npm run migration:down` | Roll back latest migration |

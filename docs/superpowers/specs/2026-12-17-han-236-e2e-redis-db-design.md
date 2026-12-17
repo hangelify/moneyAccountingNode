@@ -36,6 +36,9 @@ Linear: HAN-236 (Bug, server). Размер: небольшое изменени
 - `test/setup/test-env.ts`: `testRedisDb()` рядом с `testDbName()`. Берёт `E2E_REDIS_DB`,
   по умолчанию 15; значение 0 и не целое число отклоняет, чтобы тесты не попали в БД
   dev-сервера. `applyTestEnv()` всегда перезаписывает `REDIS_DB`.
+- `test/setup/redis-db.ts` (добавлено по итогам ревью): перед прогоном проверяет командой
+  `SELECT`, что такая БД есть на сервере. Иначе ioredis молча остаётся на БД 0, и тесты
+  стёрли бы очередь dev-сервера. Недоступный Redis прогон не останавливает.
 - Код теста пакетной загрузки не меняется: он уже берёт `redisConnectionOptions()`.
 - Документация: README (переменная; Redis для e2e нужен), `.env.example`,
   `docs/environment-variables.md`, комментарий в `test-env.ts`.

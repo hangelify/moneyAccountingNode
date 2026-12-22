@@ -25,6 +25,9 @@ describe('numberCategories', () => {
   it('sorts by code point, not locale', () => {
     const r = numberCategories([cat('a', 'Éclair'), cat('b', 'Eclair')], []);
     expect(r.categories.map((c) => c.category)).toEqual(['Eclair', 'Éclair']);
+    // localeCompare would put 'a' before 'B'; code order puts 'B' first.
+    const r2 = numberCategories([cat('x', 'a'), cat('y', 'B')], []);
+    expect(r2.categories.map((c) => c.category)).toEqual(['B', 'a']);
   });
 
   it('keeps distinct numbers for equal sub names in different categories', () => {

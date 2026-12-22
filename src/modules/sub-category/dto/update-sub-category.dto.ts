@@ -1,14 +1,14 @@
 import { IsString, IsOptional } from 'class-validator';
 import {
   NAME_MAX_LENGTH,
+  NAME_RULES_DESCRIPTION,
   NameRules,
 } from '../../../common/validators/name-rules';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
 export class UpdateSubCategoryDto {
   @ApiPropertyOptional({
-    description:
-      "1–40 characters: letters, digits, spaces, emoji and & - , . ( ) ' /",
+    description: NAME_RULES_DESCRIPTION,
     example: 'Groceries',
     minLength: 1,
     maxLength: NAME_MAX_LENGTH,

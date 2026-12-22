@@ -17,7 +17,7 @@ export interface CategoryNumbering {
   categoryByNumber: Map<number, Category>;
 }
 
-// Code-point order, not locale: the same tree always gets the same numbers.
+// UTF-16 code unit order (deterministic), not locale: the same tree always gets the same numbers.
 function cmp(a: string, b: string): number {
   if (a < b) return -1;
   return a > b ? 1 : 0;

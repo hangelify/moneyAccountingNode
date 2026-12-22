@@ -34,6 +34,12 @@ describe('NameRules', () => {
     expect(check(value).constraints).toContain('isSafeName');
   });
 
+  it('folds typographic punctuation and accepts the name', () => {
+    const { probe, constraints } = check('Kid\u2019s');
+    expect(constraints).toEqual([]);
+    expect(probe.name).toBe("Kid's");
+  });
+
   it('rejects a non-string', () => {
     expect(check(5).constraints).toContain('isString');
   });

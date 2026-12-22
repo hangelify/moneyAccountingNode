@@ -46,6 +46,18 @@ describe('IsSafeName', () => {
     'a\u200Db',
     '\uFE0Fa',
     '1️⃣',
+    'a\uFE0Eb',
+    'a\uFE0F',
+    '☕\u200D',
+    '☕\u200D\u200D☕',
+    '\u3164',
+    'a\u3164b',
+    'a\uFFA0b',
+    'a\u034Fb',
+    'a\u180Bb',
+    'a\u{E0100}b',
+    'a\u17B4b',
+    'a\u200Cb',
   ])('rejects %j outside the whitelist', (value) => {
     expect(errorsFor(value)).toHaveLength(1);
     expect(isSafeName(value)).toBe(false);

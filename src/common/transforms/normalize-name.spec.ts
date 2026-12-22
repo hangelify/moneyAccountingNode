@@ -15,6 +15,17 @@ describe('normalizeName', () => {
     ['\uFB01', 'fi'],
     ['Ｍｉｌｋ', 'Milk'],
     ['   ', ''],
+    ['Kid\u2019s', "Kid's"],
+    ['Kid\u2018s', "Kid's"],
+    ['Kid\u02BCs', "Kid's"],
+    ['Kid\u2032s', "Kid's"],
+    ['a\u2013b', 'a-b'],
+    ['a\u2014b', 'a-b'],
+    ['a\u2010b', 'a-b'],
+    ['a\u2011b', 'a-b'],
+    ['a\u2012b', 'a-b'],
+    ['a\u2015b', 'a-b'],
+    ['a\u2212b', 'a-b'],
   ])('normalizes %j to %j', (input, expected) => {
     expect(normalizeName(input)).toBe(expected);
   });

@@ -12,30 +12,42 @@ const VS16 = 0xfe0f;
 const isVariationSelector = (cp: number): boolean =>
   cp >= 0xfe00 && cp <= 0xfe0f;
 
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/u;
+
 /**
  * Whitelist for a user-given name (category, sub-category, group; HAN-57):
- * letters, marks, digits, space, `& - , . ( ) ' /` and emoji. ZWJ and VS16
- * are allowed only inside an emoji sequence (right after an emoji code
- * point, or VS16). Line breaks, tabs, invisible and other symbols are
- * rejected. Length is checked separately. Keycap emoji (1 + VS16 + U+20E3)
- * are rejected: VS16 does not follow an emoji code point there.
+ * letters, marks, digits, space, `& - , . ( ) ' /` and emoji. VS16 is
+ * allowed only right after an emoji code point; ZWJ only between an emoji
+ * (or VS16) and a following emoji code point. Line breaks, tabs, invisible
+ * characters (any Default_Ignorable_Code_Point such as Hangul fillers, CGJ,
+ * Mongolian free variation selectors, variation selectors supplement) and
+ * other symbols are rejected. Length is checked separately. Keycap emoji
+ * (1 + VS16 + U+20E3) are rejected: VS16 does not follow an emoji code
+ * point there. Known limitation: ZWNJ (U+200C) is rejected, so Persian or
+ * Indic names that need it cannot be stored.
  */
 export function isSafeName(value: string): boolean {
-  let prev: string | null = null;
-  for (const ch of value) {
+  const chars = Array.from(value);
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i] ?? '';
     const cp = ch.codePointAt(0) ?? 0;
-    const isEmoji = EMOJI.test(ch);
-    if (cp === ZWJ || cp === VS16) {
-      if (prev === null) return false;
-      const prevCp = prev.codePointAt(0) ?? 0;
-      if (!EMOJI.test(prev) && prevCp !== VS16) return false;
+    const prev = i > 0 ? (chars[i - 1] ?? null) : null;
+    const afterEmoji =
+      prev !== null && (EMOJI.test(prev) || prev.codePointAt(0) === VS16);
+    if (cp === VS16) {
+      if (!afterEmoji) return false;
+    } else if (cp === ZWJ) {
+      const next = chars[i + 1] ?? null;
+      if (!afterEmoji || next === null || !EMOJI.test(next)) return false;
+    } else if (EMOJI.test(ch)) {
+      continue;
     } else if (
-      !isEmoji &&
-      (isVariationSelector(cp) || !ALLOWED_PLAIN.test(ch))
+      INVISIBLE.test(ch) ||
+      isVariationSelector(cp) ||
+      !ALLOWED_PLAIN.test(ch)
     ) {
       return false;
     }
-    prev = ch;
   }
   return true;
 }

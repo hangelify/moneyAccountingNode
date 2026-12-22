@@ -1,5 +1,6 @@
 import { IsOptional } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { NAME_RULES_DESCRIPTION } from '../../../common/validators/name-rules';
 import {
   GROUP_NAME_MAX_LENGTH,
   GroupNameRules,
@@ -8,8 +9,7 @@ import {
 
 export class CreateCategoryGroupDto {
   @ApiProperty({
-    description:
-      'Group name, trimmed; unique case-insensitively in the household',
+    description: `Group name. ${NAME_RULES_DESCRIPTION}; unique case-insensitively in the household`,
     example: 'Groceries',
     minLength: 1,
     maxLength: GROUP_NAME_MAX_LENGTH,

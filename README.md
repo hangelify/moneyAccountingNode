@@ -470,7 +470,7 @@ The migrations are the source of truth: change the entity to match them (foreign
 CI runs `npm run migrations:lint` (locally: `MIGRATIONS_BASE=dev npm run migrations:lint`):
 
 - **Applied migrations never change.** Editing, renaming or deleting a file in `src/migrations` that exists on the base branch fails CI; write a new migration instead. The snapshot (`.snapshot-accounting.json`) may change.
-- **New migrations pass [Squawk](https://squawkhq.com/docs/rules).** Production applies migrations while the previous version still serves traffic, so every rule is on. Start `up()` with timeouts:
+- **New migrations pass [Squawk](https://squawkhq.com/docs/rules).** Production applies migrations while the previous version still serves traffic, so every rule is on. Six migrations from 2026-11-02…09, written before this check, are listed in `PRE_SQUAWK_MIGRATIONS` in `scripts/lint-migrations.ts` and skipped: they show up as new only against an old base, such as `main` in a release PR. Never add to that list. Start `up()` with timeouts:
 
   ```ts
   this.addSql(`set local lock_timeout = '5s';`);

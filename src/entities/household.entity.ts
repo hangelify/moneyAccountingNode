@@ -1,4 +1,4 @@
-import { Collection, type Rel } from '@mikro-orm/core';
+import { Collection, type Opt, type Rel } from '@mikro-orm/core';
 import {
   Entity,
   Property,
@@ -51,6 +51,18 @@ export class Household extends BaseEntity {
     deleteRule: 'set null',
   })
   copied_from?: Rel<Household> | null;
+
+  /**
+   * Grows on every write to the budget data (HAN-269). Postgres triggers keep
+   * it, once per transaction; the application only reads it.
+   */
+  @Property({
+    type: 'bigint',
+    runtimeType: 'number',
+    nullable: false,
+    defaultRaw: '0',
+  })
+  revision: Opt<number> = 0;
 
   @OneToMany(() => HouseholdMember, (m) => m.household)
   members = new Collection<HouseholdMember>(this);

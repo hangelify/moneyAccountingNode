@@ -4631,6 +4631,75 @@
       "comment": null
     },
     {
+      "name": "household_revisions",
+      "schema": "public",
+      "columns": {
+        "household_id": {
+          "name": "household_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": true,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "revision": {
+          "name": "revision",
+          "type": "bigint",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "0",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "bigint"
+        }
+      },
+      "indexes": [
+        {
+          "columnNames": [
+            "household_id"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "household_revisions_pkey",
+          "primary": true,
+          "unique": true
+        }
+      ],
+      "checks": [],
+      "triggers": [],
+      "foreignKeys": {
+        "household_revisions_household_id_fkey": {
+          "columnNames": [
+            "household_id"
+          ],
+          "constraintName": "household_revisions_household_id_fkey",
+          "localTableName": "public.household_revisions",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.households",
+          "deleteRule": "cascade"
+        }
+      },
+      "comment": null
+    },
+    {
       "name": "households",
       "schema": "public",
       "columns": {
@@ -4858,23 +4927,6 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "string"
-        },
-        "revision": {
-          "name": "revision",
-          "type": "bigint",
-          "unsigned": false,
-          "autoincrement": false,
-          "primary": false,
-          "nullable": false,
-          "unique": false,
-          "length": null,
-          "precision": null,
-          "scale": null,
-          "default": "0",
-          "comment": null,
-          "collation": null,
-          "enumItems": [],
-          "mappedType": "bigint"
         }
       },
       "indexes": [
@@ -4908,8 +4960,7 @@
             "update"
           ],
           "forEach": "row",
-          "body": "",
-          "when": "(old.revision = new.revision)"
+          "body": ""
         }
       ],
       "foreignKeys": {

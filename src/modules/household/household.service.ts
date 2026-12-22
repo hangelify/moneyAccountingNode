@@ -17,6 +17,7 @@ import {
 } from '@mikro-orm/core';
 import { createHash, randomBytes } from 'crypto';
 import { Household } from '../../entities/household.entity';
+import { HouseholdRevision } from '../../entities/household-revision.entity';
 import { HouseholdMember } from '../../entities/household-member.entity';
 import { HouseholdInvite } from '../../entities/household-invite.entity';
 import { User } from '../../entities/user.entity';
@@ -184,19 +185,17 @@ export class HouseholdService {
     return {
       ...this.toDto(household, members.length, mine.role, mine.display_name),
       members,
-      revision: household.revision,
+      revision: (await this.getRevision(hid)).revision,
     };
   }
 
-  /** The budget revision of a live household (HAN-269); reads one column. */
+  /**
+   * The budget revision of the household (HAN-269): 0 until its first
+   * change. The member guard has already refused a deleted household.
+   */
   async getRevision(hid: string): Promise<HouseholdRevisionDto> {
-    const household = await this.em.findOne(
-      Household,
-      { id: hid, deleted_at: null },
-      { fields: ['revision'] },
-    );
-    if (!household) throw new NotFoundException(`Household ${hid} not found`);
-    return { revision: household.revision };
+    const row = await this.em.findOne(HouseholdRevision, { household: hid });
+    return { revision: row?.revision ?? 0 };
   }
 
   async updateHousehold(

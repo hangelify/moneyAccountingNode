@@ -30,7 +30,11 @@ const FUNCTIONS: readonly string[] = [
           return;
         end if;
         perform set_config(flag, '1', true);
-        update households set revision = revision + 1 where id = hid;
+        -- A household deleted in this transaction has nothing to count.
+        insert into household_revisions (household_id, revision)
+        select hid, 1 where exists (select 1 from households where id = hid)
+        on conflict (household_id)
+        do update set revision = household_revisions.revision + 1;
       end $$;
   `,
   `
@@ -90,21 +94,23 @@ const FUNCTIONS: readonly string[] = [
 
 const trigger = (table: string): string => `${table}_budget_revision`;
 
-// The budget revision (HAN-269): a counter on the household that grows on
-// every write to its budget data, so a client can ask cheaply whether
-// anything changed. Triggers keep it, whatever wrote the row (ORM, native
-// SQL, background jobs).
+// The budget revision (HAN-269): a counter per household that grows on every
+// write to its budget data, so a client can ask cheaply whether anything
+// changed. Triggers keep it, whatever wrote the row (ORM, native SQL,
+// background jobs).
 //
-// The triggers are deferred to commit: the households row is then locked
-// last, after every FOR UPDATE a write takes on child rows, so two writers in
-// one household cannot deadlock on it. A transaction-local flag makes it one
-// step per household per transaction, however many rows were written.
+// The counter has its own table: the households row is the lock that joins
+// (FOR SHARE) and shared deletes (FOR NO KEY UPDATE) take, and updating it
+// would deadlock with them. The triggers are deferred to commit, so the
+// counter row is locked last, after every lock the write took on child rows.
+// A transaction-local flag makes it one step per household per transaction,
+// however many rows were written.
 export class Migration20261222201829_AddHouseholdRevision extends Migration {
   override up(): void {
     this.addSql(`set local lock_timeout = '5s';`);
     this.addSql(`set local statement_timeout = '60s';`);
     this.addSql(
-      `alter table "households" add column "revision" bigint not null default 0;`,
+      `create table "household_revisions" ("household_id" uuid not null, "revision" bigint not null default 0, primary key ("household_id"), constraint "household_revisions_household_id_fkey" foreign key ("household_id") references "households" ("id") on update no action on delete cascade);`,
     );
 
     for (const fn of FUNCTIONS) this.addSql(fn);
@@ -119,9 +125,8 @@ export class Migration20261222201829_AddHouseholdRevision extends Migration {
         `create constraint trigger "${trigger(table)}" after insert or update or delete on "${table}" deferrable initially deferred for each row execute function ${fn}();`,
       );
     }
-    // Not on the bump's own update, which only changes the revision.
     this.addSql(
-      `create constraint trigger "${trigger('households')}" after update on "households" deferrable initially deferred for each row when (old.revision = new.revision) execute function touch_household_revision_self();`,
+      `create constraint trigger "${trigger('households')}" after update on "households" deferrable initially deferred for each row execute function touch_household_revision_self();`,
     );
   }
 
@@ -144,6 +149,6 @@ export class Migration20261222201829_AddHouseholdRevision extends Migration {
     ]) {
       this.addSql(`drop function if exists ${fn};`);
     }
-    this.addSql(`alter table "households" drop column if exists "revision";`);
+    this.addSql(`drop table if exists "household_revisions";`);
   }
 }

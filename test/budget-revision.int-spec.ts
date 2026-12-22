@@ -85,7 +85,7 @@ describe('budget revision (PostgreSQL)', () => {
 
   async function revision(hid: string): Promise<number> {
     const rows = await sql<{ r: number }[]>(
-      `select revision::int as r from households where id = ?`,
+      `select coalesce((select revision::int from household_revisions where household_id = ?), 0) as r`,
       [hid],
     );
     return rows[0]?.r ?? Number.NaN;
@@ -373,5 +373,72 @@ describe('budget revision (PostgreSQL)', () => {
         await sql(`select * from households where id = ?`, [a.id]);
       }),
     ).toEqual([0, 0]);
+  });
+
+  /**
+   * Runs `first` in a transaction that waits after its writes until `second`
+   * (another transaction) has taken its locks and is waiting for `first`;
+   * then lets `first` commit. Both must finish: the commit-time bump must not
+   * wait for a lock `second` holds.
+   */
+  async function interleave(
+    first: (em: EntityManager) => Promise<unknown>,
+    second: (em: EntityManager) => Promise<unknown>,
+  ): Promise<void> {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let wrote!: () => void;
+    const ready = new Promise<void>((resolve) => (wrote = resolve));
+    const one = orm.em.fork().transactional(async (em) => {
+      await first(em);
+      wrote();
+      await held;
+    });
+    await ready;
+    const two = orm.em.fork().transactional(second);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    release();
+    await Promise.all([one, two]);
+  }
+
+  it('does not deadlock with a join that holds the household FOR SHARE', async () => {
+    // As accepting an invite does while another accept inserts the member.
+    const member = (em: EntityManager): Promise<unknown> =>
+      sql(
+        `insert into household_members (household_id, user_id, role) values (?, ?, 'member') on conflict do nothing`,
+        [a.id, b.user],
+        em,
+      );
+    await expect(
+      interleave(member, async (em) => {
+        await sql(
+          `select 1 from households where id = ? for share`,
+          [a.id],
+          em,
+        );
+        await member(em);
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('does not deadlock with a delete that holds the household FOR NO KEY UPDATE', async () => {
+    // As deleting a shared household does before it copies the bills.
+    await expect(
+      interleave(
+        (em) => sql(`update bills set amount = 11 where id = ?`, [a.bill], em),
+        async (em) => {
+          await sql(
+            `select 1 from households where id = ? for no key update`,
+            [a.id],
+            em,
+          );
+          await sql(
+            `select 1 from bills where household_id = ? order by id for share`,
+            [a.id],
+            em,
+          );
+        },
+      ),
+    ).resolves.toBeUndefined();
   });
 });

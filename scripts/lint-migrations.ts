@@ -19,6 +19,21 @@ const MIGRATIONS_DIR = 'src/migrations';
 const FALLBACK_BASE = 'origin/dev';
 const requestedBase = process.env['MIGRATIONS_BASE'] ?? FALLBACK_BASE;
 
+/**
+ * Written before this check existed (HAN-120) and already applied on dev, so
+ * they can neither change nor pass Squawk. They count as new only against an
+ * old base, such as origin/main in a release PR (HAN-267), and are not
+ * linted. Never add a migration to this list: write it to pass instead.
+ */
+const PRE_SQUAWK_MIGRATIONS = new Set([
+  'Migration20261102120000_AddFailedBillStatus',
+  'Migration20261102120001_AddBillBatches',
+  'Migration20261109120000_UniqueMarketNames',
+  'Migration20261109130000_AddBillLineCategory',
+  'Migration20261109140000_AddBillSource',
+  'Migration20261109150000_AddBillClientBatch',
+]);
+
 type MigrationClass = new (driver: never, config: never) => Migration;
 
 function git(args: string[]): string {
@@ -163,15 +178,25 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
-  if (added.length === 0) {
-    console.log(`No new migrations compared with ${base}.`);
+  const skipped = added.filter((f) =>
+    PRE_SQUAWK_MIGRATIONS.has(basename(f, '.ts')),
+  );
+  const linted = added.filter((f) => !skipped.includes(f));
+  if (skipped.length > 0) {
+    console.log(
+      `Not linted, written before the Squawk check (HAN-120):\n` +
+        skipped.map((f) => `  ${f}`).join('\n'),
+    );
+  }
+  if (linted.length === 0) {
+    console.log(`No new migrations to lint compared with ${base}.`);
     return;
   }
 
   const dir = mkdtempSync(join(tmpdir(), 'squawk-'));
   let failed: boolean;
   try {
-    failed = await squawk(dir, added);
+    failed = await squawk(dir, linted);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -182,7 +207,7 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
-  console.log(`Squawk: ${String(added.length)} new migration(s) are safe.`);
+  console.log(`Squawk: ${String(linted.length)} new migration(s) are safe.`);
 }
 
 main().catch((err: unknown) => {

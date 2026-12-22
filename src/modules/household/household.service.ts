@@ -29,6 +29,7 @@ import { CreateInviteDto } from './dto/create-invite.dto';
 import {
   HouseholdResponseDto,
   HouseholdDetailResponseDto,
+  HouseholdRevisionDto,
   HouseholdListItemDto,
   HouseholdMemberDto,
   InviteListItemDto,
@@ -183,7 +184,19 @@ export class HouseholdService {
     return {
       ...this.toDto(household, members.length, mine.role, mine.display_name),
       members,
+      revision: household.revision,
     };
+  }
+
+  /** The budget revision of a live household (HAN-269); reads one column. */
+  async getRevision(hid: string): Promise<HouseholdRevisionDto> {
+    const household = await this.em.findOne(
+      Household,
+      { id: hid, deleted_at: null },
+      { fields: ['revision'] },
+    );
+    if (!household) throw new NotFoundException(`Household ${hid} not found`);
+    return { revision: household.revision };
   }
 
   async updateHousehold(

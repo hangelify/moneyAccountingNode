@@ -6,14 +6,14 @@ import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Category } from '../../entities/category.entity';
 import { Household } from '../../entities/household.entity';
-import { PlaningHorizon } from '../../entities/planing-horizon.entity';
 import { SubCategory } from '../../entities/sub-category.entity';
 import { User } from '../../entities/user.entity';
 import { CategoryService } from './category.service';
-import { SubCategoryService } from '../sub-category/sub-category.service';
-import { BillPhotoService } from '../bill/bill-photo.service';
-import type { BillAiOrchestrator } from '../bill/bill-ai.orchestrator';
+import { SubCategoryService } from '../sub-category';
+import { BillPhotoService } from '../bill';
+import type { BillAiOrchestrator } from '../bill';
 import { Currency } from '../../types/currency.enum';
+import { defined } from '../../common/testing/defined';
 
 jest.setTimeout(30_000);
 
@@ -29,11 +29,11 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
       imports: [
         MikroOrmModule.forRoot({
           driver: PostgreSqlDriver,
-          host: process.env.DB_HOST || 'localhost',
-          port: parseInt(process.env.DB_PORT || '5432', 10),
-          user: process.env.DB_USER || 'postgres',
-          password: process.env.DB_PASSWORD || 'postgres',
-          dbName: process.env.DB_NAME || 'accounting',
+          host: process.env['DB_HOST'] || 'localhost',
+          port: parseInt(process.env['DB_PORT'] || '5432', 10),
+          user: process.env['DB_USER'] || 'postgres',
+          password: process.env['DB_PASSWORD'] || 'postgres',
+          dbName: process.env['DB_NAME'] || 'accounting',
           entities: ['./dist/**/*.entity.js'],
           entitiesTs: ['./src/**/*.entity.ts'],
           allowGlobalContext: true,
@@ -74,11 +74,7 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
   });
 
   function categoryService(em: EntityManager) {
-    return new CategoryService(
-      em.getRepository(Category),
-      em.getRepository(PlaningHorizon),
-      em,
-    );
+    return new CategoryService(em.getRepository(Category), em);
   }
 
   function subCategoryService(em: EntityManager) {
@@ -103,7 +99,11 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
       } as never),
     );
     await em.flush();
-    return { categoryId: category.id, subIds: subs.map((s) => s.id) };
+    return {
+      categoryId: category.id,
+      subIds: subs.map((s) => s.id),
+      label,
+    };
   }
 
   /** Soft-deletes the category row only, as the code before the cascade did. */
@@ -142,7 +142,9 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
       householdId,
     );
 
-    const sub = await orm.em.fork().findOneOrFail(SubCategory, subIds[0]);
+    const sub = await orm.em
+      .fork()
+      .findOneOrFail(SubCategory, defined(subIds[0]));
     expect(sub.deleted_at).toEqual(earlier);
   });
 
@@ -150,9 +152,11 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
     let subId: string;
 
     beforeEach(async () => {
-      const { categoryId, subIds } = await makeTree(`orphan-${randomUUID()}`);
+      const { categoryId, subIds } = await makeTree(
+        `orphan-${randomUUID().slice(0, 8)}`,
+      );
       await markCategoryDeleted(categoryId);
-      subId = subIds[0];
+      subId = defined(subIds[0]);
     });
 
     it('GET returns 404', async () => {
@@ -183,7 +187,7 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
     });
 
     it('is not offered to the model on parse-photo', async () => {
-      const live = await makeTree(`live-${randomUUID()}`);
+      const live = await makeTree(`live-${randomUUID().slice(0, 8)}`);
       const orchestrator = {
         parseAndCategorize: jest.fn().mockResolvedValue({
           data: {
@@ -202,14 +206,22 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
       await new BillPhotoService(
         orchestrator,
         em.getRepository(SubCategory),
+        em.getRepository(Category),
       ).parseAndCategorize(Buffer.from('x'), 'image/png', householdId, userId);
 
       const calls = (orchestrator.parseAndCategorize as jest.Mock).mock
         .calls as unknown[][];
       expect(calls).toHaveLength(1);
-      const offered = (calls[0][3] as Array<{ id: string }>).map((s) => s.id);
-      expect(offered).toEqual(expect.arrayContaining(live.subIds));
-      expect(offered).not.toContain(subId);
+      // The model input carries request numbers and names, not ids.
+      const lists = defined(calls[0])[3] as {
+        subcategories: { n: number; category: string; sub: string }[];
+      };
+      const orphan = await orm.em.fork().findOneOrFail(SubCategory, subId);
+      const offered = lists.subcategories.map((s) => s.sub);
+      expect(offered).toEqual(
+        expect.arrayContaining([`${live.label} sub a`, `${live.label} sub b`]),
+      );
+      expect(offered).not.toContain(orphan.name);
     });
   });
 });

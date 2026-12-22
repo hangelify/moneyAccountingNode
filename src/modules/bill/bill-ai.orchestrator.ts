@@ -1,15 +1,19 @@
 import { Injectable } from '@nestjs/common';
-import { AiGatewayService } from '../ai-gateway/ai-gateway.service';
-import type { AiTaskResult } from '../ai-gateway/types/ai-task';
+import { AiGatewayService } from '../ai-gateway';
+import type { AiTaskResult } from '../ai-gateway';
 import { BillParserTask } from './tasks/bill-parser.task';
 import { BillParseCategorizeTask } from './tasks/bill-parse-categorize.task';
+import type {
+  NumberedCategory,
+  NumberedSubCategory,
+} from './category-numbering';
 import { ParsedBill } from './tasks/schemas/parsed-bill.schema';
 import { ParsedAndCategorizedBill } from './tasks/schemas/parsed-and-categorized-bill.schema';
 
-export interface SubCategoryInfo {
-  id: string;
-  category_name: string;
-  sub_category_name: string;
+/** What the model may categorize an item into. */
+export interface CategoryLists {
+  subcategories: NumberedSubCategory[];
+  categories: NumberedCategory[];
 }
 
 /** Who the AI call is made for: budget user and data-owning household. */
@@ -30,11 +34,11 @@ export class BillAiOrchestrator {
     image: Buffer,
     mediaType: 'image/png' | 'image/jpeg' | 'image/webp',
     owner: AiCallOwner,
-    subcategories: SubCategoryInfo[],
+    { subcategories, categories }: CategoryLists,
   ): Promise<AiTaskResult<ParsedAndCategorizedBill>> {
     return this.gateway.run(
       this.parseCategorize,
-      { image, mediaType, subcategories },
+      { image, mediaType, subcategories, categories },
       owner,
     );
   }

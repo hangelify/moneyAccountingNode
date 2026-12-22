@@ -7,13 +7,13 @@ import {
   resetThrottling,
   TestUser,
 } from './utils/app';
-import { EXCHANGE_RATE_PROVIDER } from '../src/modules/exchange-rate/exchange-rate.provider';
-import { StubProvider } from '../src/modules/exchange-rate/testing/stub-exchange-rate.provider';
+import { EXCHANGE_RATE_PROVIDER } from '../src/modules/exchange-rate';
+import { StubProvider } from '../src/modules/exchange-rate/testing';
 import type {
   HouseholdDetailResponseDto,
   HouseholdResponseDto,
   InviteResponseDto,
-} from '../src/modules/household/dto/household-response.dto';
+} from '../src/modules/household';
 
 describe('Household currency (e2e)', () => {
   let app: NestExpressApplication;
@@ -59,7 +59,7 @@ describe('Household currency (e2e)', () => {
       .set('Authorization', auth(owner))
       .expect(200);
     const [household] = res.body as HouseholdResponseDto[];
-    expect(household.currency).toBe('EUR');
+    expect(household?.currency).toBe('EUR');
   });
 
   it('lets the owner change the currency', async () => {
@@ -134,18 +134,7 @@ describe('Household currency (e2e)', () => {
         .expect(201);
       return (res.body as { id: string }).id;
     };
-    const budget = await create('/budgets', { name: 'Budget' });
-    const horizon = await create('/planing-horizons', {
-      name: 'Horizon',
-      amount: 100,
-      currency: 'EUR',
-      period_type: 'MONTHLY',
-      budget_id: budget,
-    });
-    const category = await create('/categories', {
-      name: 'Category',
-      planing_horizon_id: horizon,
-    });
+    const category = await create('/categories', { name: 'Category' });
     const subCategory = await create('/sub-categories', {
       name: 'Sub-category',
       category_id: category,
@@ -179,7 +168,7 @@ describe('Household currency (e2e)', () => {
       0,
     );
     expect(total).toBeCloseTo(10, 2);
-    expect(typeof body.bills[0].household_amount).toBe('number');
+    expect(typeof body.bills[0]?.household_amount).toBe('number');
 
     const breakdown = await http()
       .get(

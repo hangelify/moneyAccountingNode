@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { EntityManager, LockMode } from '@mikro-orm/core';
@@ -70,6 +71,8 @@ type RawOriginal = Pick<
 
 @Injectable()
 export class BillDuplicatesService {
+  private readonly log = new Logger(BillDuplicatesService.name);
+
   constructor(private readonly em: EntityManager) {}
 
   /**
@@ -198,7 +201,7 @@ export class BillDuplicatesService {
           SELECT 1 FROM bill_duplicate_dismissals d
            WHERE d.bill_id = c.a_id AND d.other_bill_id = c.b_id)`,
       [householdId, ...rangeParams],
-    )) as Array<{ a_id: string; b_id: string }>;
+    )) as { a_id: string; b_id: string }[];
     if (pairs.length === 0) return { pairs: [] };
 
     const ids = [...new Set(pairs.flatMap((p) => [p.a_id, p.b_id]))];
@@ -248,7 +251,7 @@ export class BillDuplicatesService {
       `SELECT id FROM bills
         WHERE id IN (?, ?) AND household_id = ? AND deleted_at IS NULL`,
       [id, otherBillId, householdId],
-    )) as Array<{ id: string }>;
+    )) as { id: string }[];
     for (const billId of [id, otherBillId]) {
       if (!found.some((r) => r.id === billId)) {
         throw new NotFoundException(`Bill with ID ${billId} not found`);
@@ -434,6 +437,35 @@ export class BillDuplicatesService {
         WHERE b.id = ? AND b.household_id = ?`,
       [id, householdId],
     );
+  }
+
+  /**
+   * Candidates for one saved bill. Never throws: callers answer without
+   * suggestions if the look-up fails. A draft whose date was inferred has no
+   * reliable date, so only its receipt ids can match. A failed bill always
+   * has an inferred date, so the same applies to it.
+   */
+  async candidatesForBill(
+    householdId: string,
+    bill: Bill,
+    opts: { limit?: number } = {},
+  ): Promise<PossibleDuplicateDto[]> {
+    try {
+      return await this.findCandidates(householdId, this.probeOf(bill), {
+        excludeBillId: bill.id,
+        fiscalOnly:
+          (bill.status === BillStatus.DRAFT ||
+            bill.status === BillStatus.FAILED) &&
+          bill.bill_date_inferred,
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+      });
+    } catch (err) {
+      this.log.error(
+        `Looking up possible duplicates of bill ${bill.id} failed`,
+        err instanceof Error ? err.stack : String(err),
+      );
+      return [];
+    }
   }
 
   probeOf(bill: Bill): DuplicateProbe {

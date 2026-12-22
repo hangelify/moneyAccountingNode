@@ -18,7 +18,10 @@ import {
   Logger,
   UnprocessableEntityException,
   Inject,
+  Res,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import type { Response } from 'express';
 import { createHash } from 'node:crypto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
@@ -29,13 +32,18 @@ import {
   ApiParam,
   ApiTags,
 } from '@nestjs/swagger';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import type { AuthenticatedUser } from '../auth/types/jwt-payload.interface';
-import { HouseholdMemberGuard } from '../household/guards/household-member.guard';
-import type { HouseholdContext } from '../household/guards/household-member.guard';
-import { CurrentHousehold } from '../household/decorators/current-household.decorator';
-import { BillPhotoService } from './bill-photo.service';
+import { JwtAuthGuard } from '../auth';
+import { CurrentUser } from '../auth';
+import type { AuthenticatedUser } from '../auth';
+import { HouseholdMemberGuard } from '../household';
+import type { HouseholdContext } from '../household';
+import { CurrentHousehold } from '../household';
+import { BillPhotoIngestService } from './bill-photo-ingest.service';
+import { ManualBillBatchService } from './manual-bill-batch.service';
+import { ManualBatchDto } from './dto/manual-batch.dto';
+import { ManualBatchResponseDto } from './dto/manual-batch-response.dto';
+import { BillMoveService } from './bill-move.service';
+import { MoveBillsDto, MoveBillsResponseDto } from './dto/move-bills.dto';
 import { BillCrudService } from './bill-crud.service';
 import { BillDuplicatesService } from './bill-duplicates.service';
 import { BillDashboardService } from './bill-dashboard.service';
@@ -61,6 +69,12 @@ import {
 } from './dto/bill-duplicates.dto';
 import { Currency } from '../../types/currency.enum';
 import { BillListResponseDto } from './dto/bill-list-response.dto';
+import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
+import { BillsByCategoryQueryDto } from './dto/bills-by-category-query.dto';
+import { BillsByGroupQueryDto } from './dto/bills-by-group-query.dto';
+import { BillsByGroupResponseDto } from './dto/bills-by-group-response.dto';
+import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
+import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
 import {
   BillDashboardResponseDto,
   BillDashboardQueryDto,
@@ -72,7 +86,12 @@ import {
 import {
   ApiParsePhotoResponses,
   ApiCreateBillResponses,
+  ApiManualBatchResponses,
+  ApiMoveBillsResponses,
   ApiListBillsResponses,
+  ApiBillsByCategoryResponses,
+  ApiBillsByGroupResponses,
+  ApiBillsOutsideLimitsResponses,
   ApiGetBillResponses,
   ApiUpdateBillResponses,
   ApiDeleteBillResponses,
@@ -92,10 +111,10 @@ import { AiGatewayErrorFilter } from './filters/ai-gateway-error.filter';
 import { AiUsageLimitFilter } from './filters/ai-usage-limit.filter';
 import { AiHttpExceptionFilter } from './filters/ai-http-exception.filter';
 import { aiErrorBody } from './filters/ai-error-body';
-import { UserThrottlerGuard } from '../ai-gateway/guards/user-throttler.guard';
+import { UserThrottlerGuard } from '../ai-gateway';
 import { MAX_UPLOAD_BYTES, prepareReceiptImage } from './receipt-image';
-import { STORAGE_SERVICE } from '../storage/storage.service';
-import type { StorageService } from '../storage/storage.service';
+import { STORAGE_SERVICE } from '../storage';
+import type { StorageService } from '../storage';
 
 /** Lifetime of a presigned draft-image URL. */
 const DRAFT_IMAGE_URL_TTL_SEC = 300;
@@ -108,8 +127,10 @@ export class BillController {
   private readonly log = new Logger(BillController.name);
 
   constructor(
-    private readonly billPhoto: BillPhotoService,
+    private readonly photoIngest: BillPhotoIngestService,
     private readonly billCrud: BillCrudService,
+    private readonly manualBatch: ManualBillBatchService,
+    private readonly billMove: BillMoveService,
     private readonly billDuplicates: BillDuplicatesService,
     private readonly billDashboard: BillDashboardService,
     private readonly spendingBreakdown: SpendingBreakdownService,
@@ -153,55 +174,38 @@ export class BillController {
     // The same photo again: answer with its open draft instead of paying
     // for another AI call.
     const imageSha256 = createHash('sha256').update(image.buffer).digest('hex');
-    const existing = await this.billCrud.findDraftByImageHash(
-      ctx.householdId,
+    const result = await this.photoIngest.ingest({
+      image: image.buffer,
+      mediaType: image.mediaType,
       imageSha256,
-    );
-    if (existing) {
-      return this.duplicateResponse(ctx.householdId, existing);
-    }
+      householdId: ctx.householdId,
+      userId: user.id,
+    });
 
-    const { parsed, requestId, isReceipt } =
-      await this.billPhoto.parseAndCategorize(
-        image.buffer,
-        image.mediaType,
-        ctx.householdId,
-        user.id,
-      );
-    if (!isReceipt) {
+    if (result.kind === 'not_a_receipt') {
       throw new UnprocessableEntityException(
         aiErrorBody(
           HttpStatus.UNPROCESSABLE_ENTITY,
           'The photo is not a receipt or no items were recognized on it',
-          requestId,
+          result.requestId,
         ),
       );
     }
-
-    let draft: { id: string; duplicate: boolean };
-    try {
-      draft = await this.billCrud.createDraftFromParsed(
-        ctx.householdId,
-        user.id,
-        parsed,
-        { imageSha256, aiRequestId: requestId },
-      );
-    } catch (err) {
-      // The AI call is already paid for: hand back what it recognized so the
-      // client can create the bill manually instead of paying again.
-      this.log.error(
-        `Saving the draft for AI request ${requestId} failed`,
-        err instanceof Error ? err.stack : String(err),
-      );
+    if (result.kind === 'save_failed') {
       throw new UnprocessableEntityException({
         ...aiErrorBody(
           HttpStatus.UNPROCESSABLE_ENTITY,
           'The bill was recognized but the draft could not be saved; create it manually',
-          requestId,
+          result.requestId,
         ),
-        parsed,
+        parsed: result.parsed,
       });
     }
+
+    if (result.kind === 'existing') {
+      return this.duplicateResponse(ctx.householdId, result);
+    }
+
     // Answer with the draft as saved (one line per item, values
     // clamped), so a re-upload of this photo gets the same answer.
     const stored = await this.billCrud.findDraftByImageHash(
@@ -212,7 +216,7 @@ export class BillController {
       return {
         ...stored.parsed,
         request_id: stored.requestId,
-        duplicate: draft.duplicate,
+        duplicate: result.duplicate,
         possible_duplicates: await this.possibleDuplicates(
           ctx.householdId,
           stored.parsed,
@@ -220,11 +224,11 @@ export class BillController {
       };
     }
     // Confirmed or deleted in the meantime.
-    const saved = { ...parsed, draft_id: draft.id };
+    const saved = { ...result.parsed, draft_id: result.billId };
     return {
       ...saved,
-      request_id: requestId,
-      duplicate: draft.duplicate,
+      request_id: result.requestId,
+      duplicate: result.duplicate,
       possible_duplicates: await this.possibleDuplicates(
         ctx.householdId,
         saved,
@@ -300,6 +304,43 @@ export class BillController {
     return this.billCrud.createBill(ctx.householdId, user.id, dto);
   }
 
+  @Post('manual-batch')
+  // Up to 1000 expenses a minute; the global limit stays.
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @ApiOperation({
+    summary: 'Save several manual expenses at once, one bill per row',
+  })
+  @ApiManualBatchResponses()
+  async createManualBatch(
+    @CurrentUser() user: AuthenticatedUser,
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Body() dto: ManualBatchDto,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<ManualBatchResponseDto> {
+    const { created, body } = await this.manualBatch.createBatch(
+      ctx.householdId,
+      user.id,
+      dto,
+    );
+    res.status(created ? HttpStatus.CREATED : HttpStatus.OK);
+    return body;
+  }
+
+  @Post('move')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Move bills to another household, remapping categories and markets by name',
+  })
+  @ApiMoveBillsResponses()
+  async moveBills(
+    @CurrentUser() user: AuthenticatedUser,
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Body() dto: MoveBillsDto,
+  ): Promise<MoveBillsResponseDto> {
+    return this.billMove.move(ctx.householdId, user.id, dto);
+  }
+
   @Get()
   @ApiOperation({
     summary:
@@ -312,6 +353,54 @@ export class BillController {
     @Query() query: ListBillsQueryDto,
   ): Promise<BillListResponseDto> {
     return this.billCrud.listBills(ctx.householdId, query);
+  }
+
+  @Get('by-category/:categoryId')
+  @ApiOperation({
+    summary:
+      "List confirmed bills with a line in the category, each with the category's contribution, and the category total for the filters (same filters as GET /bills). With period_type (and date), only the lines counting against the category's limit in that period: the total equals the limits report row. Groups and manual groups of lines are read as they are now, for past periods too.",
+  })
+  @ApiBillsByCategoryResponses()
+  async listBillsByCategory(
+    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Param('categoryId', ParseUUIDPipe) categoryId: string,
+    @Query() query: BillsByCategoryQueryDto,
+  ): Promise<BillsByCategoryResponseDto> {
+    return this.billCrud.listBillsByCategory(
+      ctx.householdId,
+      categoryId,
+      query,
+    );
+  }
+
+  @Get('by-category-group/:groupId')
+  @ApiOperation({
+    summary:
+      "List confirmed bills of a limit period with a line counting against the group's limit, each with that contribution, and the total, equal to spent of the group's row in the limits report; with category_id ('none': lines without a category), equal to that row of the group's breakdown (same filters as GET /bills). Groups, manual groups of lines and the groups' categories are read as they are now, for past periods too.",
+  })
+  @ApiBillsByGroupResponses()
+  async listBillsByGroup(
+    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Param('groupId', ParseUUIDPipe) groupId: string,
+    @Query() query: BillsByGroupQueryDto,
+  ): Promise<BillsByGroupResponseDto> {
+    return this.billCrud.listBillsByGroup(ctx.householdId, groupId, query);
+  }
+
+  @Get('outside-limits')
+  @ApiOperation({
+    summary:
+      'List confirmed bills of a limit period with a line outside limits (no category, or a category without a limit in the period), each with that contribution, and the total, equal to other_spent of the limits report (same filters as GET /bills).',
+  })
+  @ApiBillsOutsideLimitsResponses()
+  async listBillsOutsideLimits(
+    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Query() query: OutsideLimitsQueryDto,
+  ): Promise<BillsOutsideLimitsResponseDto> {
+    return this.billCrud.listBillsOutsideLimits(ctx.householdId, query);
   }
 
   @Get('drafts')

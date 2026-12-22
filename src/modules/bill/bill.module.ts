@@ -13,7 +13,10 @@ import { BillParserTask } from './tasks/bill-parser.task';
 import { BillParseCategorizeTask } from './tasks/bill-parse-categorize.task';
 import { BillAiOrchestrator } from './bill-ai.orchestrator';
 import { BillPhotoService } from './bill-photo.service';
+import { BillPhotoIngestService } from './bill-photo-ingest.service';
 import { BillCrudService } from './bill-crud.service';
+import { ManualBillBatchService } from './manual-bill-batch.service';
+import { BillMoveService } from './bill-move.service';
 import { BillDuplicatesService } from './bill-duplicates.service';
 import { BillDashboardService } from './bill-dashboard.service';
 import { SpendingBreakdownService } from './spending-breakdown.service';
@@ -26,6 +29,7 @@ import {
   DRAFT_RETENTION_DAYS,
   readDraftRetentionDays,
 } from './draft-cleanup.env';
+import { MarketModule } from '../market/market.module';
 import { BILL_ITEM_TOLERANCE, readBillItemTolerance } from './bill-totals';
 
 @Module({
@@ -43,6 +47,7 @@ import { BILL_ITEM_TOLERANCE, readBillItemTolerance } from './bill-totals';
     ]),
     StorageModule,
     ExchangeRateModule,
+    MarketModule,
   ],
   controllers: [BillController],
   providers: [
@@ -50,7 +55,10 @@ import { BILL_ITEM_TOLERANCE, readBillItemTolerance } from './bill-totals';
     BillParseCategorizeTask,
     BillAiOrchestrator,
     BillPhotoService,
+    BillPhotoIngestService,
     BillCrudService,
+    ManualBillBatchService,
+    BillMoveService,
     BillDashboardService,
     BillDuplicatesService,
     SpendingBreakdownService,
@@ -59,6 +67,12 @@ import { BILL_ITEM_TOLERANCE, readBillItemTolerance } from './bill-totals';
     { provide: DRAFT_RETENTION_DAYS, useFactory: readDraftRetentionDays },
     { provide: BILL_ITEM_TOLERANCE, useFactory: readBillItemTolerance },
   ],
-  exports: [BillAiOrchestrator],
+  // Batch parsing (BillBatchModule) reuses the bill writes and the ingest core.
+  exports: [
+    BillAiOrchestrator,
+    BillCrudService,
+    BillDuplicatesService,
+    BillPhotoIngestService,
+  ],
 })
 export class BillModule {}

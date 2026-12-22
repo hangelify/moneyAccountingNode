@@ -1,5 +1,5 @@
 import { BillAiOrchestrator } from './bill-ai.orchestrator';
-import type { AiGatewayService } from '../ai-gateway/ai-gateway.service';
+import type { AiGatewayService } from '../ai-gateway';
 import type { BillParserTask } from './tasks/bill-parser.task';
 import type { BillParseCategorizeTask } from './tasks/bill-parse-categorize.task';
 
@@ -18,18 +18,14 @@ describe('BillAiOrchestrator', () => {
           weight_kg: null,
           price_per_kg: null,
           final_price: 2,
-          sub_category_id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+          sub_category_id: 1,
           category_confidence: 0.9,
         },
       ],
     };
-    const subcategories = [
-      {
-        id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        category_name: 'Bakery',
-        sub_category_name: 'Bread',
-      },
-    ];
+    const subcategories = [{ n: 1, category: 'Bakery', sub: 'Bread' }];
+
+    const categories = [{ n: 2, category: 'Bakery' }];
 
     const runMock = jest
       .fn()
@@ -50,14 +46,14 @@ describe('BillAiOrchestrator', () => {
       buf,
       'image/png',
       { userId: 'user-123', householdId: 'hh-1' },
-      subcategories,
+      { subcategories, categories },
     );
 
     expect(result).toEqual({ data: bill, requestId: 'req-1' });
     expect(runMock).toHaveBeenCalledTimes(1);
     expect(runMock).toHaveBeenCalledWith(
       parseCategorize,
-      { image: buf, mediaType: 'image/png', subcategories },
+      { image: buf, mediaType: 'image/png', subcategories, categories },
       { userId: 'user-123', householdId: 'hh-1' },
     );
   });

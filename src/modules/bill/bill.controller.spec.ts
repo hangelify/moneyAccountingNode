@@ -14,19 +14,23 @@ import { APP_FILTER } from '@nestjs/core';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { BillController } from './bill.controller';
+import { ManualBillBatchService } from './manual-bill-batch.service';
+import { ManualBatchDto } from './dto/manual-batch.dto';
 import { BillPhotoService } from './bill-photo.service';
+import { BillPhotoIngestService } from './bill-photo-ingest.service';
 import { BillCrudService } from './bill-crud.service';
 import { BillDuplicatesService } from './bill-duplicates.service';
 import { BillDashboardService } from './bill-dashboard.service';
 import { BillDashboardQueryDto } from './dto/bill-dashboard.dto';
+import { BillMoveService } from './bill-move.service';
 import { SpendingBreakdownService } from './spending-breakdown.service';
 import { SpendingBreakdownQueryDto } from './dto/spending-breakdown.dto';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { HouseholdMemberGuard } from '../household/guards/household-member.guard';
+import { JwtAuthGuard } from '../auth';
+import { HouseholdMemberGuard } from '../household';
 import { AiGatewayErrorFilter } from './filters/ai-gateway-error.filter';
 import { AiUsageLimitFilter } from './filters/ai-usage-limit.filter';
-import { UserThrottlerGuard } from '../ai-gateway/guards/user-throttler.guard';
-import { STORAGE_SERVICE } from '../storage/storage.service';
+import { UserThrottlerGuard } from '../ai-gateway';
+import { STORAGE_SERVICE } from '../storage';
 
 function makeImage(format: 'png' | 'jpeg'): Promise<Buffer> {
   return sharp({
@@ -58,8 +62,12 @@ describe('BillController', () => {
   const unmarkDuplicate = jest.fn();
   const getSignedUrl = jest.fn();
   const getSpendingBreakdown = jest.fn();
+  const createBatch = jest.fn();
+  const move = jest.fn();
 
   beforeEach(async () => {
+    createBatch.mockReset();
+    move.mockReset();
     parseAndCategorize.mockReset();
     getSignedUrl.mockReset();
     findCandidates.mockReset();
@@ -73,7 +81,9 @@ describe('BillController', () => {
       controllers: [BillController],
       providers: [
         { provide: BillPhotoService, useValue: { parseAndCategorize } },
+        BillPhotoIngestService,
         { provide: BillCrudService, useValue: billCrudMock },
+        { provide: ManualBillBatchService, useValue: { createBatch } },
         {
           provide: BillDuplicatesService,
           useValue: { findCandidates, markDuplicate, unmarkDuplicate },
@@ -82,6 +92,7 @@ describe('BillController', () => {
           provide: BillDashboardService,
           useValue: { getDashboard: jest.fn() },
         },
+        { provide: BillMoveService, useValue: { move } },
         { provide: STORAGE_SERVICE, useValue: { getSignedUrl } },
         {
           provide: SpendingBreakdownService,
@@ -158,6 +169,22 @@ describe('BillController', () => {
       duplicate: false,
       possible_duplicates: [],
     });
+  });
+
+  it('moveBills passes the household and user to BillMoveService', async () => {
+    const dto = { target_household_id: 'hh-2', bill_ids: ['b-1'] };
+    const result = {
+      target_household_id: 'hh-2',
+      bills: [{ id: 'b-1', already_moved: false }],
+    };
+    move.mockResolvedValue(result);
+    const res = await controller.moveBills(
+      { id: 'user-xyz' } as never,
+      { householdId: 'hh-1', role: 'owner' } as never,
+      dto,
+    );
+    expect(move).toHaveBeenCalledWith('hh-1', 'user-xyz', dto);
+    expect(res).toBe(result);
   });
 
   describe('possible duplicates', () => {
@@ -732,6 +759,62 @@ describe('BillController', () => {
         const msgs = await messages(query);
         expect(msgs.some((m) => m.startsWith(field))).toBe(true);
       });
+    });
+  });
+  describe('createManualBatch', () => {
+    const user = { id: 'user-1' } as never;
+    const ctx = { householdId: 'hh-1', role: 'owner' } as never;
+    const dto = { client_batch_id: 'key', rows: [] } as never;
+    const body = { client_batch_id: 'key', bills: [] };
+    const response = () => {
+      const res = { status: jest.fn() };
+      res.status.mockReturnValue(res);
+      return res;
+    };
+
+    it('answers 201 with the bills a new submit saved', async () => {
+      createBatch.mockResolvedValue({ created: true, body });
+      const res = response();
+
+      const result = await controller.createManualBatch(
+        user,
+        ctx,
+        dto,
+        res as never,
+      );
+
+      expect(createBatch).toHaveBeenCalledWith('hh-1', 'user-1', dto);
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(result).toBe(body);
+    });
+
+    it('answers 200 to a resent submit', async () => {
+      createBatch.mockResolvedValue({ created: false, body });
+      const res = response();
+
+      await controller.createManualBatch(user, ctx, dto, res as never);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it('rejects an empty batch before the service runs', async () => {
+      const pipe = new ValidationPipe({
+        whitelist: true,
+        transform: true,
+        forbidNonWhitelisted: true,
+      });
+
+      const err = (await pipe
+        .transform(
+          { client_batch_id: '2b1f5c1e-3d0a-4a8e-9a43-3a5c6e8f1d20', rows: [] },
+          { type: 'body', metatype: ManualBatchDto },
+        )
+        .catch((e: unknown) => e)) as BadRequestException;
+
+      expect(err).toBeInstanceOf(BadRequestException);
+      expect(
+        (err.getResponse() as { message: string[] }).message.join(' '),
+      ).toContain('rows');
     });
   });
 });

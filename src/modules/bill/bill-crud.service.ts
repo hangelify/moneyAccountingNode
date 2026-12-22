@@ -17,14 +17,30 @@ import {
 import { Bill } from '../../entities/bill.entity';
 import { BillSubCategory } from '../../entities/bill-sub-category.entity';
 import { Market } from '../../entities/market.entity';
+import { MarketService } from '../market';
 import { SubCategory } from '../../entities/sub-category.entity';
+import { Category } from '../../entities/category.entity';
+import type { CategoryGroup } from '../../entities/category-group.entity';
 import { User } from '../../entities/user.entity';
 import { Household } from '../../entities/household.entity';
 import { AiRequest } from '../../entities/ai-request.entity';
 import { isCalendarDate, todayIsoDate } from '../../common/utils/calendar-date';
 import { BillStatus } from '../../types/bill-status.enum';
+import { BillSource } from '../../types/bill-source.enum';
+import { BillParseErrorCode } from '../../types/bill-parse-error.enum';
 import { Currency } from '../../types/currency.enum';
 import { ListBillsQueryDto } from './dto/list-bills-query.dto';
+import {
+  LIST_COLUMNS,
+  type ListRow,
+  type ListWhere,
+  listPage,
+  listRateRange,
+  periodRateRange,
+  listWhere,
+  pageMeta,
+  toListItem,
+} from './bill-list-query';
 import { CreateBillDto, CreateBillItemDto } from './dto/create-bill.dto';
 import { UpdateBillDto } from './dto/update-bill.dto';
 import {
@@ -44,33 +60,67 @@ import {
   MAX_QUANTITY,
   MAX_WEIGHT_KG,
 } from './tasks/schemas/parsed-bill.schema';
-import {
-  BillResponseDto,
-  BillListItemDto,
-  BillMarketRefDto,
-} from './dto/bill-response.dto';
+import { BillResponseDto } from './dto/bill-response.dto';
 import {
   BILL_ITEM_TOLERANCE,
   DEFAULT_BILL_ITEM_TOLERANCE,
-  isAmountMismatch,
 } from './bill-totals';
+import { applyLineGroup, lockLineGroups } from './line-groups';
+import {
+  assignLineCategory,
+  lineCategoryOf,
+  numberOrNull,
+  toBillResponse,
+  LINE_REFS,
+  toCategoryRef,
+  toLineGroupRef,
+  type LineCategories,
+} from './bill-lines';
+import {
+  applyLineShortcut,
+  checkLineShortcut,
+  hasLineShortcut,
+  sumCents,
+  syncManualTotal,
+} from './manual-bill-edit';
 import {
   BillDetailResponseDto,
   BillItemResponseDto,
   DraftListResponseDto,
 } from './dto/bill-detail-response.dto';
 import { ListDraftsQueryDto } from './dto/list-drafts-query.dto';
-import { PossibleDuplicateDto } from './dto/bill-duplicates.dto';
 import { BillDuplicatesService } from './bill-duplicates.service';
-import { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
+import { ExchangeRateService } from '../exchange-rate';
 import {
   BillConversionService,
   householdConversionJoin,
+  loadRateDays,
 } from './household-conversion';
 import {
   BillListResponseDto,
   PaginationMetaDto,
 } from './dto/bill-list-response.dto';
+import { BillsByCategoryResponseDto } from './dto/bills-by-category-response.dto';
+import {
+  andCategory,
+  categoryLines,
+  countBills,
+  inPeriod,
+  inSlice,
+  limitPeriod,
+  type LineSlice,
+  outsideLines,
+  readSlicePage,
+  readSliceTotal,
+  type SlicePageRow,
+  targetLines,
+} from './bill-slice.queries';
+import { BillsByCategoryQueryDto } from './dto/bills-by-category-query.dto';
+import { readCategoryRef, readGroupRef } from './bill-slice-refs';
+import { BillsByGroupQueryDto } from './dto/bills-by-group-query.dto';
+import { BillsByGroupResponseDto } from './dto/bills-by-group-response.dto';
+import { OutsideLimitsQueryDto } from './dto/outside-limits-query.dto';
+import { BillsOutsideLimitsResponseDto } from './dto/bills-outside-limits-response.dto';
 
 // A draft is saved from the AI output after the call is paid for, so values
 // its columns cannot hold become empty instead of failing the INSERT.
@@ -95,14 +145,12 @@ function toDraftDate(v: string | null): { date: string; inferred: boolean } {
     : { date: todayIsoDate(), inferred: true };
 }
 
-function numberOrNull(v: number | string | null | undefined): number | null {
-  return v === null || v === undefined ? null : Number(v);
-}
-
 /** Where an AI draft came from: the stored receipt image and its AI request. */
 export interface DraftSource {
   imageSha256: string;
   aiRequestId: string;
+  /** Storage key of the receipt image. */
+  imageKey?: string;
 }
 
 function toDraftItem(it: ParsedBillItemResponseDto) {
@@ -139,6 +187,7 @@ export class BillCrudService {
     private readonly exchangeRates: ExchangeRateService,
     private readonly conversion: BillConversionService,
     private readonly duplicates: BillDuplicatesService,
+    private readonly markets: MarketService,
     @Optional()
     @Inject(BILL_ITEM_TOLERANCE)
     private readonly itemTolerance: number = DEFAULT_BILL_ITEM_TOLERANCE,
@@ -166,6 +215,7 @@ export class BillCrudService {
     const bill = new Bill();
     bill.household = this.em.getReference(Household, householdId);
     bill.created_by = this.em.getReference(User, userId);
+    bill.source = BillSource.MANUAL;
     bill.bill_date = dto.bill_date;
     bill.amount = dto.total_amount;
     bill.description = dto.description;
@@ -175,12 +225,13 @@ export class BillCrudService {
     bill.purchase_time = dto.purchase_time;
     if (market) bill.market = market;
 
-    const subCats = await this.findSubCategories(householdId, dto.items);
-    const bscEntities = this.toBillItems(bill, dto.items, subCats);
+    const found = await this.findLineCategories(householdId, dto.items);
 
-    await this.em.transactional(async (em) => {
+    const bscEntities = await this.em.transactional(async (em) => {
+      const groups = await lockLineGroups(em, householdId, dto.items);
+      const lines = this.toBillItems(bill, dto.items, found, groups);
       em.persist(bill);
-      for (const bsc of bscEntities) em.persist(bsc);
+      for (const bsc of lines) em.persist(bsc);
       if (dto.duplicate_of_id) {
         // The id is generated by the database: link only once it is set.
         await em.flush();
@@ -192,6 +243,7 @@ export class BillCrudService {
         );
       }
       await em.flush();
+      return lines;
     });
     await this.warmRate(householdId, bill);
     return {
@@ -205,55 +257,8 @@ export class BillCrudService {
     householdId: string,
     filters: ListBillsQueryDto,
   ): Promise<BillListResponseDto> {
-    if (
-      filters.date_from &&
-      filters.date_to &&
-      filters.date_from > filters.date_to
-    ) {
-      throw new BadRequestException('date_from must not be later than date_to');
-    }
-
-    const conditions: string[] = [
-      `b.household_id = ?`,
-      filters.include_duplicates
-        ? `b.status IN ('confirmed', 'duplicate')`
-        : `b.status     = 'confirmed'`,
-      `b.deleted_at IS NULL`,
-    ];
-    const params: unknown[] = [householdId];
-
-    if (filters.date_from) {
-      conditions.push(`b.bill_date >= ?`);
-      params.push(filters.date_from);
-    }
-    if (filters.date_to) {
-      conditions.push(`b.bill_date <= ?`);
-      params.push(filters.date_to);
-    }
-    if (filters.market_names?.length) {
-      conditions.push(`m.name = ANY(?)`);
-      params.push(filters.market_names);
-    }
-    if (filters.currency) {
-      conditions.push(`b.currency = ?`);
-      params.push(filters.currency);
-    }
-    for (const bound of filters.amount_range ?? []) {
-      const match = /^(gt|lt)_(\d+(?:\.\d+)?)$/.exec(bound);
-      if (!match) continue;
-      const [, op, val] = match;
-      if (op === 'gt') {
-        conditions.push(`b.amount > ?`);
-      } else {
-        conditions.push(`b.amount < ?`);
-      }
-      params.push(Number(val));
-    }
-
-    const where = conditions.join(' AND ');
-    const page = filters.page ?? 1;
-    const limit = filters.limit ?? 20;
-    const offset = (page - 1) * limit;
+    const { where, params } = listWhere(householdId, filters);
+    const { page, limit, offset } = listPage(filters);
     const source = this.exchangeRates.source;
 
     const [countRows, dataRows] = await Promise.all([
@@ -263,16 +268,12 @@ export class BillCrudService {
          LEFT   JOIN markets m ON m.id = b.market_id
          WHERE  ${where}`,
         params,
-      ) as Promise<Array<{ count: string }>>,
+      ) as Promise<{ count: string }[]>,
       this.em.getConnection().execute(
-        `SELECT b.id, b.bill_date::text, b.currency, b.amount::text, b.description,
-                b.status, b.duplicate_of_id, b.created_at::text,
-                m.id AS market_id, m.name AS market_name, m.city AS market_city,
-                abs(b.amount - i.total) > ? * i.count AS amount_mismatch,
-                h.currency AS household_currency,
-                ROUND(b.amount * fx.factor, 2)::text AS household_amount
+        `SELECT ${LIST_COLUMNS}
          FROM   bills b
          ${householdConversionJoin('b')}
+         -- A deleted market still shows on its bills, as history.
          LEFT   JOIN markets m ON m.id = b.market_id
          CROSS  JOIN LATERAL (
                   SELECT coalesce(sum(amount), 0) AS total, count(*) AS count
@@ -280,61 +281,221 @@ export class BillCrudService {
                   WHERE  bill_id = b.id
                 ) i
          WHERE  ${where}
-         ORDER  BY b.bill_date DESC
+         ORDER  BY b.bill_date DESC, b.created_at DESC, b.id DESC
          LIMIT  ? OFFSET ?`,
         [this.itemTolerance, source, source, ...params, limit, offset],
-      ) as Promise<
-        Array<{
-          id: string;
-          bill_date: string;
-          currency: string | null;
-          amount: string;
-          description: string | null;
-          status: BillStatus;
-          duplicate_of_id: string | null;
-          market_id: string | null;
-          market_name: string | null;
-          market_city: string | null;
-          created_at: string;
-          amount_mismatch: boolean;
-          household_currency: Currency;
-          household_amount: string | null;
-        }>
-      >,
+      ) as Promise<ListRow[]>,
     ]);
 
-    const total = Number(countRows[0].count);
-    const meta: PaginationMetaDto = {
-      total,
-      page,
-      limit,
-      total_pages: Math.ceil(total / limit),
+    return {
+      data: dataRows.map(toListItem),
+      meta: pageMeta(Number(countRows[0]?.count ?? 0), page, limit),
     };
+  }
 
-    const data = dataRows.map(
-      (r): BillListItemDto => ({
-        id: r.id,
-        bill_date: r.bill_date,
-        currency: (r.currency ?? undefined) as Currency | undefined,
-        total_amount: Number(r.amount),
-        amount_mismatch: r.amount_mismatch,
-        description: r.description ?? undefined,
-        status: r.status,
-        duplicate_of_id: r.duplicate_of_id,
-        market: r.market_id
-          ? {
-              id: r.market_id,
-              name: r.market_name!,
-              city: r.market_city ?? undefined,
-            }
-          : undefined,
-        created_at: new Date(r.created_at),
-        household_currency: r.household_currency,
-        household_amount: numberOrNull(r.household_amount),
-      }),
+  /**
+   * Confirmed bills with a line in the category, each with the category's
+   * contribution, and the category total over every page (HAN-149). The total
+   * rounds per (category, sub-category) as the limits report does, so for the
+   * same period it equals the report's spent. 404 when the category is not
+   * the household's; an archived one is listed.
+   */
+  async listBillsByCategory(
+    householdId: string,
+    categoryId: string,
+    filters: BillsByCategoryQueryDto,
+    now: Date = new Date(),
+  ): Promise<BillsByCategoryResponseDto> {
+    if (filters.date !== undefined && filters.period_type === undefined) {
+      throw new BadRequestException('date needs period_type');
+    }
+    const base = listWhere(householdId, filters);
+    const conn = this.em.getConnection();
+    const category = await readCategoryRef(conn, householdId, categoryId);
+    if (!category) throw new NotFoundException('Category not found');
+
+    const period = filters.period_type
+      ? limitPeriod(householdId, filters.period_type, filters.date, now)
+      : undefined;
+    const range = period
+      ? periodRateRange(filters, period)
+      : listRateRange(filters);
+    const currency = range
+      ? await this.loadListRates(householdId, range, filters)
+      : category.household_currency;
+
+    const slice = period
+      ? targetLines(period, `category:${category.id}`)
+      : categoryLines(categoryId);
+    const list = await this.readSlice(
+      slice,
+      period ? inPeriod(base, period) : base,
+      filters,
     );
 
-    return { data, meta };
+    return {
+      data: list.rows.map((r) =>
+        Object.assign(toListItem(r), {
+          category_amount: numberOrNull(r.slice_amount),
+        }),
+      ),
+      meta: list.meta,
+      category: {
+        id: category.id,
+        name: category.name,
+        archived: category.archived,
+      },
+      ...(period && {
+        period_type: period.type,
+        start: period.start,
+        end: period.end,
+      }),
+      category_total: list.total.total,
+      household_currency: currency,
+      unconverted_lines: list.total.unconverted_lines,
+    };
+  }
+
+  /**
+   * Confirmed bills of a limit period with a line outside limits (HAN-155):
+   * each bill whole with the contribution of those lines, and their total —
+   * `other_spent` of the limits report when no other filter is set.
+   */
+  async listBillsOutsideLimits(
+    householdId: string,
+    query: OutsideLimitsQueryDto,
+    now: Date = new Date(),
+  ): Promise<BillsOutsideLimitsResponseDto> {
+    const base = listWhere(householdId, query);
+    const period = limitPeriod(householdId, query.period_type, query.date, now);
+    const currency = await this.loadListRates(
+      householdId,
+      periodRateRange(query, period),
+      query,
+    );
+    const slice = outsideLines(period);
+    const list = await this.readSlice(slice, inPeriod(base, period), query);
+
+    return {
+      data: list.rows.map((r) =>
+        Object.assign(toListItem(r), {
+          other_amount: numberOrNull(r.slice_amount),
+        }),
+      ),
+      meta: list.meta,
+      period_type: query.period_type,
+      start: period.start,
+      end: period.end,
+      other_total: list.total.total,
+      household_currency: currency,
+      unconverted_lines: list.total.unconverted_lines,
+    };
+  }
+
+  /**
+   * Confirmed bills of a limit period with a line counting against the
+   * group's limit (HAN-198), each whole with that contribution, and the
+   * total: the group's row of the limits report; with `category_id`, the row
+   * of the group's breakdown (`none`: lines without a category). 404 for a
+   * group not the household's or deleted, and a category not the household's.
+   */
+  async listBillsByGroup(
+    householdId: string,
+    groupId: string,
+    query: BillsByGroupQueryDto,
+    now: Date = new Date(),
+  ): Promise<BillsByGroupResponseDto> {
+    const base = listWhere(householdId, query);
+    const conn = this.em.getConnection();
+    const group = await readGroupRef(conn, householdId, groupId);
+    if (!group) throw new NotFoundException('Category group not found');
+    const categoryId = query.category_id;
+    const category =
+      categoryId && categoryId !== 'none'
+        ? await readCategoryRef(conn, householdId, categoryId)
+        : undefined;
+    if (categoryId && categoryId !== 'none' && !category) {
+      throw new NotFoundException('Category not found');
+    }
+
+    const period = limitPeriod(householdId, query.period_type, query.date, now);
+    const currency = await this.loadListRates(
+      householdId,
+      periodRateRange(query, period),
+      query,
+    );
+    // The ids read back, in the database's case: the rule compares text.
+    const lines = targetLines(period, `group:${group.id}`);
+    const slice = categoryId
+      ? andCategory(lines, category ? category.id : null)
+      : lines;
+    const list = await this.readSlice(slice, inPeriod(base, period), query);
+
+    return {
+      data: list.rows.map((r) =>
+        Object.assign(toListItem(r), {
+          group_amount: numberOrNull(r.slice_amount),
+        }),
+      ),
+      meta: list.meta,
+      group,
+      category: category
+        ? { id: category.id, name: category.name, archived: category.archived }
+        : null,
+      period_type: query.period_type,
+      start: period.start,
+      end: period.end,
+      group_total: list.total.total,
+      household_currency: currency,
+      unconverted_lines: list.total.unconverted_lines,
+    };
+  }
+
+  /** The page of bills of `w` with a line in the slice, and the slice total. */
+  private async readSlice(
+    slice: LineSlice,
+    w: ListWhere,
+    filters: ListBillsQueryDto,
+  ): Promise<{
+    rows: SlicePageRow[];
+    meta: PaginationMetaDto;
+    total: { total: number; unconverted_lines: number };
+  }> {
+    const conn = this.em.getConnection();
+    const sliced = inSlice(w, slice);
+    const { page, limit, offset } = listPage(filters);
+    const source = this.exchangeRates.source;
+    const [count, total, rows] = await Promise.all([
+      countBills(conn, sliced),
+      readSliceTotal(conn, { source }, slice, sliced),
+      readSlicePage(
+        conn,
+        { source, itemTolerance: this.itemTolerance, limit, offset },
+        slice,
+        sliced,
+      ),
+    ]);
+    return { rows, meta: pageMeta(count, page, limit), total };
+  }
+
+  /**
+   * Loads the missing rates of the list's bill days before it reads them, so
+   * its total matches the limits report even on a cold day (HAN-161).
+   * Returns the household currency.
+   */
+  private loadListRates(
+    householdId: string,
+    range: { start: string; end: string },
+    filters: ListBillsQueryDto,
+  ): Promise<Currency> {
+    return loadRateDays(
+      this.em.getConnection(),
+      this.exchangeRates,
+      householdId,
+      range.start,
+      range.end,
+      filters.currency,
+    );
   }
 
   async getBill(
@@ -343,7 +504,14 @@ export class BillCrudService {
   ): Promise<BillDetailResponseDto> {
     const bill = await this.billRepository.findOne(
       { id, household: { id: householdId }, deleted_at: null },
-      { populate: ['market', 'billSubCategories.sub_category.category'] },
+      {
+        populate: [
+          'market',
+          'billSubCategories.sub_category.category',
+          'billSubCategories.category.group',
+          'billSubCategories.group',
+        ],
+      },
     );
     if (!bill) throw new NotFoundException(`Bill with ID ${id} not found`);
     const conversion = await this.conversion.forBills(householdId, [id]);
@@ -359,16 +527,7 @@ export class BillCrudService {
     householdId: string,
     dto: UpdateBillDto,
   ): Promise<BillDetailResponseDto> {
-    if (dto.market_id !== undefined && dto.new_market !== undefined) {
-      throw new BadRequestException(
-        'Send either market_id or new_market, not both',
-      );
-    }
-    // Validate before touching the bill: a rejected update keeps its items.
-    if (dto.items) this.checkLineIds(dto.items);
-    const subCats = dto.items
-      ? await this.findSubCategories(householdId, dto.items)
-      : new Map<string, SubCategory>();
+    const found = await this.checkUpdate(householdId, dto);
 
     const updated = await this.em.transactional(async (em) => {
       const bill = await em.findOne(
@@ -380,8 +539,12 @@ export class BillCrudService {
       // Not joined above: FOR UPDATE cannot lock the nullable side of a join.
       await em.populate(bill, ['market']);
 
-      const market = await this.resolveMarket(em, householdId, dto);
-      if (market) bill.market = market;
+      if (dto.market_id === null) {
+        bill.market = null;
+      } else {
+        const market = await this.resolveMarket(em, householdId, dto);
+        if (market) bill.market = market;
+      }
       if (dto.bill_date !== undefined) {
         bill.bill_date = dto.bill_date;
         bill.bill_date_inferred = false;
@@ -396,11 +559,18 @@ export class BillCrudService {
       if (dto.purchase_time !== undefined)
         bill.purchase_time = dto.purchase_time;
 
+      const centsBefore = sumCents(
+        await em.find(BillSubCategory, { bill: bill.id }),
+      );
       const lines = dto.items
-        ? await this.applyItems(em, bill, dto.items, subCats)
-        : await em.find(BillSubCategory, { bill: bill.id });
+        ? await this.applyItems(em, bill, dto.items, found!)
+        : await this.editLines(em, bill, dto, found);
+      syncManualTotal(bill, lines, dto, {
+        tolerance: this.itemTolerance,
+        centsBefore,
+      });
       await em.flush();
-      await em.populate(lines, ['sub_category.category']);
+      await em.populate(lines, [...LINE_REFS]);
       return { bill, dto: this.toDetailDto(bill, lines) };
     });
     await this.warmRate(householdId, updated.bill);
@@ -409,6 +579,57 @@ export class BillCrudService {
       ...(await this.conversion.forBills(householdId, [id])).get(id),
       ...(await this.duplicateInfo(householdId, updated.bill)),
     };
+  }
+
+  /**
+   * Validates an update before it touches the bill, so a rejected update
+   * keeps its items; returns the categories its lines or shortcut name.
+   */
+  private async checkUpdate(
+    householdId: string,
+    dto: UpdateBillDto,
+  ): Promise<LineCategories | undefined> {
+    if (dto.market_id !== undefined && dto.new_market !== undefined) {
+      throw new BadRequestException(
+        'Send either market_id or new_market, not both',
+      );
+    }
+    if (dto.items) {
+      if (hasLineShortcut(dto)) {
+        throw new BadRequestException(
+          'Send either items or category_id, sub_category_id, group_id and note, not both',
+        );
+      }
+      this.checkLineIds(dto.items);
+      return this.findLineCategories(householdId, dto.items);
+    }
+    if (hasLineShortcut(dto))
+      return this.findLineCategories(householdId, [dto]);
+    return undefined;
+  }
+
+  /** The bill's lines, with the shortcut fields applied to its only one. */
+  private async editLines(
+    em: EntityManager,
+    bill: Bill,
+    dto: UpdateBillDto,
+    found: LineCategories | undefined,
+  ): Promise<BillSubCategory[]> {
+    // Before the lines: the order a group delete takes its locks in.
+    const groups = found
+      ? await lockLineGroups(em, bill.household.id, [dto])
+      : new Map<string, CategoryGroup>();
+    const lines = await em.find(
+      BillSubCategory,
+      { bill: bill.id },
+      { orderBy: { position: 'asc', id: 'asc' } },
+    );
+    const [only] = lines;
+    if (found && hasLineShortcut(dto)) {
+      checkLineShortcut(bill, lines);
+      if (only) applyLineShortcut(only, dto, found, groups);
+    }
+    return lines;
   }
 
   async softDeleteBill(id: string, householdId: string): Promise<void> {
@@ -438,12 +659,14 @@ export class BillCrudService {
     bill.household = this.em.getReference(Household, householdId);
     bill.created_by = this.em.getReference(User, userId);
     bill.status = BillStatus.DRAFT;
+    bill.source = BillSource.PHOTO;
     bill.market_name_raw = dto.market_name ?? undefined;
     const billDate = toDraftDate(dto.bill_date);
     bill.bill_date = billDate.date;
     bill.bill_date_inferred = billDate.inferred;
     if (source) {
       bill.image_sha256 = source.imageSha256;
+      if (source.imageKey) bill.image_key = source.imageKey;
       bill.ai_request = this.em.getReference(AiRequest, source.aiRequestId);
     }
     bill.amount = inRange(dto.total_amount, MAX_AMOUNT) ?? 0;
@@ -453,11 +676,14 @@ export class BillCrudService {
     bill.purchase_time = dto.purchase_time ?? undefined;
     this.em.persist(bill);
 
+    const subCats = await this.findDraftSubCategories(householdId, dto.items);
+    const cats = await this.findDraftCategories(householdId, dto.items);
     // One row per receipt line, even when lines share a sub-category.
-    for (const raw of dto.items) {
+    for (const [position, raw] of dto.items.entries()) {
       const item = toDraftItem(raw);
       const bsc = new BillSubCategory();
       bsc.bill = bill;
+      bsc.position = position;
       bsc.raw_name = item.name;
       bsc.product_count = item.quantity ?? 1;
       bsc.amount = item.final_price;
@@ -468,12 +694,13 @@ export class BillCrudService {
       bsc.category_confidence = item.category_confidence;
       if (item.category_reasoning != null)
         bsc.category_reasoning = item.category_reasoning;
-      if (item.sub_category) {
-        bsc.sub_category = this.em.getReference(
-          SubCategory,
-          item.sub_category.id,
-        );
-      }
+      // A known sub-category decides the category; otherwise the line keeps
+      // the category the model could still name (HAN-96).
+      const subCat = item.sub_category
+        ? subCats.get(item.sub_category.id)
+        : undefined;
+      const cat = item.category ? cats.get(item.category.id) : undefined;
+      assignLineCategory(bsc, subCat ?? null, cat ?? null);
       this.em.persist(bsc);
     }
 
@@ -495,6 +722,42 @@ export class BillCrudService {
     return { id: bill.id, duplicate: false };
   }
 
+  /**
+   * A photo that could not become a draft, kept with its error so the user
+   * can see it and fill the bill in by hand. Persists on the caller's `em`
+   * without flushing, so the caller owns the transaction.
+   */
+  createFailedBill(
+    em: EntityManager,
+    args: {
+      householdId: string;
+      userId: string | null;
+      imageKey: string;
+      imageSha256: string;
+      code: BillParseErrorCode;
+      message: string;
+      aiRequestId?: string | null;
+    },
+  ): Bill {
+    const bill = new Bill();
+    bill.household = em.getReference(Household, args.householdId);
+    if (args.userId) bill.created_by = em.getReference(User, args.userId);
+    bill.status = BillStatus.FAILED;
+    bill.source = BillSource.PHOTO;
+    bill.amount = 0;
+    bill.bill_date = todayIsoDate();
+    bill.bill_date_inferred = true;
+    bill.image_key = args.imageKey;
+    bill.image_sha256 = args.imageSha256;
+    bill.parse_error_code = args.code;
+    bill.parse_error_message = args.message;
+    if (args.aiRequestId) {
+      bill.ai_request = em.getReference(AiRequest, args.aiRequestId);
+    }
+    em.persist(bill);
+    return bill;
+  }
+
   /** The open draft saved from this image, shaped like a fresh parse. */
   async findDraftByImageHash(
     householdId: string,
@@ -505,7 +768,13 @@ export class BillCrudService {
   } | null> {
     const bill = await this.billRepository.findOne(
       this.openDraftOfImage(householdId, imageSha256),
-      { populate: ['billSubCategories.sub_category.category'] },
+      {
+        populate: [
+          'billSubCategories.sub_category.category',
+          'billSubCategories.category.group',
+          'billSubCategories.group',
+        ],
+      },
     );
     if (!bill) return null;
     return {
@@ -536,6 +805,8 @@ export class BillCrudService {
                   category_name: bsc.sub_category.category?.name ?? '',
                 }
               : null,
+            category: toCategoryRef(bsc.category),
+            group: toLineGroupRef(bsc),
             category_confidence: Number(bsc.category_confidence ?? 0),
             category_reasoning: bsc.category_reasoning ?? undefined,
           }),
@@ -544,18 +815,18 @@ export class BillCrudService {
     };
   }
 
-  /** S3 key of the receipt photo a draft of this household was parsed from. */
+  /** S3 key of the receipt photo a draft or failed bill of this household came from. */
   async getDraftImageKey(id: string, householdId: string): Promise<string> {
     const bill = await this.billRepository.findOne(
       {
         id,
         household: { id: householdId },
-        status: BillStatus.DRAFT,
+        status: { $in: [BillStatus.DRAFT, BillStatus.FAILED] },
         deleted_at: null,
       },
       { populate: ['ai_request'] },
     );
-    const key = bill?.ai_request?.image_s3_keys?.[0];
+    const key = bill?.image_key ?? bill?.ai_request?.image_s3_keys?.[0];
     if (!key) {
       throw new NotFoundException(`No image for draft bill with ID ${id}`);
     }
@@ -580,11 +851,17 @@ export class BillCrudService {
     const [bills, total] = await this.billRepository.findAndCount(
       {
         household: { id: householdId },
-        status: BillStatus.DRAFT,
+        status:
+          query.status === 'failed' ? BillStatus.FAILED : BillStatus.DRAFT,
         deleted_at: null,
       },
       {
-        populate: ['market', 'billSubCategories.sub_category.category'],
+        populate: [
+          'market',
+          'billSubCategories.sub_category.category',
+          'billSubCategories.category.group',
+          'billSubCategories.group',
+        ],
         orderBy: { created_at: 'desc', id: 'desc' },
         limit,
         offset: (page - 1) * limit,
@@ -606,7 +883,7 @@ export class BillCrudService {
   ): Promise<BillDetailResponseDto> {
     // Validate before touching the draft: a rejected confirm keeps its items.
     this.checkLineIds(dto.items);
-    const subCats = await this.findSubCategories(householdId, dto.items);
+    const found = await this.findLineCategories(householdId, dto.items);
 
     const confirmed = await this.em.transactional(async (em) => {
       // Not filtered by status: a concurrent confirm waits on the row lock,
@@ -618,15 +895,17 @@ export class BillCrudService {
       );
       if (!bill)
         throw new NotFoundException(`Draft bill with ID ${id} not found`);
-      if (bill.status !== BillStatus.DRAFT)
+      if (bill.status !== BillStatus.DRAFT && bill.status !== BillStatus.FAILED)
         throw new ConflictException(`Bill with ID ${id} is not a draft`);
+      // The check constraint ties the error to the failed status, so both
+      // go in the same flush as the status change.
+      bill.parse_error_code = null;
+      bill.parse_error_message = null;
 
       bill.confirmed_by = em.getReference(User, userId);
       bill.confirmed_at = new Date();
 
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-      bill.market =
-        (await this.resolveMarket(em, householdId, dto)) ?? (null as any);
+      bill.market = (await this.resolveMarket(em, householdId, dto)) ?? null;
 
       // Apply overrides
       bill.bill_date = dto.bill_date;
@@ -641,7 +920,7 @@ export class BillCrudService {
       if (dto.purchase_time !== undefined)
         bill.purchase_time = dto.purchase_time;
 
-      const bscEntities = await this.applyItems(em, bill, dto.items, subCats);
+      const bscEntities = await this.applyItems(em, bill, dto.items, found);
 
       if (dto.duplicate_of_id) {
         await this.duplicates.linkAsDuplicate(
@@ -654,7 +933,8 @@ export class BillCrudService {
         bill.status = BillStatus.CONFIRMED;
       }
       await em.flush();
-
+      // A kept draft line's manual group is a bare reference.
+      await em.populate(bscEntities, [...LINE_REFS]);
       return { bill, dto: this.toDetailDto(bill, bscEntities) };
     });
     await this.warmRate(householdId, confirmed.bill);
@@ -685,37 +965,12 @@ export class BillCrudService {
       };
     }
     return {
-      possible_duplicates: await this.candidatesOf(householdId, bill),
+      possible_duplicates: await this.duplicates.candidatesForBill(
+        householdId,
+        bill,
+      ),
       duplicate_of: null,
     };
-  }
-
-  /**
-   * Never throws: the write stands even if the look-alike lookup fails. A
-   * draft whose date was inferred has no reliable date, so only its receipt
-   * ids can match.
-   */
-  private async candidatesOf(
-    householdId: string,
-    bill: Bill,
-  ): Promise<PossibleDuplicateDto[]> {
-    try {
-      return await this.duplicates.findCandidates(
-        householdId,
-        this.duplicates.probeOf(bill),
-        {
-          excludeBillId: bill.id,
-          fiscalOnly:
-            bill.status === BillStatus.DRAFT && bill.bill_date_inferred,
-        },
-      );
-    } catch (err) {
-      this.log.error(
-        `Looking up possible duplicates of bill ${bill.id} failed`,
-        err instanceof Error ? err.stack : String(err),
-      );
-      return [];
-    }
   }
 
   /**
@@ -748,7 +1003,7 @@ export class BillCrudService {
    */
   private async findSubCategories(
     householdId: string,
-    items: { sub_category_id?: string }[],
+    items: { sub_category_id?: string | null }[],
   ): Promise<Map<string, SubCategory>> {
     const ids = new Set<string>();
     for (const { sub_category_id } of items) {
@@ -762,7 +1017,8 @@ export class BillCrudService {
         deleted_at: null,
         category: { household: { id: householdId }, deleted_at: null },
       },
-      { populate: ['category'] },
+      // The group too: a written line answers it.
+      { populate: ['category.group'] },
     );
     const byId = new Map(found.map((s) => [s.id, s]));
     const missing = [...ids].filter((sid) => !byId.has(sid));
@@ -772,6 +1028,108 @@ export class BillCrudService {
       );
     }
     return byId;
+  }
+
+  /**
+   * The household's live categories named by `category_id`, by id. Throws
+   * 400 on an unknown id.
+   */
+  private async findCategories(
+    householdId: string,
+    items: { category_id?: string }[],
+  ): Promise<Map<string, Category>> {
+    const ids = new Set<string>();
+    for (const { category_id } of items) {
+      if (category_id) ids.add(category_id);
+    }
+    if (!ids.size) return new Map();
+
+    const found = await this.em.find(
+      Category,
+      {
+        id: { $in: [...ids] },
+        household: { id: householdId },
+        deleted_at: null,
+      },
+      // A written line answers its category's group.
+      { populate: ['group'] },
+    );
+    const byId = new Map(found.map((c) => [c.id, c]));
+    const missing = [...ids].filter((cid) => !byId.has(cid));
+    if (missing.length) {
+      throw new BadRequestException(
+        `Category with ID ${missing.join(', ')} not found or belongs to another user`,
+      );
+    }
+    return byId;
+  }
+
+  /**
+   * The sub-categories and categories the items name. Throws 400 on an
+   * unknown id, or on an item whose sub-category is not of its category.
+   */
+  private async findLineCategories(
+    householdId: string,
+    items: { sub_category_id?: string | null; category_id?: string }[],
+  ): Promise<LineCategories> {
+    const found: LineCategories = {
+      subCats: await this.findSubCategories(householdId, items),
+      categories: await this.findCategories(householdId, items),
+    };
+    for (const item of items) {
+      const { subCat, category } = lineCategoryOf(item, found);
+      if (subCat && category && subCat.category.id !== category.id) {
+        throw new BadRequestException(
+          `SubCategory with ID ${subCat.id} is not in Category with ID ${category.id}`,
+        );
+      }
+    }
+    return found;
+  }
+
+  /**
+   * The household's sub-categories the model picked for a draft, with their
+   * categories, in one query. Soft-deleted ones count: one may be deleted
+   * between the parse and the save. An id the household does not own is
+   * left out, and its line is saved without a sub-category.
+   */
+  private async findDraftSubCategories(
+    householdId: string,
+    items: ParsedBillItemResponseDto[],
+  ): Promise<Map<string, SubCategory>> {
+    const ids = new Set<string>();
+    for (const { sub_category } of items) {
+      if (sub_category) ids.add(sub_category.id);
+    }
+    if (!ids.size) return new Map();
+
+    const found = await this.subCategoryRepository.find(
+      { id: { $in: [...ids] }, category: { household: { id: householdId } } },
+      { populate: ['category'] },
+    );
+    return new Map(found.map((s) => [s.id, s]));
+  }
+
+  /**
+   * The household's live categories named by draft lines, by id. An unknown
+   * or deleted id is left out instead of failing: the AI call is paid for.
+   */
+  private async findDraftCategories(
+    householdId: string,
+    items: ParsedBillItemResponseDto[],
+  ): Promise<Map<string, Category>> {
+    const ids = new Set<string>();
+    for (const { category } of items) {
+      if (category) ids.add(category.id);
+    }
+    if (!ids.size) return new Map();
+
+    const found = await this.em.find(Category, {
+      id: { $in: [...ids] },
+      household: { id: householdId },
+      deleted_at: null,
+    });
+    return new Map(found.map((c) => [c.id, c]));
   }
 
   /** Throws 400 when two items name the same bill line. */
@@ -793,7 +1151,7 @@ export class BillCrudService {
   private async resolveMarket(
     em: EntityManager,
     householdId: string,
-    dto: { market_id?: string; new_market?: NewMarketDto },
+    dto: { market_id?: string | null; new_market?: NewMarketDto },
   ): Promise<Market | undefined> {
     if (dto.market_id) {
       const market = await em.findOne(Market, {
@@ -809,7 +1167,7 @@ export class BillCrudService {
       return market;
     }
     if (dto.new_market) {
-      return this.findOrCreateMarket(em, householdId, dto.new_market);
+      return this.markets.findOrCreate(em, householdId, dto.new_market);
     }
     return undefined;
   }
@@ -817,21 +1175,22 @@ export class BillCrudService {
   /**
    * Updates the bill lines named by id in place, adds the lines without
    * one and removes the rest. A kept line keeps what the model read (name,
-   * unit, confidence) unless the user changed it.
+   * unit, confidence) unless the user changed it. The lines take the order
+   * of `items`.
    */
   private async applyItems(
     em: EntityManager,
     bill: Bill,
     items: ConfirmBillItemDto[],
-    subCats: Map<string, SubCategory>,
+    found: LineCategories,
   ): Promise<BillSubCategory[]> {
+    // Before the lines: the order a group delete takes its locks in.
+    const groups = await lockLineGroups(em, bill.household.id, items);
     const drafted = new Map(
       (await em.find(BillSubCategory, { bill: bill.id })).map((l) => [l.id, l]),
     );
-    const lines = items.map((item) => {
-      const subCat = item.sub_category_id
-        ? subCats.get(item.sub_category_id)!
-        : null;
+    const lines = items.map((item, position) => {
+      const { subCat, category } = lineCategoryOf(item, found);
       let bsc: BillSubCategory;
       if (item.id) {
         const draftLine = drafted.get(item.id);
@@ -842,8 +1201,12 @@ export class BillCrudService {
         }
         drafted.delete(item.id);
         bsc = draftLine;
-        // The model's confidence and reasoning were about its sub-category.
-        if ((bsc.sub_category?.id ?? null) !== (subCat?.id ?? null)) {
+        // The model's confidence and reasoning were about its sub-category,
+        // or, on a line without one, its category.
+        if (
+          (bsc.sub_category?.id ?? null) !== (subCat?.id ?? null) ||
+          (!subCat && (bsc.category?.id ?? null) !== (category?.id ?? null))
+        ) {
           bsc.category_confidence = null;
           bsc.category_reasoning = null;
         }
@@ -862,9 +1225,14 @@ export class BillCrudService {
         bsc.bill = bill;
         em.persist(bsc);
       }
-      bsc.sub_category = subCat;
-      // The DTO requires raw_name on a new line without a sub-category.
-      bsc.raw_name = item.raw_name ?? bsc.raw_name ?? subCat!.name;
+      bsc.position = position;
+      assignLineCategory(bsc, subCat, category);
+      applyLineGroup(bsc, item.group_id, groups);
+      // The DTO requires raw_name on a new line with none of them.
+      bsc.raw_name =
+        item.raw_name ??
+        bsc.raw_name ??
+        (subCat ?? category ?? bsc.group)!.name;
       bsc.product_count = item.product_count;
       bsc.amount = item.amount;
       bsc.product_weight = item.product_weight ?? null;
@@ -877,14 +1245,18 @@ export class BillCrudService {
   private toBillItems(
     bill: Bill,
     items: CreateBillItemDto[],
-    subCats: Map<string, SubCategory>,
+    found: LineCategories,
+    groups: Map<string, CategoryGroup>,
   ): BillSubCategory[] {
-    return items.map((item) => {
-      const subCat = subCats.get(item.sub_category_id)!;
+    return items.map((item, position) => {
+      // The DTO requires a sub-category, a category or a group.
+      const { subCat, category } = lineCategoryOf(item, found);
       const bsc = new BillSubCategory();
       bsc.bill = bill;
-      bsc.sub_category = subCat;
-      bsc.raw_name = subCat.name;
+      bsc.position = position;
+      assignLineCategory(bsc, subCat, category);
+      applyLineGroup(bsc, item.group_id, groups);
+      bsc.raw_name = (subCat ?? category ?? bsc.group)!.name;
       bsc.product_count = item.product_count;
       bsc.amount = item.amount;
       if (item.product_weight !== undefined)
@@ -893,49 +1265,8 @@ export class BillCrudService {
     });
   }
 
-  private async findOrCreateMarket(
-    em: EntityManager,
-    householdId: string,
-    dto: { name: string; city?: string; country?: string; address?: string },
-  ): Promise<Market> {
-    const existing = await em.findOne(Market, {
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
-      name: { $ilike: dto.name } as any,
-      household: { id: householdId },
-      deleted_at: null,
-    });
-    if (existing) return existing;
-
-    const market = new Market();
-    market.name = dto.name;
-    market.city = dto.city;
-    market.country = dto.country;
-    market.address = dto.address;
-    market.household = em.getReference(Household, householdId);
-    em.persist(market);
-    return market;
-  }
-
-  private toMarketRef(market?: Market): BillMarketRefDto | undefined {
-    if (!market) return undefined;
-    return { id: market.id, name: market.name, city: market.city };
-  }
-
   private toListDto(bill: Bill, items: BillSubCategory[]): BillResponseDto {
-    return {
-      id: bill.id,
-      bill_date: bill.bill_date,
-      currency: bill.currency,
-      total_amount: Number(bill.amount),
-      amount_mismatch: isAmountMismatch(
-        bill.amount,
-        items.map((i) => i.amount),
-        this.itemTolerance,
-      ),
-      description: bill.description,
-      market: this.toMarketRef(bill.market),
-      created_at: bill.created_at,
-    };
+    return toBillResponse(bill, items, this.itemTolerance);
   }
 
   private toDetailDto(
@@ -945,6 +1276,8 @@ export class BillCrudService {
     return {
       ...this.toListDto(bill, items),
       status: bill.status,
+      parse_error_code: bill.parse_error_code ?? null,
+      parse_error_message: bill.parse_error_message ?? null,
       market_name_raw: bill.market_name_raw ?? undefined,
       bill_date_inferred: bill.bill_date_inferred,
       fiscal_register_id: bill.fiscal_register_id ?? null,
@@ -966,6 +1299,8 @@ export class BillCrudService {
                 category_name: bsc.sub_category.category?.name ?? '',
               }
             : null,
+          category: toCategoryRef(bsc.category),
+          group: toLineGroupRef(bsc),
           product_count: bsc.product_count,
           // decimal columns are read back as strings.
           amount: Number(bsc.amount),

@@ -10,20 +10,21 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './modules/auth/auth.module';
 import { MailModule } from './modules/mail/mail.module';
-import { BudgetModule } from './modules/budget/budget.module';
-import { PlaningHorizonModule } from './modules/planing-horizon/planing-horizon.module';
 import { CategoryModule } from './modules/category/category.module';
+import { CategoryGroupModule } from './modules/category-group/category-group.module';
 import { SubCategoryModule } from './modules/sub-category/sub-category.module';
 import { StorageModule } from './modules/storage/storage.module';
 import { AiGatewayModule } from './modules/ai-gateway/ai-gateway.module';
-import { AnthropicProvider } from './modules/ai-gateway/providers/anthropic.provider';
-import { OpenAiProvider } from './modules/ai-gateway/providers/openai.provider';
-import { DeepSeekProvider } from './modules/ai-gateway/providers/deepseek.provider';
+import { AnthropicProvider } from './modules/ai-gateway';
+import { OpenAiProvider } from './modules/ai-gateway';
+import { DeepSeekProvider } from './modules/ai-gateway';
 import { BillModule } from './modules/bill/bill.module';
+import { BillBatchModule } from './modules/bill/batch/bill-batch.module';
 import { MarketModule } from './modules/market/market.module';
 import { HouseholdModule } from './modules/household/household.module';
 import { RetentionModule } from './modules/retention/retention.module';
 import { ExchangeRateModule } from './modules/exchange-rate/exchange-rate.module';
+import { CategoryLimitModule } from './modules/category-limit/category-limit.module';
 import { HealthModule } from './modules/health/health.module';
 
 export const APP_THROTTLERS = [{ name: 'default', ttl: 60_000, limit: 100 }];
@@ -34,19 +35,22 @@ export const APP_THROTTLERS = [{ name: 'default', ttl: 60_000, limit: 100 }];
     ScheduleModule.forRoot(),
     MailModule,
     AuthModule,
-    BudgetModule,
-    PlaningHorizonModule,
     CategoryModule,
+    CategoryGroupModule,
     SubCategoryModule,
     StorageModule,
     AiGatewayModule.forRoot({
       providers: [AnthropicProvider, OpenAiProvider, DeepSeekProvider],
     }),
+    // Before BillModule: Express matches routes in registration order, and
+    // BillController's GET bills/:id would otherwise catch GET bills/events.
+    BillBatchModule.register(),
     BillModule,
     MarketModule,
     HouseholdModule,
     RetentionModule,
     ExchangeRateModule,
+    CategoryLimitModule,
     HealthModule,
     ThrottlerModule.forRootAsync({
       useFactory: () => ({

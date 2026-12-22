@@ -12,12 +12,15 @@ import { Market } from '../../entities/market.entity';
 import { SubCategory } from '../../entities/sub-category.entity';
 import { User } from '../../entities/user.entity';
 import { BillStatus } from '../../types/bill-status.enum';
+import { BillSource } from '../../types/bill-source.enum';
+import { MarketService } from '../market';
 import { BillCrudService } from './bill-crud.service';
-import { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
-import { StubProvider } from '../exchange-rate/testing/stub-exchange-rate.provider';
+import { ExchangeRateService } from '../exchange-rate';
+import { StubProvider } from '../exchange-rate/testing';
 import { BillDuplicatesService } from './bill-duplicates.service';
 import { BillConversionService } from './household-conversion';
 import { Currency } from '../../types/currency.enum';
+import { defined } from '../../common/testing/defined';
 
 jest.setTimeout(30_000);
 
@@ -35,11 +38,11 @@ describe('update bill (PostgreSQL)', () => {
       imports: [
         MikroOrmModule.forRoot({
           driver: PostgreSqlDriver,
-          host: process.env.DB_HOST || 'localhost',
-          port: parseInt(process.env.DB_PORT || '5432', 10),
-          user: process.env.DB_USER || 'postgres',
-          password: process.env.DB_PASSWORD || 'postgres',
-          dbName: process.env.DB_NAME || 'accounting',
+          host: process.env['DB_HOST'] || 'localhost',
+          port: parseInt(process.env['DB_PORT'] || '5432', 10),
+          user: process.env['DB_USER'] || 'postgres',
+          password: process.env['DB_PASSWORD'] || 'postgres',
+          dbName: process.env['DB_NAME'] || 'accounting',
           entities: ['./dist/**/*.entity.js'],
           entitiesTs: ['./src/**/*.entity.ts'],
           allowGlobalContext: true,
@@ -114,10 +117,11 @@ describe('update bill (PostgreSQL)', () => {
       rates,
       new BillConversionService(fork, rates),
       new BillDuplicatesService(fork),
+      new MarketService(fork.getRepository(Market), fork),
     );
   }
 
-  /** A bill in `status` with one read line; returns the bill and line ids. */
+  /** A photo bill in `status` with one read line; returns the bill and line ids. */
   async function makeBill(
     status: BillStatus,
     hid: string = householdId,
@@ -127,6 +131,8 @@ describe('update bill (PostgreSQL)', () => {
       household: hid,
       created_by: userId,
       status,
+      // A read receipt: the manual-bill rules (HAN-49) do not apply.
+      source: BillSource.PHOTO,
       bill_date: '2026-05-19',
       amount: 10,
     } as never);
@@ -186,7 +192,7 @@ describe('update bill (PostgreSQL)', () => {
 
     const { items } = await load(id);
     expect(items).toHaveLength(1);
-    expect(items[0].raw_name).toBe('sub-1');
+    expect(items[0]?.raw_name).toBe('sub-1');
   });
 
   it('keeps the items when items is omitted', async () => {
@@ -232,8 +238,8 @@ describe('update bill (PostgreSQL)', () => {
     });
     const { items } = await load(id);
     // The model's confidence was about the old sub-category.
-    expect(items[0].category_confidence).toBeNull();
-    expect(items[0].price_per_unit).toBeNull();
+    expect(defined(items[0]).category_confidence).toBeNull();
+    expect(defined(items[0]).price_per_unit).toBeNull();
   });
 
   it('finds or creates the market named by new_market', async () => {
@@ -246,6 +252,45 @@ describe('update bill (PostgreSQL)', () => {
     const { bill } = await load(id);
     expect(bill.market?.city).toBe('Bucharest');
     expect(result.market?.id).toBe(bill.market!.id);
+  });
+
+  it('unlinks the market when market_id is null', async () => {
+    const { id } = await makeBill(BillStatus.CONFIRMED);
+    const linked = await crud().updateBill(id, householdId, {
+      new_market: { name: `Lidl ${randomUUID()}` },
+    });
+    expect(linked.market).toBeDefined();
+
+    const result = await crud().updateBill(id, householdId, {
+      market_id: null,
+    });
+
+    const { bill } = await load(id);
+    expect(bill.market).toBeNull();
+    expect(result.market).toBeUndefined();
+  });
+
+  it('keeps the market when market_id is omitted', async () => {
+    const { id } = await makeBill(BillStatus.CONFIRMED);
+    const linked = await crud().updateBill(id, householdId, {
+      new_market: { name: `Lidl ${randomUUID()}` },
+    });
+
+    await crud().updateBill(id, householdId, { description: 'edited' });
+
+    const { bill } = await load(id);
+    expect(bill.market?.id).toBe(linked.market!.id);
+  });
+
+  it('rejects market_id null together with new_market', async () => {
+    const { id } = await makeBill(BillStatus.CONFIRMED);
+
+    await expect(
+      crud().updateBill(id, householdId, {
+        market_id: null,
+        new_market: { name: 'Lidl' },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects market_id together with new_market', async () => {

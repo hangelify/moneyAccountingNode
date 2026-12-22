@@ -9,11 +9,11 @@ import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy';
 // (rootDir ./src), e.g. dist/entities/user.entity.js.
 export function createMikroOrmConfig() {
   return defineConfig({
-    host: process.env.DB_HOST || 'localhost',
-    port: parseInt(process.env.DB_PORT || '5432', 10),
-    user: process.env.DB_USER || 'postgres',
-    password: process.env.DB_PASSWORD || 'postgres',
-    dbName: process.env.DB_NAME || 'accounting',
+    host: process.env['DB_HOST'] || 'localhost',
+    port: parseInt(process.env['DB_PORT'] || '5432', 10),
+    user: process.env['DB_USER'] || 'postgres',
+    password: process.env['DB_PASSWORD'] || 'postgres',
+    dbName: process.env['DB_NAME'] || 'accounting',
     // v7 changed both defaults; keep the v6 behaviour the entities and the
     // existing data were written against (reflected property types, dates
     // read and written in the server's local timezone).
@@ -28,6 +28,15 @@ export function createMikroOrmConfig() {
       path: './dist/migrations',
       pathTs: './src/migrations',
       glob: '!(*.d).{js,ts}',
+      // One committed snapshot whatever DB_NAME is (CI, e2e and drift
+      // checks use other database names).
+      snapshotName: '.snapshot-accounting',
+      // Each migration in its own transaction (HAN-190). With one shared
+      // transaction a non-transactional migration (create index
+      // concurrently) runs on another pooled connection and waits for locks
+      // an earlier pending migration holds until the shared commit: the run
+      // hangs. Trade-off: a failed run leaves the earlier migrations applied.
+      allOrNothing: false,
     },
     seeder: {
       path: './src/seeders',

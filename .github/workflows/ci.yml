@@ -66,6 +66,9 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          # migrations:lint diffs src/migrations against the base commit.
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -79,11 +82,15 @@ jobs:
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high
 
-      - name: Run ESLint
-        run: npm run lint:check
+      # Claude Code guard hooks: what they must block and must allow.
+      - name: Test agent hooks
+        run: bash .claude/hooks/test-hooks.sh
 
-      - name: Run TypeScript type check
-        run: npm run type-check
+      # The same command people and the agent run locally: type-check, lint
+      # (with the eslint-suppressions.json baseline) and unit tests. Unit
+      # tests need no database, Redis or .env.
+      - name: Verify (type-check, lint, architecture, copy-paste, dead code, unit tests)
+        run: npm run verify
 
       - name: Build project
         run: npm run build
@@ -115,9 +122,27 @@ jobs:
           DB_PASSWORD: postgres
           DB_NAME: accounting
 
-      # Unit tests need no database, Redis or .env.
-      - name: Run tests
-        run: npm run test
+      # Entities, the committed snapshot and the migrated schema must agree.
+      # migration:fresh rewrites the snapshot when the migrations produce a
+      # different schema, so a changed snapshot is drift too.
+      - name: Check schema drift
+        run: |
+          npm run migration:drift
+          git diff --exit-code -- src/migrations/.snapshot-accounting.json
+        env:
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_USER: postgres
+          DB_PASSWORD: postgres
+          DB_NAME: accounting
+
+      # Applied migrations must not change; new ones are checked by Squawk
+      # for locking or breaking statements. Base: the PR's target branch, or
+      # the commit before this push.
+      - name: Lint migrations (immutability + Squawk)
+        run: npm run migrations:lint
+        env:
+          MIGRATIONS_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
 
       # e2e + integration (*.e2e-spec.ts, *.int-spec.ts): the suite recreates
       # its own database (accounting_e2e) from the migrations on this server

@@ -1,7 +1,8 @@
-import { toProviderJsonSchema } from '../../../ai-gateway/internal/provider-json-schema';
+import { toProviderJsonSchema } from '../../../ai-gateway';
 import { ParsedBillSchema } from './parsed-bill.schema';
 import { ParsedAndCategorizedBillSchema } from './parsed-and-categorized-bill.schema';
 import { Currency } from '../../../../types/currency.enum';
+import { defined } from '../../../../common/testing/defined';
 
 const item = {
   name: 'BREAD',
@@ -23,7 +24,8 @@ const bill = {
 
 const categorizedItem = {
   ...item,
-  sub_category_id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+  sub_category_id: 3,
+  category_id: null,
   category_confidence: 0.9,
   category_reasoning: 'Bread.',
 };
@@ -129,7 +131,7 @@ describe('ParsedBillSchema', () => {
       ...bill,
       items: [{ ...item, name: 'x'.repeat(300) }],
     });
-    expect(r.items[0].name).toBe('x'.repeat(255));
+    expect(r.items[0]?.name).toBe('x'.repeat(255));
   });
 
   it.each([
@@ -143,7 +145,7 @@ describe('ParsedBillSchema', () => {
       ...bill,
       items: [{ ...item, [field]: value }],
     });
-    expect(r.items[0][field as keyof typeof item]).toBeNull();
+    expect(defined(r.items[0])[field as keyof typeof item]).toBeNull();
   });
 
   it('falls back to null for an out-of-range total_amount', () => {
@@ -157,7 +159,7 @@ describe('ParsedBillSchema', () => {
       ...bill,
       items: [{ ...item, final_price: -1.5 }],
     });
-    expect(r.items[0].final_price).toBe(-1.5);
+    expect(r.items[0]?.final_price).toBe(-1.5);
   });
 
   it('rejects a final_price beyond the amount column', () => {
@@ -190,13 +192,27 @@ describe('ParsedAndCategorizedBillSchema', () => {
     expect(r.items[0]).toEqual(categorizedItem);
   });
 
+  it.each([['3'], [3.5], [0], ['3f2504e0-4f89-41d3-9a0c-0305e82c3301']])(
+    'nulls the id %p that is not a positive integer',
+    (bad) => {
+      const r = ParsedAndCategorizedBillSchema.parse({
+        ...bill,
+        items: [{ ...categorizedItem, sub_category_id: bad, category_id: bad }],
+      });
+      expect(r.items[0]).toMatchObject({
+        sub_category_id: null,
+        category_id: null,
+      });
+    },
+  );
+
   it('nulls doubtful categorization fields instead of failing the response', () => {
     const r = ParsedAndCategorizedBillSchema.parse({
       ...bill,
       items: [
         {
           ...categorizedItem,
-          sub_category_id: 'not-a-uuid',
+          sub_category_id: '3',
           category_confidence: 1.7,
           category_reasoning: 42,
         },

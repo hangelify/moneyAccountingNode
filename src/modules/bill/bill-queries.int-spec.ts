@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { MikroORM, EntityManager } from '@mikro-orm/core';
 import { MikroOrmModule } from '@mikro-orm/nestjs';
 import { Test } from '@nestjs/testing';
@@ -10,19 +11,22 @@ import { Market } from '../../entities/market.entity';
 import { SubCategory } from '../../entities/sub-category.entity';
 import { User } from '../../entities/user.entity';
 import { BillStatus } from '../../types/bill-status.enum';
+import { BillParseErrorCode } from '../../types/bill-parse-error.enum';
 import { Currency } from '../../types/currency.enum';
+import { MarketService } from '../market';
 import { BillCrudService } from './bill-crud.service';
 import { BillDashboardService } from './bill-dashboard.service';
 import { BillDuplicatesService } from './bill-duplicates.service';
 import { BillConversionService } from './household-conversion';
-import { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
-import { EXCHANGE_RATE_PROVIDER } from '../exchange-rate/exchange-rate.provider';
-import { StubProvider } from '../exchange-rate/testing/stub-exchange-rate.provider';
+import { ExchangeRateService } from '../exchange-rate';
+import { EXCHANGE_RATE_PROVIDER } from '../exchange-rate';
+import { StubProvider } from '../exchange-rate/testing';
 import type { ListBillsQueryDto } from './dto/list-bills-query.dto';
 import type {
   BillDashboardQueryDto,
   DashboardCurrencySeriesDto,
 } from './dto/bill-dashboard.dto';
+import { defined } from '../../common/testing/defined';
 
 // The raw SQL of the bill list and the dashboard, run against the real
 // schema: filters, household scoping, drafts and soft deletes, aggregation.
@@ -32,6 +36,8 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
   let dashboard: BillDashboardService;
   let householdId: string;
   let mixedHouseholdId: string;
+  let otherHouseholdId: string;
+  let otherBillId: string;
   const ids: Record<'march5' | 'march20' | 'april2', string> = {
     march5: '',
     march20: '',
@@ -49,6 +55,7 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
       ],
       providers: [
         BillCrudService,
+        MarketService,
         BillDashboardService,
         BillConversionService,
         BillDuplicatesService,
@@ -81,6 +88,10 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
       city: 'Berlin',
       household,
     } as never);
+    const oneill = em.create(Market, {
+      name: `O'Neill, "Best"`,
+      household: other,
+    } as never);
     const food = em.create(Category, { name: 'Food', household } as never);
     const home = em.create(Category, { name: 'Home', household } as never);
     const bread = em.create(SubCategory, {
@@ -94,7 +105,7 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
 
     const bill = (
       data: Record<string, unknown>,
-      items: Array<[SubCategory | null, number]> = [],
+      items: [SubCategory | null, number][] = [],
     ) => {
       const b = em.create(Bill, {
         household,
@@ -107,6 +118,8 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
         em.create(BillSubCategory, {
           bill: b,
           sub_category: sub,
+          // As the bill service does: the sub-category's category.
+          category: sub?.category ?? null,
           raw_name: 'item',
           product_count: 1,
           amount,
@@ -156,9 +169,15 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
       },
       [[bread, 555]],
     );
-    bill({ bill_date: '2026-03-12', amount: 777, household: other }, [
-      [bread, 777],
-    ]);
+    const otherBill = bill(
+      {
+        bill_date: '2026-03-12',
+        amount: 777,
+        household: other,
+        market: oneill,
+      },
+      [[bread, 777]],
+    );
 
     // A household mixing MDL, EUR and bills without a currency on one day.
     const mixed = em.create(Household, {
@@ -177,13 +196,15 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
     await em.flush();
     householdId = household.id;
     mixedHouseholdId = mixed.id;
+    otherHouseholdId = other.id;
+    otherBillId = otherBill.id;
     ids.march5 = march5.id;
     ids.march20 = march20.id;
     ids.april2 = april2.id;
   });
 
   afterAll(async () => {
-    await orm?.close(true);
+    await orm.close(true);
   });
 
   describe('listBills', () => {
@@ -201,14 +222,14 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
       expect(meta).toEqual({ total: 3, page: 1, limit: 20, total_pages: 1 });
 
       const march5 = data[2];
-      expect(march5.total_amount).toBe(10.5);
-      expect(march5.currency).toBe(Currency.EUR);
-      expect(march5.market).toEqual({
+      expect(march5?.total_amount).toBe(10.5);
+      expect(march5?.currency).toBe(Currency.EUR);
+      expect(march5?.market).toEqual({
         id: expect.any(String) as string,
         name: 'Lidl',
         city: 'Berlin',
       });
-      expect(data[1].market).toBeUndefined();
+      expect(defined(data[1]).market).toBeUndefined();
     });
 
     it('filters by an inclusive date range', async () => {
@@ -219,12 +240,28 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
       expect(data.map((b) => b.id)).toEqual([ids.march20, ids.march5]);
     });
 
-    // BUG (found here, not fixed in P32): knex expands the array parameter
-    // into a value list, so `m.name = ANY(?)` becomes `ANY('Lidl')` and
-    // Postgres fails with "malformed array literal" (the endpoint answers 500).
-    it.skip('filters by market name', async () => {
+    it('filters by market name', async () => {
       const { data } = await list({ market_names: ['Lidl'] });
       expect(data.map((b) => b.id)).toEqual([ids.april2, ids.march5]);
+    });
+
+    it('filters by several market names', async () => {
+      const { data, meta } = await list({ market_names: ['Lidl', 'Kaufland'] });
+      expect(data.map((b) => b.id)).toEqual([ids.april2, ids.march5]);
+      expect(meta.total).toBe(2);
+    });
+
+    it('ignores case in market names', async () => {
+      const { data, meta } = await list({ market_names: ['LIDL', 'lidl'] });
+      expect(data.map((b) => b.id)).toEqual([ids.april2, ids.march5]);
+      expect(meta.total).toBe(2);
+    });
+
+    it('takes quotes and commas in a market name', async () => {
+      const { data } = await crud.listBills(otherHouseholdId, {
+        market_names: ['Nobody', `O'Neill, "Best"`],
+      });
+      expect(data.map((b) => b.id)).toEqual([otherBillId]);
     });
 
     it('filters by currency', async () => {
@@ -257,7 +294,8 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
         Currency.EUR,
         Currency.USD,
       ]);
-      const [eur, usd] = res.by_currency;
+      const eur = defined(res.by_currency[0]);
+      const usd = defined(res.by_currency[1]);
       expect(eur.period_totals).toHaveLength(31);
       expect(usd.period_totals).toHaveLength(31);
       expect(nonZero(eur)).toEqual([{ period: '2026-03-05', total: 10.5 }]);
@@ -337,7 +375,8 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
 
     it('totals a year by month and currency', async () => {
       const res = await get({ type: 'year', year: 2026 });
-      const [eur, usd] = res.by_currency;
+      const eur = defined(res.by_currency[0]);
+      const usd = defined(res.by_currency[1]);
       expect(eur.period_totals).toHaveLength(12);
       expect(nonZero(eur)).toEqual([
         { period: '2026-03', total: 10.5 },
@@ -362,7 +401,9 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
         Currency.MDL,
         null,
       ]);
-      const [eur, mdl, none] = res.by_currency;
+      const eur = defined(res.by_currency[0]);
+      const mdl = defined(res.by_currency[1]);
+      const none = defined(res.by_currency[2]);
 
       expect(nonZero(eur)).toEqual([{ period: '2026-05-10', total: 20 }]);
       expect(nonZero(mdl)).toEqual([{ period: '2026-05-10', total: 200 }]);
@@ -391,6 +432,60 @@ describe('bill list and dashboard SQL (PostgreSQL)', () => {
       const res = await get({ type: 'month', year: 2025, month: 2 });
       expect(res.by_currency).toEqual([]);
       expect(res.bills).toEqual([]);
+    });
+  });
+  describe('listDrafts', () => {
+    let draftHouseholdId: string;
+    let draftId: string;
+    let failedId: string;
+
+    beforeAll(async () => {
+      const em: EntityManager = orm.em.fork();
+      const user = em.create(User, {
+        first_name: 'Drafts',
+        email: `bill-sql-drafts-${randomUUID()}@example.com`,
+        password: 'x',
+      } as never);
+      const household = em.create(Household, {
+        name: 'Sql drafts',
+        currency: Currency.EUR,
+        created_by: user,
+      } as never);
+      const base = { household, created_by: user, bill_date: '2026-06-01' };
+      const draft = em.create(Bill, {
+        ...base,
+        status: BillStatus.DRAFT,
+        amount: 5,
+      } as never);
+      const failed = em.create(Bill, {
+        ...base,
+        status: BillStatus.FAILED,
+        amount: 0,
+        parse_error_code: BillParseErrorCode.AI_FAILED,
+        parse_error_message: 'Model unavailable',
+      } as never);
+      await em.flush();
+      draftHouseholdId = household.id;
+      draftId = draft.id;
+      failedId = failed.id;
+    });
+
+    it('lists only drafts by default', async () => {
+      const { data } = await crud.listDrafts(draftHouseholdId, {});
+      expect(data.map((b) => b.id)).toEqual([draftId]);
+    });
+
+    it('lists only failed bills with their error for status failed', async () => {
+      const { data, meta } = await crud.listDrafts(draftHouseholdId, {
+        status: 'failed',
+      });
+      expect(data.map((b) => b.id)).toEqual([failedId]);
+      expect(data[0]).toMatchObject({
+        status: BillStatus.FAILED,
+        parse_error_code: BillParseErrorCode.AI_FAILED,
+        parse_error_message: 'Model unavailable',
+      });
+      expect(meta.total).toBe(1);
     });
   });
 });

@@ -10,7 +10,7 @@ import {
   TestUser,
 } from './utils/app';
 import { RefreshToken } from '../src/entities/refresh-token.entity';
-import type { TokenResponseDto } from '../src/modules/auth/dto/token-response.dto';
+import type { TokenResponseDto } from '../src/modules/auth';
 
 // Token format and response conventions: RFC 6749 §5.1 (no caching of token
 // responses), RFC 6750 §3 (WWW-Authenticate on 401), RFC 8725 / RFC 9068
@@ -39,18 +39,21 @@ describe('Auth token standards (e2e)', () => {
     overrides: Record<string, unknown>,
   ) => {
     const claims: Record<string, unknown> = { ...payload, ...overrides };
-    delete claims.exp;
+    delete claims['exp'];
     for (const key of Object.keys(claims)) {
       if (claims[key] === undefined) delete claims[key];
     }
     return claims;
   };
 
-  const decodeComplete = (token: string) =>
-    jwt().decode<{
-      header: Record<string, unknown>;
-      payload: Record<string, unknown>;
-    }>(token, { complete: true });
+  // Our tokens always carry `typ`; fail loudly if one does not.
+  const decodeComplete = (token: string) => {
+    const { header, payload } = jwt().decode<Record<string, unknown>>(token, {
+      complete: true,
+    });
+    if (!header.typ) throw new Error('token has no typ header');
+    return { header: { ...header, typ: header.typ }, payload };
+  };
 
   // Re-signs the claims of a real access token with the access secret,
   // overriding claims and signing options.
@@ -61,9 +64,9 @@ describe('Auth token standards (e2e)', () => {
     const tokens = await login();
     const { header, payload } = decodeComplete(tokens.access_token);
     return jwt().sign(withClaims(payload, overrides), {
-      secret: process.env.JWT_SECRET,
+      secret: process.env['JWT_SECRET'],
       expiresIn: 300,
-      header: { alg: 'HS256', typ: header.typ as string },
+      header: { alg: 'HS256', typ: header.typ },
       ...options,
     });
   }
@@ -163,8 +166,8 @@ describe('Auth token standards (e2e)', () => {
     it('name issuer and audience', async () => {
       const tokens = await login();
       const { payload } = decodeComplete(tokens.access_token);
-      expect(payload.iss).toBe(process.env.JWT_ISSUER);
-      expect(payload.aud).toBe(process.env.JWT_AUDIENCE);
+      expect(payload['iss']).toBe(process.env['JWT_ISSUER']);
+      expect(payload['aud']).toBe(process.env['JWT_AUDIENCE']);
     });
 
     it('are explicitly typed: at+jwt for access, a different typ for refresh', async () => {
@@ -232,9 +235,9 @@ describe('Auth token standards (e2e)', () => {
       const tokens = await login();
       const { header, payload } = decodeComplete(tokens.refresh_token);
       const token = jwt().sign(withClaims(payload, overrides), {
-        secret: process.env.JWT_REFRESH_SECRET,
+        secret: process.env['JWT_REFRESH_SECRET'],
         expiresIn: 300,
-        header: { alg: 'HS256', typ: header.typ as string },
+        header: { alg: 'HS256', typ: header.typ },
         ...options,
       });
       // Points the stored row at the re-signed token, so only the token
@@ -244,7 +247,7 @@ describe('Auth token standards (e2e)', () => {
         .em.fork()
         .nativeUpdate(
           RefreshToken,
-          { jti: payload.jti as string },
+          { jti: payload['jti'] as string },
           {
             token_hash: createHash('sha256').update(token).digest('hex'),
           },
@@ -268,7 +271,7 @@ describe('Auth token standards (e2e)', () => {
 
     it('rejects a refresh token signed with HS512', async () => {
       const tokens = await login();
-      const typ = decodeComplete(tokens.refresh_token).header.typ as string;
+      const typ = decodeComplete(tokens.refresh_token).header.typ;
       await refresh(
         await resignRefresh(
           {},

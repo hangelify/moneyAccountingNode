@@ -13,6 +13,7 @@ import {
   Length,
   Matches,
   ValidateIf,
+  MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
@@ -20,7 +21,11 @@ import { Currency } from '../../../types/currency.enum';
 import { MAX_MONEY_AMOUNT } from '../../../common/utils/money.util';
 import { IsCalendarDate } from '../../../common/validators/is-calendar-date';
 import { MaxDecimalPlaces } from '../../../common/validators/max-decimal-places';
-import { CreateBillItemDto, MAX_BILL_ITEMS } from './create-bill.dto';
+import {
+  CreateBillItemDto,
+  MAX_BILL_DESCRIPTION_LENGTH,
+  MAX_BILL_ITEMS,
+} from './create-bill.dto';
 import {
   MAX_FISCAL_ID_LENGTH,
   PURCHASE_TIME_PATTERN,
@@ -65,20 +70,22 @@ export class ConfirmBillItemDto extends OmitType(CreateBillItemDto, [
 
   @ApiPropertyOptional({
     format: 'uuid',
-    description: 'Omit to confirm the line without a sub-category',
+    description:
+      'Omit to confirm the line without a sub-category: under category_id, or uncategorized without one',
   })
   @IsUUID()
   @IsOptional()
-  sub_category_id?: string;
+  sub_category_id?: string | null;
 
   @ApiPropertyOptional({
     example: 'LAPTE 1L',
     description:
-      'Name as printed on the receipt. Defaults to the draft line name, else the sub-category name; required on a new line without a sub-category.',
+      'Name as printed on the receipt. Defaults to the draft line name, else the sub-category name, else the category name, else the group name; required on a new line with none of them.',
   })
   @ValidateIf(
     (o: ConfirmBillItemDto) =>
-      o.raw_name !== undefined || (!o.id && !o.sub_category_id),
+      o.raw_name !== undefined ||
+      (!o.id && !o.sub_category_id && !o.category_id && !o.group_id),
   )
   @IsString()
   @Length(1, 255)
@@ -119,8 +126,9 @@ export class ConfirmBillDto {
   @Max(MAX_MONEY_AMOUNT)
   total_amount!: number;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ maxLength: MAX_BILL_DESCRIPTION_LENGTH })
   @IsString()
+  @MaxLength(MAX_BILL_DESCRIPTION_LENGTH)
   @IsOptional()
   description?: string;
 

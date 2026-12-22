@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@mikro-orm/nestjs';
 import { EntityRepository } from '@mikro-orm/core';
 import { SubCategory } from '../../entities/sub-category.entity';
+import { Category } from '../../entities/category.entity';
 import { BillAiOrchestrator } from './bill-ai.orchestrator';
+import { numberCategories, type CategoryNumbering } from './category-numbering';
+import { toLineGroupRef } from './bill-lines';
 import type { ParsedBill } from './tasks/schemas/parsed-bill.schema';
 import type { ParsedAndCategorizedBill } from './tasks/schemas/parsed-and-categorized-bill.schema';
 import type {
@@ -20,6 +23,8 @@ export class BillPhotoService {
     private readonly orchestrator: BillAiOrchestrator,
     @InjectRepository(SubCategory)
     private readonly subCategoryRepo: EntityRepository<SubCategory>,
+    @InjectRepository(Category)
+    private readonly categoryRepo: EntityRepository<Category>,
   ) {}
 
   async parseAndCategorize(
@@ -33,15 +38,21 @@ export class BillPhotoService {
     /** False for a photo that is not a receipt or has no readable items. */
     isReceipt: boolean;
   }> {
+    // Categories without sub-categories too: the model may answer only a
+    // category when no sub-category fits (HAN-96).
+    const cats = await this.categoryRepo.find(
+      { household: { id: householdId }, deleted_at: null },
+      { populate: ['group'], orderBy: { name: 'asc' } },
+    );
     const subs = await this.subCategoryRepo.find(
       {
         deleted_at: null,
         category: { household: { id: householdId }, deleted_at: null },
       },
-      { populate: ['category'] },
+      { populate: ['category.group'] },
     );
 
-    if (subs.length === 0) {
+    if (cats.length === 0) {
       const { data, requestId } = await this.orchestrator.parseOnly(
         image,
         mediaType,
@@ -54,21 +65,19 @@ export class BillPhotoService {
       };
     }
 
-    const byId = new Map(subs.map((s) => [s.id, s]));
-    const subcategories = subs.map((s) => ({
-      id: s.id,
-      category_name: s.category.name,
-      sub_category_name: s.name,
-    }));
+    const numbering = numberCategories(cats, subs);
 
     const { data, requestId } = await this.orchestrator.parseAndCategorize(
       image,
       mediaType,
       { userId, householdId },
-      subcategories,
+      {
+        subcategories: numbering.subcategories,
+        categories: numbering.categories,
+      },
     );
     return {
-      parsed: this.fromParsedAndCategorized(data, byId),
+      parsed: this.fromParsedAndCategorized(data, numbering),
       requestId,
       isReceipt: isReceipt(data),
     };
@@ -93,6 +102,8 @@ export class BillPhotoService {
           price_per_kg: it.price_per_kg,
           final_price: it.final_price,
           sub_category: null,
+          category: null,
+          group: null,
           category_confidence: 0,
         }),
       ),
@@ -101,7 +112,7 @@ export class BillPhotoService {
 
   private fromParsedAndCategorized(
     bill: ParsedAndCategorizedBill,
-    byId: Map<string, SubCategory>,
+    { subByNumber, categoryByNumber }: CategoryNumbering,
   ): ParsedBillResponseDto {
     return {
       draft_id: '',
@@ -114,8 +125,13 @@ export class BillPhotoService {
       purchase_time: bill.purchase_time,
       items: bill.items.map((it): ParsedBillItemResponseDto => {
         const sub = it.sub_category_id
-          ? byId.get(it.sub_category_id)
+          ? subByNumber.get(it.sub_category_id)
           : undefined;
+        // A known sub-category decides the category; the model's category
+        // only stands in when there is none. Unknown numbers drop to null.
+        const category =
+          sub?.category ??
+          (it.category_id ? categoryByNumber.get(it.category_id) : undefined);
         return {
           name: it.name,
           quantity: it.quantity,
@@ -126,6 +142,9 @@ export class BillPhotoService {
           sub_category: sub
             ? { id: sub.id, name: sub.name, category_name: sub.category.name }
             : null,
+          category: category ? { id: category.id, name: category.name } : null,
+          // A draft has no manual group yet: the category's group, if live.
+          group: toLineGroupRef({ category }),
           category_confidence: it.category_confidence ?? 0,
           category_reasoning: it.category_reasoning ?? undefined,
         };

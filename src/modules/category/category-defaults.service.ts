@@ -3,9 +3,16 @@ import { EntityManager } from '@mikro-orm/core';
 import { Category } from '../../entities/category.entity';
 import { SubCategory } from '../../entities/sub-category.entity';
 import { Household } from '../../entities/household.entity';
+import { lockHouseholdLimits } from '../category-limit';
+import {
+  fillCreatedGroups,
+  seedDefaultGroups,
+  type SeededGroups,
+} from './default-groups';
 import { DEFAULT_CATEGORY_TREE } from './defaults';
 
 export interface SeedCounts {
+  groupsCreated: number;
   categoriesCreated: number;
   subCategoriesCreated: number;
 }
@@ -16,8 +23,18 @@ export class CategoryDefaultsService {
 
   constructor(private readonly em: EntityManager) {}
 
-  async seedForHousehold(householdId: string): Promise<SeedCounts> {
-    const counts = await this.em.fork().transactional(async (em) => {
+  /**
+   * Seeds in `txEm` when given (it must be inside a transaction, which then
+   * commits or rolls back the seed with the caller's writes); otherwise in a
+   * transaction of its own.
+   */
+  async seedForHousehold(
+    householdId: string,
+    txEm?: EntityManager,
+  ): Promise<SeedCounts> {
+    const run = async (em: EntityManager): Promise<SeedCounts> => {
+      // Groups, their categories and limits stay as they are meanwhile.
+      await lockHouseholdLimits(em, householdId);
       // Concurrent seeds of one household (registration, a double click)
       // run one at a time: the second one sees the first one's rows.
       await em
@@ -28,10 +45,16 @@ export class CategoryDefaultsService {
           'all',
           em.getTransactionContext(),
         );
-      return this.seed(em, householdId);
-    });
+      const groups = await seedDefaultGroups(em, householdId);
+      await fillCreatedGroups(em, householdId, groups);
+      const counts = await this.seed(em, householdId, groups);
+      return { groupsCreated: groups.created.size, ...counts };
+    };
+    const counts = txEm
+      ? await run(txEm)
+      : await this.em.fork().transactional(run);
     this.log.log(
-      `Seeded defaults for household ${householdId}: +${counts.categoriesCreated} categories, +${counts.subCategoriesCreated} subcategories`,
+      `Seeded defaults for household ${householdId}: +${String(counts.groupsCreated)} groups, +${counts.categoriesCreated} categories, +${counts.subCategoriesCreated} subcategories`,
     );
     return counts;
   }
@@ -40,7 +63,8 @@ export class CategoryDefaultsService {
   private async seed(
     em: EntityManager,
     householdId: string,
-  ): Promise<SeedCounts> {
+    groups: SeededGroups,
+  ): Promise<Omit<SeedCounts, 'groupsCreated'>> {
     const existingCats = await em.find(
       Category,
       { household: { id: householdId }, deleted_at: null },
@@ -59,6 +83,7 @@ export class CategoryDefaultsService {
         const category = em.create(Category, {
           name: node.name,
           household: em.getReference(Household, householdId),
+          group: groups.byKey.get(node.group) ?? null,
           created_at: new Date(),
           updated_at: new Date(),
         });

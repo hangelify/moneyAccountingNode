@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { CategoryGroupRefDto } from '../../category-group';
 
 /**
  * Base DTO for category responses (without sub-categories)
@@ -22,6 +23,13 @@ export class CategoryBaseResponseDto {
     example: 'Expenses related to food and dining',
   })
   description?: string;
+
+  @ApiProperty({
+    description: 'Group of the category; null when it is in none',
+    type: CategoryGroupRefDto,
+    nullable: true,
+  })
+  group!: CategoryGroupRefDto | null;
 
   @ApiProperty({
     description: 'Category creation date',

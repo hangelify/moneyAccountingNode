@@ -11,6 +11,12 @@ import {
   ApiPayloadTooLargeResponse,
   ApiUnsupportedMediaTypeResponse,
   ApiResponse,
+  ApiAcceptedResponse,
+  ApiNotFoundResponse,
+  ApiConflictResponse,
+  ApiProduces,
+  ApiExtraModels,
+  getSchemaPath,
 } from '@nestjs/swagger';
 import {
   AiErrorResponseDto,
@@ -24,7 +30,21 @@ import {
 import { BillDashboardResponseDto } from './bill-dashboard.dto';
 import { SpendingBreakdownResponseDto } from './spending-breakdown.dto';
 import { BillListResponseDto } from './bill-list-response.dto';
+import { BillsByCategoryResponseDto } from './bills-by-category-response.dto';
+import { BillsByGroupResponseDto } from './bills-by-group-response.dto';
+import { BillsOutsideLimitsResponseDto } from './bills-outside-limits-response.dto';
 import { DuplicateSuggestionsResponseDto } from './bill-duplicates.dto';
+import { BillBatchResponseDto } from '../batch/dto/bill-batch-response.dto';
+import {
+  ManualBatchErrorResponseDto,
+  ManualBatchResponseDto,
+  ValidationErrorResponseDto,
+} from './manual-batch-response.dto';
+import {
+  MoveBillsConflictResponseDto,
+  MoveBillsNotFoundResponseDto,
+  MoveBillsResponseDto,
+} from './move-bills.dto';
 
 export function ApiParsePhotoResponses(): MethodDecorator & ClassDecorator {
   return applyDecorators(
@@ -113,6 +133,82 @@ export const ApiCreateBillResponses = () =>
     ApiResponse({ status: 401, description: 'Unauthorized' }),
   );
 
+export const ApiManualBatchResponses = () =>
+  applyDecorators(
+    ApiResponse({
+      status: 201,
+      type: ManualBatchResponseDto,
+      description: 'Every row saved as a confirmed bill, in row order',
+    }),
+    ApiResponse({
+      status: 200,
+      type: ManualBatchResponseDto,
+      description:
+        'client_batch_id was used before: the bills that submit saved, deleted ones included; nothing new is saved',
+    }),
+    ApiExtraModels(ManualBatchErrorResponseDto, ValidationErrorResponseDto),
+    ApiBadRequestResponse({
+      description:
+        'Nothing is saved. A body that fails validation answers with message: string[], each naming its row as rows.N.field. Rows naming a category, sub-category or market the household does not have answer with errors[], one entry per bad row',
+      schema: {
+        oneOf: [
+          { $ref: getSchemaPath(ValidationErrorResponseDto) },
+          { $ref: getSchemaPath(ManualBatchErrorResponseDto) },
+        ],
+      },
+    }),
+    ApiUnauthorizedResponse({ description: 'Unauthorized' }),
+    ApiForbiddenResponse({ description: 'Not a member of the household' }),
+    ApiTooManyRequestsResponse({
+      description: 'More than 20 batches a minute',
+    }),
+  );
+
+export const ApiMoveBillsResponses = (): MethodDecorator & ClassDecorator =>
+  applyDecorators(
+    ApiOkResponse({
+      type: MoveBillsResponseDto,
+      description:
+        'Bills moved; bills already in the target are flagged already_moved',
+    }),
+    ApiExtraModels(ValidationErrorResponseDto),
+    ApiBadRequestResponse({
+      description:
+        'Either the body fails validation (no bill_ids, more than 100, a non-UUID id): a ValidationErrorResponseDto with message as a list; or the target equals the household in the path: message is the single string "Target household is the source household"',
+      schema: {
+        oneOf: [
+          { $ref: getSchemaPath(ValidationErrorResponseDto) },
+          {
+            type: 'object',
+            properties: {
+              statusCode: { type: 'number', example: 400 },
+              message: {
+                type: 'string',
+                example: 'Target household is the source household',
+              },
+              error: { type: 'string', example: 'Bad Request' },
+            },
+          },
+        ],
+      },
+    }),
+    ApiUnauthorizedResponse({ description: 'Unauthorized' }),
+    ApiForbiddenResponse({
+      description:
+        'Not a member of the household in the path or of the target household, or the target household does not exist',
+    }),
+    ApiNotFoundResponse({
+      type: MoveBillsNotFoundResponseDto,
+      description:
+        'Some bill ids are live in neither the household in the path nor the target; bill_ids lists them. Nothing is moved',
+    }),
+    ApiConflictResponse({
+      type: MoveBillsConflictResponseDto,
+      description:
+        'Nothing is moved. conflicts[].reason is one of: status_not_movable, has_duplicates, draft_image_conflict, client_batch_conflict',
+    }),
+  );
+
 export const ApiListBillsResponses = () =>
   applyDecorators(
     ApiResponse({
@@ -125,6 +221,77 @@ export const ApiListBillsResponses = () =>
       description: 'Invalid filter parameters or date_from is after date_to',
     }),
     ApiResponse({ status: 401, description: 'Unauthorized' }),
+  );
+
+export const ApiBillsByCategoryResponses = (): ReturnType<
+  typeof applyDecorators
+> =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      type: BillsByCategoryResponseDto,
+      description:
+        "Paginated bills with a line in the category, each with the category's contribution, and the category total over every page",
+    }),
+    ApiResponse({
+      status: 400,
+      description:
+        'categoryId is not a UUID, invalid filter parameters, date without period_type, or date_from is after date_to',
+    }),
+    ApiResponse({ status: 401, description: 'Unauthorized' }),
+    ApiResponse({
+      status: 404,
+      description: 'The category is not in this household',
+    }),
+  );
+
+export const ApiBillsByGroupResponses = (): ReturnType<
+  typeof applyDecorators
+> =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      type: BillsByGroupResponseDto,
+      description:
+        "Paginated bills of the period with a line counting against the group's limit, each with that contribution, and the total over every page",
+    }),
+    ApiResponse({
+      status: 400,
+      description:
+        "groupId is not a UUID, period_type missing or invalid, category_id neither a UUID nor 'none', invalid date or filter parameters, or date_from is after date_to",
+    }),
+    ApiResponse({ status: 401, description: 'Unauthorized' }),
+    ApiResponse({
+      status: 403,
+      description: 'Not a member of the household',
+    }),
+    ApiResponse({
+      status: 404,
+      description:
+        'The group is not in this household or is deleted, or the category is not in this household',
+    }),
+  );
+
+export const ApiBillsOutsideLimitsResponses = (): ReturnType<
+  typeof applyDecorators
+> =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      type: BillsOutsideLimitsResponseDto,
+      description:
+        'Paginated bills of the period with a line outside limits, each with that contribution, and the total over every page',
+    }),
+    ApiResponse({
+      status: 400,
+      description:
+        'period_type missing or invalid, invalid date or filter parameters, or date_from is after date_to',
+    }),
+    ApiResponse({ status: 401, description: 'Unauthorized' }),
+    ApiResponse({
+      status: 403,
+      description: 'Not a member of the household',
+    }),
   );
 
 export const ApiGetBillResponses = () =>
@@ -237,7 +404,8 @@ export const ApiMarkDuplicateResponses = () =>
     ApiResponse({ status: 401, description: 'Unauthorized' }),
   );
 
-export const ApiUnmarkDuplicateResponses = () =>
+export const ApiUnmarkDuplicateResponses = (): MethodDecorator &
+  ClassDecorator =>
   applyDecorators(
     ApiResponse({
       status: 200,
@@ -249,7 +417,8 @@ export const ApiUnmarkDuplicateResponses = () =>
     ApiResponse({ status: 401, description: 'Unauthorized' }),
   );
 
-export const ApiDuplicateSuggestionsResponses = () =>
+export const ApiDuplicateSuggestionsResponses = (): MethodDecorator &
+  ClassDecorator =>
   applyDecorators(
     ApiResponse({
       status: 200,
@@ -263,7 +432,8 @@ export const ApiDuplicateSuggestionsResponses = () =>
     ApiResponse({ status: 401, description: 'Unauthorized' }),
   );
 
-export const ApiDismissDuplicateResponses = () =>
+export const ApiDismissDuplicateResponses = (): MethodDecorator &
+  ClassDecorator =>
   applyDecorators(
     ApiResponse({
       status: 204,
@@ -288,7 +458,8 @@ export const ApiDashboardResponses = () =>
     ApiResponse({ status: 401, description: 'Unauthorized' }),
   );
 
-export const ApiSpendingBreakdownResponses = () =>
+export const ApiSpendingBreakdownResponses = (): MethodDecorator &
+  ClassDecorator =>
   applyDecorators(
     ApiResponse({
       status: 200,
@@ -310,4 +481,135 @@ export const ApiSpendingBreakdownResponses = () =>
       status: 403,
       description: 'The user is not a member of the household',
     }),
+  );
+
+const BATCH_DISABLED =
+  'Batch photo parsing is disabled (BILL_BATCH_ENABLED=false).';
+
+/** Errors shared by parse-photos and retry; every body is AiErrorResponseDto. */
+const batchAiErrors = (
+  limits: string,
+  unavailable: Parameters<typeof ApiServiceUnavailableResponse>[0] = {
+    type: AiErrorResponseDto,
+    description: BATCH_DISABLED,
+  },
+) => [
+  ApiUnauthorizedResponse({
+    type: AiErrorResponseDto,
+    description: 'Missing or invalid JWT.',
+  }),
+  ApiForbiddenResponse({
+    type: AiErrorResponseDto,
+    description: 'The user is not a member of the household.',
+  }),
+  ApiTooManyRequestsResponse({
+    type: AiErrorResponseDto,
+    headers: {
+      'Retry-After': {
+        description: 'Seconds to wait; absent for the daily AI budget',
+        schema: { type: 'integer' },
+      },
+    },
+    description: limits,
+  }),
+  ApiServiceUnavailableResponse(unavailable),
+];
+
+export const ApiParsePhotosResponses = () =>
+  applyDecorators(
+    ApiAcceptedResponse({
+      type: BillBatchResponseDto,
+      description:
+        'Every photo is stored and queued; results arrive on GET bills/events ' +
+        'and in GET bill-batches/:id. Each item becomes a draft or a failed bill.',
+    }),
+    ApiBadRequestResponse({
+      type: AiErrorResponseDto,
+      description:
+        'No image, more than 20 files, extra fields, or a photo that could not ' +
+        'be read ("File <0-based index>: ..."). Nothing is stored or queued.',
+    }),
+    ApiPayloadTooLargeResponse({
+      type: AiErrorResponseDto,
+      description: 'A file exceeds 10 MB.',
+    }),
+    ApiUnsupportedMediaTypeResponse({
+      type: AiErrorResponseDto,
+      description:
+        'A file is not a JPEG, PNG or WebP image ("File <0-based index>: ..."); the client-sent Content-Type is ignored.',
+    }),
+    ...batchAiErrors(
+      'Per-user AI limit (per minute, or per 24 h counting every photo) or daily AI budget exceeded.',
+      {
+        type: AiErrorResponseDto,
+        headers: {
+          'Retry-After': {
+            description:
+              'Seconds to wait; set (5) only when the server is busy',
+            schema: { type: 'integer' },
+          },
+        },
+        description:
+          `${BATCH_DISABLED} Or too many batch uploads are in progress on ` +
+          'this server (BILL_BATCH_MAX_CONCURRENT_UPLOADS); nothing was read ' +
+          'or counted, retry after Retry-After seconds.',
+      },
+    ),
+  );
+
+export const ApiBillBatchResponses = () =>
+  applyDecorators(
+    ApiOkResponse({
+      type: BillBatchResponseDto,
+      description: 'The batch and the state of each photo, in upload order.',
+    }),
+    ApiBadRequestResponse({ description: 'The id is not a UUID.' }),
+    ApiUnauthorizedResponse({ description: 'Unauthorized' }),
+    ApiForbiddenResponse({
+      description: 'The user is not a member of the household',
+    }),
+    ApiNotFoundResponse({ description: 'No such batch in the household' }),
+    ApiServiceUnavailableResponse({ description: BATCH_DISABLED }),
+  );
+
+export const ApiRetryBillResponses = () =>
+  applyDecorators(
+    ApiAcceptedResponse({
+      type: BillBatchResponseDto,
+      description:
+        'The photo of the failed bill is queued again in a new one-item batch; the failed bill is deleted.',
+    }),
+    ApiBadRequestResponse({
+      type: AiErrorResponseDto,
+      description: 'The id is not a UUID.',
+    }),
+    ApiNotFoundResponse({
+      type: AiErrorResponseDto,
+      description: 'No such bill in the household.',
+    }),
+    ApiConflictResponse({
+      type: AiErrorResponseDto,
+      description: 'The bill is not a failed bill with a stored photo.',
+    }),
+    ...batchAiErrors('Per-user AI limit or daily AI budget exceeded.'),
+  );
+
+export const ApiBillEventsResponses = () =>
+  applyDecorators(
+    ApiProduces('text/event-stream'),
+    ApiOkResponse({
+      description:
+        "Server-sent events of the household's photo batches: item.processing, " +
+        'item.done, item.failed (data as the batch items, plus batch_id and ' +
+        'created_by_user_id) and batch.completed ({ batch_id, total, done, failed, ' +
+        'created_by_user_id }). A `ping` event with empty data is sent every 25 s ' +
+        'to keep proxies from closing the connection; clients ignore it. The ' +
+        'stream ends when the access token expires; reconnect with a fresh token.',
+      content: { 'text/event-stream': { schema: { type: 'string' } } },
+    }),
+    ApiUnauthorizedResponse({ description: 'Unauthorized' }),
+    ApiForbiddenResponse({
+      description: 'The user is not a member of the household',
+    }),
+    ApiServiceUnavailableResponse({ description: BATCH_DISABLED }),
   );

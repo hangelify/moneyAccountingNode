@@ -1,7 +1,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { createTestApp, resetThrottling } from './utils/app';
-import { TokenResponseDto } from '../src/modules/auth/dto/token-response.dto';
+import { TokenResponseDto } from '../src/modules/auth';
 import { MikroORM } from '@mikro-orm/core';
 
 describe('Auth Registration (e2e)', () => {
@@ -60,11 +60,11 @@ describe('Auth Registration (e2e)', () => {
       .get('/households')
       .set('Authorization', `Bearer ${body.access_token}`)
       .expect(403)
-      .expect((res) =>
+      .expect((res) => {
         expect((res.body as { error: string }).error).toBe(
           'email_not_verified',
-        ),
-      );
+        );
+      });
   });
 
   it('rejects a second registration with the same email', async () => {

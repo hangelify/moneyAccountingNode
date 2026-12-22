@@ -5,7 +5,7 @@ import {
   HttpException,
   Logger,
 } from '@nestjs/common';
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import { aiErrorBody } from './ai-error-body';
 
 /**
@@ -39,8 +39,8 @@ export class AiHttpExceptionFilter implements ExceptionFilter<HttpException> {
       ...fields,
       ...aiErrorBody(
         status,
-        messageOf(fields.message, exception.message),
-        typeof fields.request_id === 'string' ? fields.request_id : null,
+        messageOf(fields['message'], exception.message),
+        typeof fields['request_id'] === 'string' ? fields['request_id'] : null,
       ),
     });
   }

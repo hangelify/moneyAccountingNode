@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/unbound-method */
 import {
   NotFoundException,
   BadRequestException,
@@ -6,10 +5,11 @@ import {
   Logger,
 } from '@nestjs/common';
 import { EntityManager, EntityRepository } from '@mikro-orm/core';
+import { MarketService } from '../market';
 import { BillCrudService } from './bill-crud.service';
 import { BillDuplicatesService } from './bill-duplicates.service';
 import type { BillConversionService } from './household-conversion';
-import type { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
+import type { ExchangeRateService } from '../exchange-rate';
 import { Bill } from '../../entities/bill.entity';
 import { BillSubCategory } from '../../entities/bill-sub-category.entity';
 import { todayIsoDate } from '../../common/utils/calendar-date';
@@ -20,6 +20,7 @@ import { CreateBillDto } from './dto/create-bill.dto';
 import { ConfirmBillDto } from './dto/confirm-bill.dto';
 import { ParsedBillResponseDto } from './dto/parsed-bill-response.dto';
 import { Currency } from '../../types/currency.enum';
+import { defined } from '../../common/testing/defined';
 
 function makeRow(
   overrides: Partial<{
@@ -57,13 +58,14 @@ function makeService() {
     findOne: jest.fn(),
   } as unknown as EntityRepository<Market>;
   const subCategoryRepo = {
-    find: jest.fn(),
+    find: jest.fn().mockResolvedValue([]),
   } as unknown as EntityRepository<SubCategory>;
-  const mockExecute = jest.fn();
+  const mockExecute = jest.fn<Promise<unknown>, [string, unknown[]]>();
   const em = {
     persist: jest.fn().mockReturnThis(),
     flush: jest.fn().mockResolvedValue(undefined),
     find: jest.fn().mockResolvedValue([]),
+    populate: jest.fn().mockResolvedValue([]),
     findOne: jest.fn(),
     remove: jest.fn().mockReturnThis(),
     getReference: jest.fn().mockReturnValue({}),
@@ -77,9 +79,14 @@ function makeService() {
     probeOf: jest.fn().mockReturnValue({}),
     originalOf: jest.fn(),
     promoteAfterDelete: jest.fn().mockResolvedValue(undefined),
+    // The real rule over the mocked look-up, so its failure handling is kept.
+    candidatesForBill: BillDuplicatesService.prototype.candidatesForBill,
+    log: new Logger('BillDuplicatesService'),
   };
+  const markets = { findOrCreate: jest.fn() };
   return {
     duplicates,
+    markets,
     service: new BillCrudService(
       billRepo,
       marketRepo,
@@ -90,6 +97,7 @@ function makeService() {
         forBills: jest.fn().mockResolvedValue(new Map()),
       } as unknown as BillConversionService,
       duplicates as unknown as BillDuplicatesService,
+      markets as unknown as MarketService,
     ),
     billRepo,
     marketRepo,
@@ -200,15 +208,13 @@ describe('BillCrudService', () => {
       const result = await service.listBills(householdId, {});
 
       expect(result.data).toHaveLength(1);
-      expect(result.data[0].id).toBe('bill-1');
-      expect(result.data[0].total_amount).toBe(52.3);
-      expect(result.data[0].market?.name).toBe('Lidl');
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const countSql: string = mockExecute.mock.calls[0][0] as string;
+      expect(result.data[0]?.id).toBe('bill-1');
+      expect(result.data[0]?.total_amount).toBe(52.3);
+      expect(result.data[0]?.market?.name).toBe('Lidl');
+      const countSql: string = defined(mockExecute.mock.calls[0])[0];
       expect(countSql).toContain('b.household_id = ?');
       expect(countSql).toContain("b.status     = 'confirmed'");
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const dataSql: string = mockExecute.mock.calls[1][0] as string;
+      const dataSql: string = defined(mockExecute.mock.calls[1])[0];
       expect(dataSql).toContain('ORDER  BY b.bill_date DESC');
     });
 
@@ -222,8 +228,8 @@ describe('BillCrudService', () => {
 
       const result = await service.listBills(householdId, {});
 
-      expect(result.data[0].id).toBe('bill-new');
-      expect(result.data[1].id).toBe('bill-old');
+      expect(result.data[0]?.id).toBe('bill-new');
+      expect(result.data[1]?.id).toBe('bill-old');
     });
 
     it('appends date_from condition when provided', async () => {
@@ -236,7 +242,7 @@ describe('BillCrudService', () => {
         date_from: '2026-03-01',
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
       expect(sql).toContain('b.bill_date >= ?');
       expect(params).toContain('2026-03-01');
     });
@@ -251,7 +257,7 @@ describe('BillCrudService', () => {
         date_to: '2026-03-31',
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
       expect(sql).toContain('b.bill_date <= ?');
       expect(params).toContain('2026-03-31');
     });
@@ -267,7 +273,7 @@ describe('BillCrudService', () => {
         date_to: '2026-03-31',
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
       expect(sql).toContain('b.bill_date >= ?');
       expect(sql).toContain('b.bill_date <= ?');
       expect(params).toContain('2026-03-01');
@@ -284,9 +290,9 @@ describe('BillCrudService', () => {
         market_names: ['Lidl'],
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
-      expect(sql).toContain('m.name = ANY(?)');
-      expect(params).toContainEqual(['Lidl']);
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
+      expect(sql).toContain('lower(m.name) IN (lower(?))');
+      expect(params).toContain('Lidl');
     });
 
     it('appends market_names condition (multiple values)', async () => {
@@ -299,9 +305,9 @@ describe('BillCrudService', () => {
         market_names: ['Lidl', 'Kaufland'],
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
-      expect(sql).toContain('m.name = ANY(?)');
-      expect(params).toContainEqual(['Lidl', 'Kaufland']);
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
+      expect(sql).toContain('lower(m.name) IN (lower(?), lower(?))');
+      expect(params).toEqual(expect.arrayContaining(['Lidl', 'Kaufland']));
     });
 
     it('appends currency condition when provided', async () => {
@@ -314,7 +320,7 @@ describe('BillCrudService', () => {
         currency: Currency.EUR,
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
       expect(sql).toContain('b.currency = ?');
       expect(params).toContain('EUR');
     });
@@ -329,7 +335,7 @@ describe('BillCrudService', () => {
         amount_range: ['gt_100'],
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
       expect(sql).toContain('b.amount > ?');
       expect(params).toContain(100);
     });
@@ -344,7 +350,7 @@ describe('BillCrudService', () => {
         amount_range: ['lt_500'],
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
       expect(sql).toContain('b.amount < ?');
       expect(params).toContain(500);
     });
@@ -359,7 +365,7 @@ describe('BillCrudService', () => {
         amount_range: ['gt_100', 'lt_500'],
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
       expect(sql).toContain('b.amount > ?');
       expect(sql).toContain('b.amount < ?');
       expect(params).toContain(100);
@@ -377,7 +383,7 @@ describe('BillCrudService', () => {
         amount_range: ['gt_100'],
       });
 
-      const [sql, params] = mockExecute.mock.calls[0] as [string, unknown[]];
+      const [sql, params] = defined(mockExecute.mock.calls[0]);
       expect(sql).toContain('b.currency = ?');
       expect(sql).toContain('b.amount > ?');
       expect(params).toContain('EUR');
@@ -394,7 +400,7 @@ describe('BillCrudService', () => {
 
       const result = await service.listBills(householdId, {});
 
-      expect(result.data[0].market).toBeUndefined();
+      expect(defined(result.data[0]).market).toBeUndefined();
     });
 
     it('throws BadRequestException when date_from is after date_to', async () => {
@@ -432,10 +438,8 @@ describe('BillCrudService', () => {
 
       await service.listBills(householdId, {});
 
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const dataSql: string = mockExecute.mock.calls[1][0] as string;
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const dataParams = mockExecute.mock.calls[1][1] as unknown[];
+      const dataSql: string = defined(mockExecute.mock.calls[1])[0];
+      const dataParams = defined(mockExecute.mock.calls[1])[1];
       expect(dataSql).toContain('LIMIT  ?');
       expect(dataSql).toContain('OFFSET ?');
       expect(dataParams).toContain(20); // limit
@@ -453,8 +457,7 @@ describe('BillCrudService', () => {
         limit: 10,
       });
 
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const dataParams = mockExecute.mock.calls[1][1] as unknown[];
+      const dataParams = defined(mockExecute.mock.calls[1])[1];
       expect(dataParams).toContain(10); // limit
       expect(dataParams).toContain(20); // offset = (3-1)*10
     });
@@ -497,10 +500,8 @@ describe('BillCrudService', () => {
         currency: Currency.EUR,
       });
 
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const countSql: string = mockExecute.mock.calls[0][0] as string;
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const countParams = mockExecute.mock.calls[0][1] as unknown[];
+      const countSql: string = defined(mockExecute.mock.calls[0])[0];
+      const countParams = defined(mockExecute.mock.calls[0])[1];
       expect(countSql).toContain('COUNT(*)');
       expect(countParams).toContain('EUR');
     });
@@ -624,6 +625,7 @@ describe('BillCrudService', () => {
       const { service, subCategoryRepo, em } = makeService();
       const bill = {
         id: billId,
+        household: { id: householdId },
         status: BillStatus.DRAFT,
         amount: 9.99,
         bill_date: '2026-05-19',
@@ -663,6 +665,7 @@ describe('BillCrudService', () => {
       const { service, em, duplicates } = makeService();
       const bill = {
         id: billId,
+        household: { id: householdId },
         status: BillStatus.DRAFT,
         amount: 9.99,
         bill_date: '2026-05-19',
@@ -742,6 +745,8 @@ describe('BillCrudService', () => {
             price_per_kg: null,
             final_price: 28.2,
             sub_category: null,
+            category: null,
+            group: null,
             category_confidence: 0.34,
             category_reasoning: undefined,
           },
@@ -753,16 +758,20 @@ describe('BillCrudService', () => {
       const calls = (em.persist as jest.Mock).mock.calls as [unknown][];
       // bill + 1 BillSubCategory for the uncategorized item
       expect(calls).toHaveLength(2);
-      const bsc = calls[1][0] as BillSubCategory;
+      const bsc = defined(calls[1])[0] as BillSubCategory;
       expect(bsc.raw_name).toBe('Paine Pumpern');
       expect(bsc.unit).toBe('piece');
-      expect(bsc.sub_category).toBeUndefined();
+      expect(bsc.sub_category).toBeNull();
+      expect(bsc.category).toBeNull();
       expect(bsc.category_confidence).toBeCloseTo(0.34);
       expect(bsc.amount).toBeCloseTo(28.2);
     });
 
     it('sets all new fields for categorized items', async () => {
-      const { service, em } = makeService();
+      const { service, em, subCategoryRepo } = makeService();
+      const meat = { id: 'cat-meat', name: 'Meat & Fish' };
+      const sausages = { id: 'scat-1', name: 'sausages', category: meat };
+      (subCategoryRepo.find as jest.Mock).mockResolvedValue([sausages]);
       const parsed: ParsedBillResponseDto = {
         draft_id: '',
         market_name: null,
@@ -785,6 +794,8 @@ describe('BillCrudService', () => {
               name: 'sausages',
               category_name: 'Meat & Fish',
             },
+            category: null,
+            group: null,
             category_confidence: 0.95,
             category_reasoning: '"Carnaciori" are sausages.',
           },
@@ -795,17 +806,93 @@ describe('BillCrudService', () => {
 
       const calls = (em.persist as jest.Mock).mock.calls as [unknown][];
       expect(calls).toHaveLength(2);
-      const bsc = calls[1][0] as BillSubCategory;
+      const bsc = defined(calls[1])[0] as BillSubCategory;
       expect(bsc.raw_name).toBe('Carnaciori Ki');
       expect(bsc.unit).toBe('kg');
       expect(bsc.price_per_unit).toBeCloseTo(164.3);
       expect(bsc.category_confidence).toBeCloseTo(0.95);
       expect(bsc.category_reasoning).toBe('"Carnaciori" are sausages.');
       expect(bsc.product_weight).toBeCloseTo(0.539);
+      expect(bsc.sub_category).toBe(sausages);
+      expect(bsc.category).toBe(meat);
+    });
+
+    it('looks up the picked sub-categories in the household, deleted ones included', async () => {
+      const { service, subCategoryRepo } = makeService();
+      const line = (id: string) => ({
+        name: id,
+        quantity: 1,
+        unit: null,
+        weight_kg: null,
+        price_per_kg: null,
+        final_price: 1,
+        sub_category: { id, name: id, category_name: 'x' },
+        category: null,
+        group: null,
+        category_confidence: 0.9,
+      });
+
+      await service.createDraftFromParsed(householdId, userId, {
+        draft_id: '',
+        market_name: null,
+        bill_date: null,
+        currency: null,
+        total_amount: 2,
+        fiscal_register_id: null,
+        fiscal_receipt_number: null,
+        purchase_time: null,
+        items: [line('a'), line('b'), line('a')],
+      });
+
+      expect(subCategoryRepo.find as jest.Mock).toHaveBeenCalledTimes(1);
+      expect(subCategoryRepo.find as jest.Mock).toHaveBeenCalledWith(
+        {
+          id: { $in: ['a', 'b'] },
+          category: { household: { id: householdId } },
+        },
+        { populate: ['category'] },
+      );
+    });
+
+    it('saves a line whose sub-category is not the household’s without one', async () => {
+      const { service, em } = makeService();
+
+      await service.createDraftFromParsed(householdId, userId, {
+        draft_id: '',
+        market_name: null,
+        bill_date: null,
+        currency: null,
+        total_amount: 1,
+        fiscal_register_id: null,
+        fiscal_receipt_number: null,
+        purchase_time: null,
+        items: [
+          {
+            name: 'foreign',
+            quantity: 1,
+            unit: null,
+            weight_kg: null,
+            price_per_kg: null,
+            final_price: 1,
+            sub_category: { id: 'foreign-id', name: 'x', category_name: 'x' },
+            category: null,
+            group: null,
+            category_confidence: 0.9,
+          },
+        ],
+      });
+
+      const calls = (em.persist as jest.Mock).mock.calls as [unknown][];
+      const bsc = defined(calls[1])[0] as BillSubCategory;
+      expect(bsc.sub_category).toBeNull();
+      expect(bsc.category).toBeNull();
     });
 
     it('keeps items of one sub_category as separate rows with their own names', async () => {
-      const { service, em } = makeService();
+      const { service, em, subCategoryRepo } = makeService();
+      (subCategoryRepo.find as jest.Mock).mockResolvedValue([
+        { id: 'milk-id', name: 'milk', category: { id: 'dairy-id' } },
+      ]);
       const line = (name: string, final_price: number) => ({
         name,
         quantity: 1,
@@ -814,6 +901,8 @@ describe('BillCrudService', () => {
         price_per_kg: null,
         final_price,
         sub_category: { id: 'milk-id', name: 'milk', category_name: 'Dairy' },
+        category: null,
+        group: null,
         category_confidence: 0.96,
         category_reasoning: 'milk',
       });
@@ -841,7 +930,11 @@ describe('BillCrudService', () => {
     });
 
     it('handles a mix of categorized and uncategorized items producing separate rows', async () => {
-      const { service, em } = makeService();
+      const { service, em, subCategoryRepo } = makeService();
+      const dairy = { id: 'dairy-id', name: 'Dairy' };
+      (subCategoryRepo.find as jest.Mock).mockResolvedValue([
+        { id: 'milk-id', name: 'milk', category: dairy },
+      ]);
       const parsed: ParsedBillResponseDto = {
         draft_id: '',
         market_name: null,
@@ -864,6 +957,8 @@ describe('BillCrudService', () => {
               name: 'milk',
               category_name: 'Dairy',
             },
+            category: null,
+            group: null,
             category_confidence: 0.96,
             category_reasoning: 'milk',
           },
@@ -875,6 +970,8 @@ describe('BillCrudService', () => {
             price_per_kg: null,
             final_price: 72.5,
             sub_category: null,
+            category: null,
+            group: null,
             category_confidence: 0.1,
             category_reasoning: undefined,
           },
@@ -886,12 +983,14 @@ describe('BillCrudService', () => {
       const calls = (em.persist as jest.Mock).mock.calls as [unknown][];
       // bill + 1 categorized BSC + 1 uncategorized BSC = 3 persist calls
       expect(calls).toHaveLength(3);
-      const bsc1 = calls[1][0] as BillSubCategory;
-      const bsc2 = calls[2][0] as BillSubCategory;
+      const bsc1 = defined(calls[1])[0] as BillSubCategory;
+      const bsc2 = defined(calls[2])[0] as BillSubCategory;
       expect(bsc1.raw_name).toBe('Lapte 1L');
-      expect(bsc1.sub_category).toBeDefined();
+      expect(bsc1.sub_category?.id).toBe('milk-id');
+      expect(bsc1.category).toBe(dairy);
       expect(bsc2.raw_name).toBe('Unknown item');
-      expect(bsc2.sub_category).toBeUndefined();
+      expect(bsc2.sub_category).toBeNull();
+      expect(bsc2.category).toBeNull();
     });
 
     // The DTO normally comes out of the zod schema; these guard the DB
@@ -905,6 +1004,8 @@ describe('BillCrudService', () => {
         price_per_kg: null,
         final_price: 1.2,
         sub_category: null,
+        category: null,
+        group: null,
         category_confidence: 0.5,
       };
       const base: ParsedBillResponseDto = {
@@ -924,7 +1025,7 @@ describe('BillCrudService', () => {
         await service.createDraftFromParsed(householdId, userId, parsed);
         const calls = (em.persist as jest.Mock).mock.calls as [unknown][];
         return {
-          bill: calls[0][0] as Bill,
+          bill: defined(calls[0])[0] as Bill,
           bsc: calls[1]?.[0] as BillSubCategory | undefined,
         };
       }

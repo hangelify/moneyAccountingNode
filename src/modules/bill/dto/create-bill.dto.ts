@@ -6,7 +6,6 @@ import {
   IsOptional,
   IsInt,
   IsPositive,
-  NotEquals,
   IsArray,
   ArrayMinSize,
   ArrayMaxSize,
@@ -15,6 +14,9 @@ import {
   Max,
   Length,
   Matches,
+  MaxLength,
+  ValidateIf,
+  IsDefined,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -29,11 +31,44 @@ import {
 } from '../tasks/schemas/parsed-bill.schema';
 
 export const MAX_BILL_ITEMS = 200;
+export const MAX_BILL_DESCRIPTION_LENGTH = 1000;
 
 export class CreateBillItemDto {
-  @ApiProperty({ format: 'uuid' })
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Send sub_category_id, category_id, group_id or a combination',
+  })
+  // Required, with a "must be defined" error, when the line names neither a
+  // category nor a group.
+  @ValidateIf(
+    (o: CreateBillItemDto) =>
+      o.sub_category_id != null ||
+      (o.category_id == null && o.group_id == null),
+  )
+  @IsDefined({
+    message: 'Send sub_category_id, category_id, group_id or a combination',
+  })
   @IsUUID()
-  sub_category_id!: string;
+  sub_category_id?: string | null;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      "The line's category, for a line without a sub-category; with a sub_category_id, it must be the sub-category's category",
+  })
+  @IsUUID()
+  @IsOptional()
+  category_id?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      "Manual group of the line (HAN-201); without one the line is in its category's group. On a line with id: omitted keeps its manual group, null resets it to the category's group",
+  })
+  @IsUUID()
+  @IsOptional()
+  group_id?: string | null;
 
   @ApiProperty({ example: 1 })
   @IsInt()
@@ -43,11 +78,10 @@ export class CreateBillItemDto {
   @ApiProperty({
     example: 8.99,
     description:
-      'Amount paid for the item after discounts; negative for a sales or discount line. The items of a bill add up to its total_amount',
+      'Amount paid for the item after discounts; 0 for a free line or a part of a set, negative for a sales or discount line. The items of a bill add up to its total_amount',
   })
   @IsNumber()
   @MaxDecimalPlaces(2)
-  @NotEquals(0)
   @Min(-MAX_MONEY_AMOUNT)
   @Max(MAX_MONEY_AMOUNT)
   amount!: number;
@@ -83,8 +117,9 @@ export class CreateBillDto {
   @Max(MAX_MONEY_AMOUNT)
   total_amount!: number;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ maxLength: MAX_BILL_DESCRIPTION_LENGTH })
   @IsString()
+  @MaxLength(MAX_BILL_DESCRIPTION_LENGTH)
   @IsOptional()
   description?: string;
 

@@ -62,16 +62,18 @@ describe('AiGatewayBootstrapper (boot-time capability check)', () => {
     ];
     const discovery = makeDiscovery([new VisionTask(), new TextTask()]);
     const bootstrapper = new AiGatewayBootstrapper(discovery, providers, true);
-    expect(() => bootstrapper.onApplicationBootstrap()).not.toThrow();
+    expect(() => {
+      bootstrapper.onApplicationBootstrap();
+    }).not.toThrow();
   });
 
   it('fails to boot when a task cannot be served by any configured provider', () => {
     const providers = [makeProvider('deepseek', ['text', 'json'])];
     const discovery = makeDiscovery([new VisionTask(), new TextTask()]);
     const bootstrapper = new AiGatewayBootstrapper(discovery, providers, true);
-    expect(() => bootstrapper.onApplicationBootstrap()).toThrow(
-      /test\.vision.*vision/,
-    );
+    expect(() => {
+      bootstrapper.onApplicationBootstrap();
+    }).toThrow(/test\.vision.*vision/);
   });
 
   it('ignores !isConfigured providers when checking capability', () => {
@@ -83,7 +85,9 @@ describe('AiGatewayBootstrapper (boot-time capability check)', () => {
     ];
     const discovery = makeDiscovery([new TextTask()]);
     const bootstrapper = new AiGatewayBootstrapper(discovery, providers, true);
-    expect(() => bootstrapper.onApplicationBootstrap()).not.toThrow();
+    expect(() => {
+      bootstrapper.onApplicationBootstrap();
+    }).not.toThrow();
   });
 
   it('throws when an unconfigured provider is the only one capable', () => {
@@ -94,7 +98,9 @@ describe('AiGatewayBootstrapper (boot-time capability check)', () => {
     ];
     const discovery = makeDiscovery([new VisionTask()]);
     const bootstrapper = new AiGatewayBootstrapper(discovery, providers, true);
-    expect(() => bootstrapper.onApplicationBootstrap()).toThrow(/test\.vision/);
+    expect(() => {
+      bootstrapper.onApplicationBootstrap();
+    }).toThrow(/test\.vision/);
   });
 
   describe('with AI_REQUIRED=false', () => {
@@ -102,7 +108,9 @@ describe('AiGatewayBootstrapper (boot-time capability check)', () => {
     beforeEach(() => {
       warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     });
-    afterEach(() => warn.mockRestore());
+    afterEach(() => {
+      warn.mockRestore();
+    });
 
     it('boots and warns when a task has no capable provider', () => {
       const providers = [makeProvider('deepseek', ['text', 'json'])];
@@ -113,7 +121,9 @@ describe('AiGatewayBootstrapper (boot-time capability check)', () => {
         false,
       );
 
-      expect(() => bootstrapper.onApplicationBootstrap()).not.toThrow();
+      expect(() => {
+        bootstrapper.onApplicationBootstrap();
+      }).not.toThrow();
       const msgs = warn.mock.calls.map((c: unknown[]) => String(c[0]));
       expect(msgs.some((m) => /test\.vision.*503/.test(m))).toBe(true);
     });
@@ -129,7 +139,9 @@ describe('AiGatewayBootstrapper (boot-time capability check)', () => {
         providers,
         false,
       );
-      expect(() => bootstrapper.onApplicationBootstrap()).not.toThrow();
+      expect(() => {
+        bootstrapper.onApplicationBootstrap();
+      }).not.toThrow();
     });
   });
 
@@ -143,7 +155,9 @@ describe('AiGatewayBootstrapper (boot-time capability check)', () => {
       undefined,
     ]);
     const bootstrapper = new AiGatewayBootstrapper(discovery, providers, true);
-    expect(() => bootstrapper.onApplicationBootstrap()).not.toThrow();
+    expect(() => {
+      bootstrapper.onApplicationBootstrap();
+    }).not.toThrow();
   });
 });
 
@@ -166,7 +180,9 @@ describe('AiGatewayBootstrapper (boot-time pricing check)', () => {
   beforeEach(() => {
     warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
   });
-  afterEach(() => warn.mockRestore());
+  afterEach(() => {
+    warn.mockRestore();
+  });
 
   function pricingWarnings(): string[] {
     return warn.mock.calls
@@ -238,10 +254,10 @@ describe('AiGatewayBootstrapper (boot-time pricing check)', () => {
 });
 
 describe('AiGatewayModule.forRoot (call config)', () => {
-  const saved = process.env.AI_TRANSIENT_RETRY_ATTEMPTS;
+  const saved = process.env['AI_TRANSIENT_RETRY_ATTEMPTS'];
   afterEach(() => {
-    if (saved === undefined) delete process.env.AI_TRANSIENT_RETRY_ATTEMPTS;
-    else process.env.AI_TRANSIENT_RETRY_ATTEMPTS = saved;
+    if (saved === undefined) delete process.env['AI_TRANSIENT_RETRY_ATTEMPTS'];
+    else process.env['AI_TRANSIENT_RETRY_ATTEMPTS'] = saved;
   });
 
   function configFactory(): () => unknown {
@@ -255,25 +271,25 @@ describe('AiGatewayModule.forRoot (call config)', () => {
   }
 
   it('provides the parsed AI call config', () => {
-    process.env.AI_TRANSIENT_RETRY_ATTEMPTS = '1';
+    process.env['AI_TRANSIENT_RETRY_ATTEMPTS'] = '1';
     expect(configFactory()()).toMatchObject({ retryAttempts: 1 });
   });
 
   it('fails startup on an invalid AI env value', () => {
-    process.env.AI_TRANSIENT_RETRY_ATTEMPTS = 'NaN';
+    process.env['AI_TRANSIENT_RETRY_ATTEMPTS'] = 'NaN';
     expect(() => configFactory()()).toThrow('AI_TRANSIENT_RETRY_ATTEMPTS');
   });
 });
 
 describe('AiGatewayModule.forRoot (usage limits)', () => {
-  const saved = process.env.AI_MAX_CONCURRENCY;
+  const saved = process.env['AI_MAX_CONCURRENCY'];
   afterEach(() => {
-    if (saved === undefined) delete process.env.AI_MAX_CONCURRENCY;
-    else process.env.AI_MAX_CONCURRENCY = saved;
+    if (saved === undefined) delete process.env['AI_MAX_CONCURRENCY'];
+    else process.env['AI_MAX_CONCURRENCY'] = saved;
   });
 
   it('provides and exports the parsed usage limits', () => {
-    process.env.AI_MAX_CONCURRENCY = '7';
+    process.env['AI_MAX_CONCURRENCY'] = '7';
     const mod = AiGatewayModule.forRoot({ providers: [] });
     const provider = (mod.providers ?? []).find(
       (p) =>

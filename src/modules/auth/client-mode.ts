@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 
 export type ClientMode = 'web' | 'mobile';
 
-export const CLIENT_TYPE_HEADER = 'x-client-type';
+const CLIENT_TYPE_HEADER = 'x-client-type';
 
 interface HeaderSource {
   get(name: string): string | undefined;
@@ -42,7 +42,7 @@ function isAllowedWebOrigin(origin: string, host: string | undefined): boolean {
     return false;
   }
   const frontend = parseOrigin(
-    process.env.FRONTEND_URL || 'http://localhost:5173',
+    process.env['FRONTEND_URL'] || 'http://localhost:5173',
   );
   return parsed.origin === frontend?.origin || parsed.host === host;
 }

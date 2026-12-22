@@ -1,6 +1,6 @@
 # Family Accounting API
 
-A NestJS REST API for household financial management. Supports multi-user households, budget planning, expense tracking with AI-assisted bill parsing, S3 file storage, and JWT-based authentication.
+A NestJS REST API for household financial management. Supports multi-user households, spending limits, expense tracking with AI-assisted bill parsing, S3 file storage, and JWT-based authentication.
 
 ---
 
@@ -22,6 +22,7 @@ A NestJS REST API for household financial management. Supports multi-user househ
 - [Rate Limiting](#rate-limiting)
 - [Data Retention](#data-retention)
 - [Testing](#testing)
+- [Code Checks](#code-checks)
 - [Useful Scripts](#useful-scripts)
 
 ---
@@ -35,8 +36,7 @@ The application is organized into feature modules under `src/modules/`:
 | `auth` | Session-based authentication with JWT: registration, login, logout, access/refresh tokens backed by server-side sessions |
 | `user` | User profile management |
 | `household` | Multi-user households, member invites, household-scoped data access |
-| `budget` | Budget creation and management |
-| `planing-horizon` | Planning horizons linked to budgets and categories |
+| `category-limit` | Versioned spending limits of categories and category groups: `GET`/`POST /households/:hid/category-limits`, `PUT`/`DELETE …/:categoryId`, `POST`/`PUT`/`DELETE …/groups/:groupId` |
 | `category` | Expense categories (per-user) |
 | `sub-category` | Sub-categories under categories |
 | `bill` | Bill CRUD, AI-assisted parsing from photos, draft/approval workflow, dashboard stats |
@@ -75,7 +75,7 @@ The schema is split into four logical groups that roughly mirror the feature mod
 |---|---|---|
 | **Identity & Auth** | `User`, `Session`, `RefreshToken`, `Log` | One user, cross-household |
 | **Household** | `Household`, `HouseholdMember`, `HouseholdInvite` | Multi-user membership layer |
-| **Finance** | `Budget`, `PlaningHorizon`, `Category`, `SubCategory`, `Market`, `Bill`, `BillSubCategory` | Household-scoped financial data |
+| **Finance** | `Category`, `CategoryLimit`, `SubCategory`, `Market`, `Bill`, `BillSubCategory` | Household-scoped financial data |
 | **AI Observability** | `AiRequest`, `AiRequestAttempt` | Per-user AI call audit trail |
 
 ---
@@ -99,17 +99,11 @@ HouseholdMember                                   RefreshToken
  ├──────────────────────────────────────────────────────┐
  │                                                      │
  ▼                                                      ▼
-Budget                                             Category ──── SubCategory
- │                                                  ▲               │
- │ has many                                         │               │
- ▼                                                  │               │
-PlaningHorizon ──────────── (pivot table) ──────────┘               │
-                           planing_horizon_categories                │
-                                                                     │
-Market ◄──── Bill ──────────────────────── BillSubCategory ─────────┘
-              (created_by → User)           (line items, amount, AI confidence)
-              (household → Household)
-              (status: DRAFT | CONFIRMED)
+Category ──── SubCategory ──────┐                  Market ◄──── Bill
+ │                              │                               (created_by → User)
+ │ has versions                 ▼                               (household → Household)
+ ▼                       BillSubCategory ◄─────────────────────  (status: DRAFT | CONFIRMED)
+CategoryLimit            (line items, amount, AI confidence)
 
 User ──► AiRequest ──► AiRequestAttempt
          (task_name)    (provider, model, tokens, cost)
@@ -164,11 +158,10 @@ All finance entities belong to a **`Household`**, not an individual user. Any ho
 
 ```
 Household
-  └── Budget (name, description)
-        └── PlaningHorizon (amount, currency, period_type, is_archived)
-              └──[M:N]── Category (name, description)
-                              └── SubCategory (name, description)
-                                       └──[via BillSubCategory]── Bill
+  └── Category (name, description)
+        ├── CategoryLimit[] (period_type, amount, currency, effective_from/to)
+        └── SubCategory (name, description)
+                 └──[via BillSubCategory]── Bill
   └── Market (name, address, city, country)
   └── Bill (amount, bill_date, status, currency)
         ├── created_by → User
@@ -177,11 +170,9 @@ Household
               └── sub_category → SubCategory (optional, AI-assigned)
 ```
 
-**`Budget`** groups planning horizons into a named plan for a household (e.g. "Monthly 2026").
+**`CategoryLimit`** is one version of a category's spending limit (`MONTHLY`, `QUARTERLY`, `SEMI_ANNUAL` or `YEARLY` period), in force on `[effective_from, effective_to)`; a category has at most one open version.
 
-**`PlaningHorizon`** defines a spending target for a given period (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`). It links to one or more `Category` records via the pivot table `planing_horizon_categories`.
-
-**`Category`** belongs to a household and has many `SubCategory` children. Categories are shared across all budgets within the same household.
+**`Category`** belongs to a household and has many `SubCategory` children and, optionally, limit versions.
 
 **`SubCategory`** is the leaf node of the taxonomy (e.g. Category = "Groceries", SubCategory = "Dairy"). It is referenced by `BillSubCategory` for both manual and AI-categorised line items.
 
@@ -292,7 +283,8 @@ cp .env.example .env
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `PORT` | no | `3000` | HTTP port the API listens on |
-| `NODE_ENV` | no | `development` | `development`, `test`, or `production` |
+| `NODE_ENV` | no | `development` (`production` in the Docker image) | `development`, `test`, or `production` |
+| `SWAGGER_ENABLED` | no | `false` in production, `true` otherwise | Serve Swagger UI at `/api` (`true` / `false`; any other value stops startup). See [Swagger API Docs](#swagger-api-docs) |
 | `FRONTEND_URL` | no | `http://localhost:5173` | Frontend origin: CORS allowed origin and the `Origin` accepted by web-mode `/auth` endpoints (see [Authentication](#authentication-web-and-mobile-clients)) |
 | `LOG_LEVEL` | no | — | Logger verbosity: `debug`, `log`, `warn`, `error` |
 | `TRUST_PROXY` | no | off | Which proxies may set `X-Forwarded-For`. Unset/`false`: header ignored. Hop count (`1` for production behind a single reverse proxy) or a comma-separated list of addresses/subnets (`loopback, 10.0.0.0/8`). `true` is rejected; an invalid value stops startup. See [Rate Limiting](#rate-limiting) |
@@ -357,6 +349,7 @@ All AI provider keys are **optional**. An adapter is silently skipped at boot if
 | `REDIS_HOST` | yes | `localhost` | Redis host |
 | `REDIS_PORT` | yes | `6379` | Redis port |
 | `REDIS_PASSWORD` | no | — | Redis password (omit if none) |
+| `REDIS_DB` | no | `0` | Redis database number. Anything but an integer ≥ 0 stops startup. The server must have it (0–15 by default): otherwise the connection logs an error and stays on 0 |
 
 ---
 
@@ -461,6 +454,46 @@ npm run seed
 
 ---
 
+
+### Schema drift
+
+CI runs `npm run migration:drift` after `migration:fresh` (locally: point `DB_*` at a throw-away database, run `npm run migration:fresh`, then `npm run migration:drift`). It fails when
+
+- the entities describe something the migrations did not create (`schema:update` would run SQL), or
+- the entities differ from `src/migrations/.snapshot-accounting.json`, or
+- applying the migrations changes the committed snapshot.
+
+The migrations are the source of truth: change the entity to match them (foreign key names, `deleteRule`/`updateRule`, `@Index` names), or add a migration when the entity is the intended change. The snapshot file name is fixed (`snapshotName` in `src/mikro-orm.config.ts`), whatever `DB_NAME` is.
+
+### Rules for new migrations
+
+CI runs `npm run migrations:lint` (locally: `MIGRATIONS_BASE=dev npm run migrations:lint`):
+
+- **Applied migrations never change.** Editing, renaming or deleting a file in `src/migrations` that exists on the base branch fails CI; write a new migration instead. The snapshot (`.snapshot-accounting.json`) may change.
+- **New migrations pass [Squawk](https://squawkhq.com/docs/rules).** Production applies migrations while the previous version still serves traffic, so every rule is on. Six migrations from 2026-11-02…09, written before this check, are listed in `PRE_SQUAWK_MIGRATIONS` in `scripts/lint-migrations.ts` and skipped: they show up as new only against an old base, such as `main` in a release PR. Never add to that list. Start `up()` with timeouts:
+
+  ```ts
+  this.addSql(`set local lock_timeout = '5s';`);
+  this.addSql(`set local statement_timeout = '60s';`);
+  ```
+
+- **Indexes on existing tables are built `CONCURRENTLY`.** That cannot run inside a transaction, and MikroORM wraps each migration in one, so put such an index in a migration of its own:
+
+  ```ts
+  export class Migration20270101000000_AddBillsCurrencyIndex extends Migration {
+    override isTransactional(): boolean {
+      return false;
+    }
+
+    override up(): void {
+      this.addSql(`set lock_timeout = '5s';`);
+      this.addSql(
+        `create index concurrently if not exists "bills_currency_index" on "bills" ("currency");`,
+      );
+    }
+  }
+  ```
+
 ## Authentication: web and mobile clients
 
 Login returns a short-lived access token (send it as `Authorization: Bearer <token>`) and a refresh token. How the refresh token travels depends on the client mode, which the server picks for `POST /auth/login`, `/auth/register`, `/auth/refresh` and `/auth/logout`:
@@ -506,6 +539,8 @@ http://localhost:<PORT>/api
 
 For example with the default port: `http://localhost:3000/api`
 
+It is off when `NODE_ENV=production` (the Docker image's default); set `SWAGGER_ENABLED=true` to serve it there anyway. Outside localhost serve it over HTTPS only: the security headers (helmet: HSTS, CSP `upgrade-insecure-requests`) make browsers switch its requests to `https://`.
+
 ### Authenticating in Swagger UI
 
 Most endpoints require a JWT access token. To authorize:
@@ -515,7 +550,7 @@ Most endpoints require a JWT access token. To authorize:
 3. In the **JWT-auth (http, Bearer)** field, paste only the token value (without the `Bearer ` prefix).
 4. Click **Authorize**, then **Close**.
 
-All subsequent requests from Swagger UI will include the `Authorization: Bearer <token>` header automatically. The authorization is persisted across page refreshes.
+All subsequent requests from Swagger UI will include the `Authorization: Bearer <token>` header automatically. Outside production the authorization is persisted across page refreshes (in the browser's localStorage).
 
 Swagger UI is served from the API's own origin, so it uses web mode. When the access token expires (see `JWT_EXPIRES_IN_MS`), call `POST /auth/refresh` with an empty body — the refresh cookie is sent automatically — then re-authorize in the UI with the new `access_token`.
 
@@ -620,12 +655,12 @@ npm run test:watch
 npm run test:cov
 
 # e2e (test/*.e2e-spec.ts) + integration (src/**/*.int-spec.ts) tests
-# (requires a live PostgreSQL server, nothing else)
-docker compose up -d postgres
+# (requires live PostgreSQL and Redis servers)
+docker compose up -d postgres redis
 npm run test:e2e
 ```
 
-`npm run test:e2e` needs no `.env`: `test/setup/test-env.ts` sets every variable the app reads. It only takes the Postgres server from `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` (default `localhost:5432`, `postgres`/`postgres`). On each run the suite drops and recreates its own database, `accounting_e2e` (override with `E2E_DB_NAME`; the name must end with `_e2e` or `_test`), applies the migrations, and empties all tables before every spec file. Spec files run one at a time. The dev database is never touched. Rate-limit counters are kept in memory per test app, so Redis is not needed. Build test apps with `createTestApp()` from `test/utils/app.ts`: it applies the same `configureApp()` as `main.ts`.
+`npm run test:e2e` needs no `.env`: `test/setup/test-env.ts` sets every variable the app reads. It only takes the Postgres server from `DB_HOST` / `DB_PORT` / `DB_USER` / `DB_PASSWORD` (default `localhost:5432`, `postgres`/`postgres`) and the Redis server from `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` (default `localhost:6379`, no password). On each run the suite drops and recreates its own database, `accounting_e2e` (override with `E2E_DB_NAME`; the name must end with `_e2e` or `_test`), applies the migrations, and empties all tables before every spec file. Spec files run one at a time. The dev database is never touched. Redis is used by the batch photo queue and the specs of the Redis stores, in database 15 (override with `E2E_REDIS_DB`, 1–15 on a default Redis; a database the server does not have stops the run, and 0 is refused, because a dev server there would take the suite's jobs). To run the suite from two worktrees at once, give each its own `E2E_DB_NAME` and `E2E_REDIS_DB`. Rate-limit counters are kept in memory per test app. Build test apps with `createTestApp()` from `test/utils/app.ts`: it applies the same `configureApp()` as `main.ts`.
 
 `npm test` sets `NODE_OPTIONS=--experimental-vm-modules` automatically so the AWS SDK v3's dynamic imports work cleanly inside Jest.
 
@@ -650,6 +685,76 @@ If no configured provider satisfies a required AI task, the application refuses 
 
 ---
 
+## Code Checks
+
+One command runs every check that needs no database (type-check, lint, architecture, copy-paste, dead code, unit tests):
+
+```bash
+npm run verify
+```
+
+| Where | What runs |
+|---|---|
+| `git commit` (husky) | `prettier --check` and `eslint --max-warnings 0` on staged `.ts` files, then `npm run type-check`. Nothing is auto-fixed. |
+| GitHub CI (`.github/workflows/ci.yml`) | `npm run verify`, then build, migrations, e2e and integration tests, smoke test, Docker image. |
+
+`--no-verify` skips the commit hook, so CI is the gate that matters.
+
+### AI agents
+
+`AGENTS.md` lists the rules for coding agents. For Claude Code, `.claude/settings.json` (committed; personal overrides go in the ignored `.claude/settings.local.json`) adds hooks in `.claude/hooks/` (they need `bash`, `jq` and Node):
+
+- after every edit of a `.ts` file: ESLint on that file, errors go straight back to the agent;
+- before an edit: no changes to check configs, baselines, `.claude/settings.json`, `.claude/hooks/`, `.github/`, migrations already on the base branch, and no new `eslint-disable`, `@ts-ignore`, `@ts-nocheck`, `@ts-expect-error` or `as any` in code;
+- before a shell command (quoted text and heredocs are ignored, so commit messages and `grep` patterns are fine): no `schema:update/drop`, `migration:fresh` (outside CI), force push, skipping the commit hook (`--no-verify`, `-n`, `HUSKY=0`), `--suppress-all/--suppress-rule`, growing the dependency-cruiser baseline;
+- before the agent finishes: `npm run verify` when the branch changed anything against `origin/dev` and the tree differs from the last green run.
+
+The lint and verify hooks run the Node major from `.nvmrc`, whatever `node` is first on the `PATH` Claude Code started with: they take the newest matching version from nvm (`$NVM_DIR`, default `~/.nvm`). If none is installed they stop with "Node 24 is required" instead of running the tests (on older Node, Jest cannot load the ESM-only packages and fails dozens of suites).
+
+`bash .claude/hooks/test-hooks.sh` (also a CI step) checks the guards against the cases they must block and allow, and the Node selection.
+
+`.github/CODEOWNERS` asks for the owner's review on the same files.
+
+### Lint baseline
+
+Old violations are frozen in `eslint-suppressions.json`; new code must pass every rule.
+A frozen count may only go down:
+
+- Fixed some frozen violations? `npm run lint:check` fails with "There are suppressions left that do not occur anymore". Run `npm run lint:prune` and commit `eslint-suppressions.json`.
+- Never add to the baseline by hand or with `--suppress-all`/`--suppress-rule` to make a new violation pass.
+
+### Architecture
+
+`npm run arch` (dependency-cruiser, `.dependency-cruiser.cjs`) enforces the module layout:
+
+- A module is `src/modules/<m>/`. Other modules, `src/app.module.ts` and tests import it only through `src/modules/<m>/index.ts`, and its Nest module through `<m>.module.ts`; test doubles go through `testing.ts`, and only tests may import them. Barrels never re-export a Nest module, so importing a guard or a service does not load the whole module graph.
+- Controllers do not import `@mikro-orm/*` (except `health.controller.ts`); services use the `EntityManager`.
+- `src/common`, `src/types`, `src/constants` and `src/entities` never import a module.
+- No import cycles (two-way relations between entities are allowed) and no orphan files.
+
+Old violations are listed in `.dependency-cruiser-known-violations.json` (1 on 2026-11-14: `src/types/express.d.ts` augments Express with the auth user type). After fixing some, run `npm run arch:baseline` (shrink-only) and commit the file.
+
+### Dead code
+
+`npm run knip` (`knip.json`) fails on unused files, exports, types and dependencies. Remove what it finds; if something is used in a way Knip cannot see, add it to `knip.json` with the reason here:
+
+- `@swc-node/register` (`ignoreDependencies`): the MikroORM CLI loads the TypeScript config and migrations through it; nothing imports it.
+
+### Code smells
+
+- ESLint (`eslint-plugin-sonarjs` recommended + limits): cognitive complexity 15, file 300 lines, function 60 lines, 4 params, depth 3, no nested ternaries. Tests have no size limits. Old violations are in the baseline.
+- Copy-paste: `npm run dup` (jscpd, `.jscpd.json`: `src/**` without migrations and tests, blocks of 6+ lines and 60+ tokens). `threshold` is the duplication share it may not exceed: **2.52%**, set on 2026-11-14 when `dev` measured **2.51%** (32 clones). Lower it when clones are removed; never raise it.
+
+### Branch protection (GitHub settings, owner only)
+
+CI only blocks a merge when the branch requires it. In **Settings → Branches → Add branch ruleset** for `dev` and `main`:
+
+1. Target branches: `dev`, `main`.
+2. Enable **Require a pull request before merging**.
+3. Enable **Require status checks to pass**, add `lint-and-test` and `docker-image`, and tick **Require branches to be up to date**.
+4. Enable **Block force pushes**.
+5. Bypass list: the repository owner only (for emergencies).
+
 ## Useful Scripts
 
 | Script | Description |
@@ -660,11 +765,16 @@ If no configured provider satisfies a required AI task, the application refuses 
 | `npm run start:debug` | Start in debug + watch mode |
 | `npm run start:prod` | Run production build (`node dist/main`) |
 | `npm run lint` | Run ESLint and auto-fix |
-| `npm run lint:check` | Run ESLint without fixing |
+| `npm run lint:check` | Run ESLint without fixing (baseline applied, 0 warnings allowed) |
+| `npm run lint:prune` | Drop baseline entries for violations that were fixed |
+| `npm run verify` | type-check, lint, architecture, copy-paste, dead code and unit tests: the same gate CI runs |
+| `npm run dup` | Copy-paste check (jscpd) |
+| `npm run arch` | Module boundaries and import cycles (dependency-cruiser) |
+| `npm run knip` | Unused files, exports and dependencies |
 | `npm run format` | Format all source files with Prettier |
 | `npm run type-check` | TypeScript type check without emitting |
 | `npm test` | Run unit tests |
-| `npm run test:e2e` | Run e2e and integration tests (needs PostgreSQL) |
+| `npm run test:e2e` | Run e2e and integration tests (needs PostgreSQL and Redis) |
 | `npm run test:cov` | Run tests with coverage report |
 | `npm run migration:up` | Apply pending migrations |
 | `npm run migration:down` | Roll back latest migration |

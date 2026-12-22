@@ -93,7 +93,7 @@ export class AnthropicProvider implements LlmProvider {
     };
 
     if (req.jsonSchema) {
-      body.output_config = {
+      body['output_config'] = {
         format: {
           type: 'json_schema',
           schema: toAnthropicOutputSchema(req.jsonSchema),
@@ -122,7 +122,7 @@ export class AnthropicProvider implements LlmProvider {
 
     let text = '';
     const resp = response as {
-      content?: Array<{ type: string; text?: string }>;
+      content?: { type: string; text?: string }[];
       usage?: { input_tokens?: number; output_tokens?: number };
       model?: string;
       stop_reason?: string | null;
@@ -147,6 +147,14 @@ export class AnthropicProvider implements LlmProvider {
     }
     if (stopReason === 'refusal') {
       throw new RefusalError('Anthropic model refused to answer', text, usage);
+    }
+    // The body may still parse, but it is not held to the schema.
+    if (stopReason === 'schema_enforcement_failed') {
+      throw new InvalidResponseError(
+        `Anthropic could not satisfy the output schema (stop_reason=${stopReason})`,
+        text,
+        usage,
+      );
     }
     let json: unknown;
     if (req.jsonSchema) {

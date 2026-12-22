@@ -9,18 +9,22 @@ import request from 'supertest';
 import { MikroORM } from '@mikro-orm/core';
 import { APP_THROTTLERS, AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/app.setup';
+import { loadSwaggerOptions } from '../../src/config/swagger';
 import { parseTrustProxy } from '../../src/config/trust-proxy';
 import {
   InMemoryLoginAttemptStore,
   LOGIN_ATTEMPT_STORE,
-} from '../../src/modules/auth/login-lockout/login-attempt.store';
-import { MAIL_SENDER } from '../../src/modules/mail/mail-sender';
+} from '../../src/modules/auth';
+import { MAIL_SENDER } from '../../src/modules/mail';
 import { InMemoryMailSender } from './mail';
-import type { TokenResponseDto } from '../../src/modules/auth/dto/token-response.dto';
+import type { TokenResponseDto } from '../../src/modules/auth';
+import { defined } from '../../src/common/testing/defined';
 
 export interface TestAppOptions {
   /** TRUST_PROXY value, as main.ts would read it. */
   trustProxy?: string;
+  /** Environment overrides for the Swagger settings (e.g. NODE_ENV). */
+  env?: NodeJS.ProcessEnv;
   /** Extra provider overrides (e.g. stubbing an external API). */
   override?: (builder: TestingModuleBuilder) => TestingModuleBuilder;
 }
@@ -48,7 +52,10 @@ export async function createTestApp(
   const app = moduleFixture.createNestApplication<NestExpressApplication>({
     logger: ['error', 'warn'],
   });
-  configureApp(app, { trustProxy: parseTrustProxy(options.trustProxy) });
+  configureApp(app, {
+    trustProxy: parseTrustProxy(options.trustProxy),
+    swagger: loadSwaggerOptions({ ...process.env, ...options.env }),
+  });
   await app.init();
   return app;
 }
@@ -72,9 +79,14 @@ export async function seedAiRequest(
     );
 }
 
-/** Drops every rate-limit counter of the app. */
+/**
+ * Drops every rate-limit counter of the app. Since @nestjs/throttler 6.8 the
+ * hit history lives apart from `storage` (and recomputes it on every hit), so
+ * clearing `storage` alone resets nothing; onApplicationShutdown clears both,
+ * and the idle sweep restarts on the next hit.
+ */
 export function resetThrottling(app: NestExpressApplication): void {
-  app.get<ThrottlerStorageService>(getStorageToken()).storage.clear();
+  app.get<ThrottlerStorageService>(getStorageToken()).onApplicationShutdown();
 }
 
 export interface TestUser {
@@ -115,10 +127,14 @@ export async function registerUser(
     );
   }
 
-  const [household] = (await connection.execute(
-    'select m.household_id from household_members m join users u on u.id = m.user_id where u.email = ?',
-    [email],
-  )) as { household_id: string }[];
+  const household = defined(
+    (
+      (await connection.execute(
+        'select m.household_id from household_members m join users u on u.id = m.user_id where u.email = ?',
+        [email],
+      )) as { household_id: string }[]
+    )[0],
+  );
 
   return {
     email,
@@ -127,4 +143,17 @@ export async function registerUser(
     refreshToken: tokens.refresh_token,
     householdId: household.household_id,
   };
+}
+
+/** Leaves the household without groups; its categories become ungrouped. */
+export async function removeDefaultGroups(
+  app: NestExpressApplication,
+  householdId: string,
+): Promise<void> {
+  await app
+    .get(MikroORM)
+    .em.getConnection()
+    .execute('delete from category_groups where household_id = ?', [
+      householdId,
+    ]);
 }

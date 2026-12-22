@@ -11,7 +11,7 @@ import {
 } from './dto/bill-dashboard.dto';
 import { UnconvertedDto } from './dto/household-conversion.dto';
 import { Currency } from '../../types/currency.enum';
-import { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
+import { ExchangeRateService } from '../exchange-rate';
 import {
   fetchUnconverted,
   householdConversionJoin,
@@ -19,14 +19,18 @@ import {
 } from './household-conversion';
 
 type DbConn = ReturnType<EntityManager['getConnection']>;
-type PeriodRow = { currency: Currency | null; period: string; total: string };
-type CategoryRow = {
+interface PeriodRow {
+  currency: Currency | null;
+  period: string;
+  total: string;
+}
+interface CategoryRow {
   currency: Currency | null;
   category_id: string;
   category_name: string;
   total_amount: string;
-};
-type BillRow = {
+}
+interface BillRow {
   id: string;
   bill_date: string;
   total_amount: string;
@@ -34,7 +38,7 @@ type BillRow = {
   currency: Currency | null;
   market_name: string | null;
   items_count: string;
-};
+}
 
 @Injectable()
 export class BillDashboardService {
@@ -242,12 +246,10 @@ export class BillDashboardService {
               SUM(bsc.amount)::text AS total_amount
        FROM bill_sub_categories bsc
        JOIN bills b ON b.id = bsc.bill_id
-       JOIN sub_categories sc ON sc.id = bsc.sub_category_id
-       JOIN categories c ON c.id = sc.category_id
+       JOIN categories c ON c.id = bsc.category_id
        WHERE b.household_id = ? AND b.status = 'confirmed'
          AND b.bill_date >= ? AND b.bill_date < ?
          AND b.deleted_at IS NULL
-         AND bsc.sub_category_id IS NOT NULL
        GROUP BY b.currency, c.id, c.name
        ORDER BY SUM(bsc.amount) DESC, c.name`,
       [householdId, start, end],
@@ -298,12 +300,10 @@ export class BillDashboardService {
        FROM bills b
        ${householdConversionJoin('b')}
        JOIN bill_sub_categories bsc ON bsc.bill_id = b.id
-       JOIN sub_categories sc ON sc.id = bsc.sub_category_id
-       JOIN categories c ON c.id = sc.category_id
+       JOIN categories c ON c.id = bsc.category_id
        WHERE b.household_id = ? AND b.status = 'confirmed'
          AND b.bill_date >= ? AND b.bill_date < ?
          AND b.deleted_at IS NULL
-         AND bsc.sub_category_id IS NOT NULL
          AND fx.factor IS NOT NULL
        GROUP BY h.currency, c.id, c.name
        ORDER BY ROUND(SUM(bsc.amount * fx.factor), 2) DESC, c.name`,
@@ -322,8 +322,8 @@ export class BillDashboardService {
     const result: DashboardPeriodTotalDto[] = [];
     const pad = (n: number) => String(n).padStart(2, '0');
 
-    const [sy, sm] = start.split('-').map(Number);
-    const [ey, endMo] = end.split('-').map(Number);
+    const [sy, sm] = yearMonth(start);
+    const [ey, endMo] = yearMonth(end);
 
     if (type === 'month') {
       let y = sy,
@@ -371,13 +371,24 @@ export class BillDashboardService {
 
   private computePercentages(rows: CategoryRow[]): DashboardCategoryStatDto[] {
     if (rows.length === 0) return [];
-    const totals = rows.map((r) => Number(r.total_amount));
-    const sum = totals.reduce((a, v) => a + v, 0);
-    return rows.map((r, i) => ({
-      category_id: r.category_id,
-      category_name: r.category_name,
-      total_amount: totals[i],
-      percentage: sum > 0 ? Math.round((totals[i] / sum) * 10000) / 100 : 0,
-    }));
+    const sum = rows.reduce((a, r) => a + Number(r.total_amount), 0);
+    return rows.map((r) => {
+      const total = Number(r.total_amount);
+      return {
+        category_id: r.category_id,
+        category_name: r.category_name,
+        total_amount: total,
+        percentage: sum > 0 ? Math.round((total / sum) * 10000) / 100 : 0,
+      };
+    });
   }
+}
+
+/** Year and month of a 'YYYY-MM-DD' date string. */
+function yearMonth(date: string): [number, number] {
+  const [year, month] = date.split('-').map(Number);
+  if (year === undefined || month === undefined) {
+    throw new Error(`Not a YYYY-MM-DD date: ${date}`);
+  }
+  return [year, month];
 }

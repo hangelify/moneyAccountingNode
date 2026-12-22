@@ -12,12 +12,13 @@ import { Bill } from '../../entities/bill.entity';
 import { Household } from '../../entities/household.entity';
 import { Market } from '../../entities/market.entity';
 import { User } from '../../entities/user.entity';
+import { BillParseErrorCode } from '../../types/bill-parse-error.enum';
 import { BillStatus } from '../../types/bill-status.enum';
 import { Currency } from '../../types/currency.enum';
 import { BillCrudService } from './bill-crud.service';
 import { BillDuplicatesService } from './bill-duplicates.service';
-import { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
-import { StubProvider } from '../exchange-rate/testing/stub-exchange-rate.provider';
+import { ExchangeRateService } from '../exchange-rate';
+import { StubProvider } from '../exchange-rate/testing';
 import { BillConversionService } from './household-conversion';
 import { SubCategory } from '../../entities/sub-category.entity';
 import { BillSubCategory } from '../../entities/bill-sub-category.entity';
@@ -25,7 +26,8 @@ import { BillDashboardService } from './bill-dashboard.service';
 import type { DuplicateProbe } from './bill-duplicates';
 import { Category } from '../../entities/category.entity';
 import { SpendingBreakdownService } from './spending-breakdown.service';
-import { MarketService } from '../market/market.service';
+import { MarketService } from '../market';
+import { defined } from '../../common/testing/defined';
 
 describe('BillDuplicatesService (PostgreSQL)', () => {
   let orm: MikroORM;
@@ -129,7 +131,7 @@ describe('BillDuplicatesService (PostgreSQL)', () => {
     });
     expect(found).toEqual([
       {
-        id: ids.fiscal,
+        id: ids['fiscal'],
         bill_date: '2026-09-01',
         total_amount: 412.5,
         currency: Currency.MDL,
@@ -142,9 +144,9 @@ describe('BillDuplicatesService (PostgreSQL)', () => {
 
   it('ignores drafts, duplicates, deleted bills, other households and excludeBillId', async () => {
     const found = await service.findCandidates(householdId, probe);
-    expect(found.map((f) => f.id)).toEqual([ids.original]);
+    expect(found.map((f) => f.id)).toEqual([ids['original']]);
     const excluded = await service.findCandidates(householdId, probe, {
-      excludeBillId: ids.original,
+      excludeBillId: ids['original'],
     });
     expect(excluded).toEqual([]);
   });
@@ -155,7 +157,7 @@ describe('BillDuplicatesService (PostgreSQL)', () => {
       market_name: 'corner SHOP',
     });
     expect(found).toMatchObject({
-      id: ids.original,
+      id: ids['original'],
       market_name: 'Corner shop',
       created_by_name: 'Ana',
       total_amount: 100,
@@ -168,7 +170,7 @@ describe('BillDuplicatesService (PostgreSQL)', () => {
       ...probe,
       amount: 100.004,
     });
-    expect(found.map((f) => f.id)).toEqual([ids.original]);
+    expect(found.map((f) => f.id)).toEqual([ids['original']]);
   });
 
   it('respects the date tolerance in SQL', async () => {
@@ -177,7 +179,7 @@ describe('BillDuplicatesService (PostgreSQL)', () => {
     const found = await service.findCandidates(householdId, near, {
       dateToleranceDays: 1,
     });
-    expect(found.map((f) => f.id)).toEqual([ids.original]);
+    expect(found.map((f) => f.id)).toEqual([ids['original']]);
   });
 });
 
@@ -198,6 +200,7 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
       rates,
       new BillConversionService(fork, rates),
       new BillDuplicatesService(fork),
+      new MarketService(fork.getRepository(Market), fork),
     );
   }
 
@@ -249,8 +252,8 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
     await em.flush();
     householdId = household.id;
     userId = ana.id;
-    ids.original = original.id;
-    ids.dupe = await draft({
+    ids['original'] = original.id;
+    ids['dupe'] = await draft({
       status: BillStatus.DUPLICATE,
       duplicate_of: original,
     });
@@ -266,7 +269,7 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
     expect(res.duplicate_of).toBeNull();
     expect(res.possible_duplicates).toEqual([
       expect.objectContaining({
-        id: ids.original,
+        id: ids['original'],
         total_amount: 77,
         market_name: 'Corner shop',
         created_by_name: 'Ana',
@@ -276,10 +279,10 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
   });
 
   it('getBill of a duplicate returns duplicate_of and no candidates', async () => {
-    const res = await crud().getBill(ids.dupe, householdId);
+    const res = await crud().getBill(defined(ids['dupe']), householdId);
     expect(res.possible_duplicates).toEqual([]);
     expect(res.duplicate_of).toEqual({
-      id: ids.original,
+      id: ids['original'],
       bill_date: '2026-10-03',
       total_amount: 77,
       currency: Currency.MDL,
@@ -297,7 +300,9 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
     });
     expect(res.status).toBe(BillStatus.CONFIRMED);
     expect(res.duplicate_of).toBeNull();
-    expect(res.possible_duplicates?.map((d) => d.id)).toEqual([ids.original]);
+    expect(res.possible_duplicates?.map((d) => d.id)).toEqual([
+      ids['original'],
+    ]);
     const saved = await orm.em.fork().findOneOrFail(Bill, res.id);
     expect(saved.status).toBe(BillStatus.CONFIRMED);
   });
@@ -354,6 +359,26 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
     expect(trusted?.map((d) => d.id)).toContain(weak);
   });
 
+  it('a failed bill with an inferred date is not weak-matched to confirmed bills', async () => {
+    const confirmed = await draft({
+      status: BillStatus.CONFIRMED,
+      amount: 0,
+      bill_date: '2026-10-05',
+    });
+    const failed = await draft({
+      status: BillStatus.FAILED,
+      amount: 0,
+      bill_date: '2026-10-05',
+      bill_date_inferred: true,
+      parse_error_code: BillParseErrorCode.AI_FAILED,
+      parse_error_message: 'Processing failed; retry later',
+    });
+
+    const found = (await crud().getBill(failed, householdId))
+      .possible_duplicates;
+    expect(found?.map((d) => d.id)).not.toContain(confirmed);
+  });
+
   it('confirmBill returns possible_duplicates excluding itself', async () => {
     const id = await draft({});
     const res = await crud().confirmBill(id, householdId, userId, {
@@ -364,7 +389,7 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
     });
     expect(res.status).toBe(BillStatus.CONFIRMED);
     const found = res.possible_duplicates?.map((d) => d.id) ?? [];
-    expect(found).toContain(ids.original);
+    expect(found).toContain(ids['original']);
     expect(found).not.toContain(id);
   });
 });
@@ -388,6 +413,7 @@ describe('marking duplicates (PostgreSQL)', () => {
       rates,
       new BillConversionService(fork, rates),
       duplicates,
+      new MarketService(fork.getRepository(Market), fork),
     );
     return {
       crud,
@@ -930,7 +956,7 @@ describe('duplicate suggestions (PostgreSQL)', () => {
       'weak',
       'weak',
     ]);
-    const first = res.pairs[0];
+    const first = defined(res.pairs[0]);
     expect(first.bill).toMatchObject({
       bill_date: '2025-05-01',
       currency: Currency.MDL,
@@ -1060,7 +1086,7 @@ describe('duplicate suggestions (PostgreSQL)', () => {
     // Same date range filter applies to both sides.
     const res = await suggest();
     expect(idsOf(res)).toEqual([sorted(a, b)]);
-    expect(res.pairs[0].match).toBe('fiscal');
+    expect(res.pairs[0]?.match).toBe('fiscal');
     expect((await suggest({ date_to: '2026-02-01' })).pairs).toEqual([]);
   });
 
@@ -1141,6 +1167,7 @@ describe('totals and the bill list with a duplicate (PostgreSQL)', () => {
       rates,
       new BillConversionService(fork, rates),
       duplicates,
+      new MarketService(fork.getRepository(Market), fork),
     );
     return {
       crud,
@@ -1205,6 +1232,8 @@ describe('totals and the bill list with a duplicate (PostgreSQL)', () => {
         em.create(BillSubCategory, {
           bill: b,
           sub_category: s,
+          // As the bill service does: the sub-category's category.
+          category: s.category,
           raw_name: 'item',
           product_count: 1,
           amount,
@@ -1226,7 +1255,7 @@ describe('totals and the bill list with a duplicate (PostgreSQL)', () => {
     await orm.close();
   });
 
-  const sum = (rows: Array<{ total: number }>) =>
+  const sum = (rows: { total: number }[]) =>
     rows.reduce((s, r) => s + r.total, 0);
 
   it('the dashboard counts the receipt once, per currency and in the household currency', async () => {
@@ -1263,33 +1292,9 @@ describe('totals and the bill list with a duplicate (PostgreSQL)', () => {
   });
 
   it('the market bill count counts the receipt once', async () => {
-    // MarketService.listMarkets passes an array to `ANY(?)`, which the driver
-    // expands into a value list and Postgres rejects (the same known bug as the
-    // skipped market_names test in bill-queries.int-spec.ts). Hand the SQL its
-    // array as a Postgres array literal so the status filter is what is tested
-    // (only uuid arrays are expected, so joining by comma is safe).
-    const fork = orm.em.fork();
-    const conn = fork.getConnection();
-    const execute = conn.execute.bind(conn);
-    const spy = jest.spyOn(conn, 'execute').mockImplementation(((
-      sql: string,
-      params: unknown[] = [],
-      ...rest: unknown[]
-    ) =>
-      (execute as (...a: unknown[]) => unknown)(
-        sql,
-        params.map((p) => (Array.isArray(p) ? `{${p.join(',')}}` : p)),
-        ...rest,
-      )) as never);
-    const markets = new MarketService(fork.getRepository(Market), fork);
+    const list = await services().markets.listMarkets(householdId);
 
-    try {
-      const list = await markets.listMarkets(householdId);
-
-      expect(list.find((m) => m.id === marketId)!.bill_count).toBe(1);
-    } finally {
-      spy.mockRestore();
-    }
+    expect(list.find((m) => m.id === marketId)!.bill_count).toBe(1);
   });
 
   it('GET /bills hides the duplicate by default', async () => {

@@ -2,6 +2,7 @@ import { AiCallConfig, loadAiCallConfig } from '../../internal/ai-call-config';
 import { DeadlineExceededError, TimeoutError } from '../../internal/retry';
 import { LlmProvider } from '../../types/llm-provider';
 import { LlmRequest } from '../../types/llm-request';
+import { defined } from '../../../../common/testing/defined';
 
 export function testAiCallConfig(
   overrides: Partial<AiCallConfig> = {},
@@ -17,14 +18,16 @@ const req: LlmRequest = {
 /** Never settles on its own; rejects like the SDK does once aborted. */
 function hangingSdkCall(_body: unknown, opts: { signal: AbortSignal }) {
   return new Promise((_resolve, reject) => {
-    opts.signal.addEventListener('abort', () =>
-      reject(new Error('Request was aborted.')),
-    );
+    opts.signal.addEventListener('abort', () => {
+      reject(new Error('Request was aborted.'));
+    });
   });
 }
 
 function sdkCallOptions(create: jest.Mock): { signal: AbortSignal } {
-  return (create.mock.calls as unknown[][])[0][1] as { signal: AbortSignal };
+  return defined((create.mock.calls as unknown[][])[0])[1] as {
+    signal: AbortSignal;
+  };
 }
 
 /**

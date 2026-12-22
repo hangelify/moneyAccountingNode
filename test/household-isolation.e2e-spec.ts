@@ -3,20 +3,25 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { JwtService } from '@nestjs/jwt';
 import { MikroORM } from '@mikro-orm/core';
 import request from 'supertest';
-import { createTestApp, registerUser, TestUser } from './utils/app';
-import type { JwtPayload } from '../src/modules/auth/types/jwt-payload.interface';
+import {
+  createTestApp,
+  registerUser,
+  removeDefaultGroups,
+  TestUser,
+} from './utils/app';
+import type { CategoryGroupListDto } from '../src/modules/category-group';
+import type { JwtPayload } from '../src/modules/auth';
 import { Bill } from '../src/entities/bill.entity';
 import { BillStatus } from '../src/types/bill-status.enum';
 
 type Method = 'get' | 'post' | 'put' | 'delete';
 
 interface Resources {
-  budget: string;
-  horizon: string;
   category: string;
   subCategory: string;
   market: string;
   bill: string;
+  group: string;
 }
 
 // Two users, each alone in their own household. Neither may read or change
@@ -50,17 +55,8 @@ describe('Household isolation (e2e)', () => {
 
   async function createResources(user: TestUser): Promise<Resources> {
     const h = `/households/${user.householdId}`;
-    const budget = await create(user, `${h}/budgets`, { name: 'Budget' });
-    const horizon = await create(user, `${h}/planing-horizons`, {
-      name: 'Horizon',
-      amount: 100,
-      currency: 'EUR',
-      period_type: 'MONTHLY',
-      budget_id: budget,
-    });
     const category = await create(user, `${h}/categories`, {
       name: 'Category',
-      planing_horizon_id: horizon,
     });
     const subCategory = await create(user, `${h}/sub-categories`, {
       name: 'Sub-category',
@@ -73,13 +69,16 @@ describe('Household isolation (e2e)', () => {
       market_id: market,
       items: [{ sub_category_id: subCategory, product_count: 1, amount: 10 }],
     });
-    return { budget, horizon, category, subCategory, market, bill };
+    const group = await create(user, `${h}/category-groups`, {
+      name: 'Group',
+    });
+    return { category, subCategory, market, bill, group };
   }
 
   // Every household-scoped route, with the ids filled in from `r`.
   function scopedRoutes(hid: string, r: Resources, uid: string) {
     const h = `/households/${hid}`;
-    const crud = (base: string, id: string): Array<[Method, string]> => [
+    const crud = (base: string, id: string): [Method, string][] => [
       ['post', `${h}/${base}`],
       ['get', `${h}/${base}`],
       ['get', `${h}/${base}/${id}`],
@@ -94,11 +93,22 @@ describe('Household isolation (e2e)', () => {
       ['get', `${h}/invites`],
       ['delete', `${h}/invites/${randomUUID()}`],
       ['delete', `${h}/members/${uid}`],
-      ...crud('budgets', r.budget),
-      ...crud('planing-horizons', r.horizon),
       ['post', `${h}/categories/seed-defaults`],
       ['post', `${h}/categories/bulk`],
       ...crud('categories', r.category),
+      ['post', `${h}/category-limits`],
+      ['get', `${h}/category-limits`],
+      ['put', `${h}/category-limits/${r.category}`],
+      ['delete', `${h}/category-limits/${r.category}`],
+      ['post', `${h}/category-limits/groups/${r.group}`],
+      ['put', `${h}/category-limits/groups/${r.group}`],
+      ['delete', `${h}/category-limits/groups/${r.group}`],
+      ['post', `${h}/category-groups`],
+      ['get', `${h}/category-groups`],
+      ['put', `${h}/category-groups/${r.group}`],
+      ['delete', `${h}/category-groups/${r.group}`],
+      ['put', `${h}/category-groups/${r.group}/categories`],
+      ['delete', `${h}/category-groups/${r.group}/categories/${r.category}`],
       ['post', `${h}/sub-categories/bulk`],
       ...crud('sub-categories', r.subCategory),
       ...crud('markets', r.market),
@@ -108,13 +118,16 @@ describe('Household isolation (e2e)', () => {
       ['get', `${h}/bills/dashboard?type=year&year=2026`],
       ['post', `${h}/bills/${r.bill}/confirm`],
       ...crud('bills', r.bill),
-    ] as Array<[Method, string]>;
+    ] as [Method, string][];
   }
 
   beforeAll(async () => {
     app = await createTestApp();
     alice = await registerUser(app, 'alice');
     bob = await registerUser(app, 'bob');
+    for (const { householdId } of [alice, bob]) {
+      await removeDefaultGroups(app, householdId);
+    }
     bobId = app.get(JwtService).decode<JwtPayload>(bob.accessToken).sub;
     alices = await createResources(alice);
     bobs = await createResources(bob);
@@ -127,9 +140,7 @@ describe('Household isolation (e2e)', () => {
   // Bob still sees all of his data, unchanged.
   async function expectBobsDataIntact() {
     const h = `/households/${bob.householdId}`;
-    const names: Array<[string, string, string]> = [
-      ['budgets', bobs.budget, 'Budget'],
-      ['planing-horizons', bobs.horizon, 'Horizon'],
+    const names: [string, string, string][] = [
       ['categories', bobs.category, 'Category'],
       ['sub-categories', bobs.subCategory, 'Sub-category'],
       ['markets', bobs.market, 'Market'],
@@ -138,6 +149,10 @@ describe('Household isolation (e2e)', () => {
       const res = await call(bob, 'get', `${h}/${base}/${id}`).expect(200);
       expect((res.body as { name: string }).name).toBe(name);
     }
+    const groups = await call(bob, 'get', `${h}/category-groups`).expect(200);
+    expect(
+      (groups.body as CategoryGroupListDto).groups.map((g) => [g.id, g.name]),
+    ).toEqual([[bobs.group, 'Group']]);
     const bill = await call(bob, 'get', `${h}/bills/${bobs.bill}`).expect(200);
     expect((bill.body as { total_amount: number }).total_amount).toBe(10);
     const household = await call(bob, 'get', h).expect(200);
@@ -163,7 +178,7 @@ describe('Household isolation (e2e)', () => {
 
     it('lists only the households the user belongs to', async () => {
       const res = await call(alice, 'get', '/households').expect(200);
-      expect((res.body as Array<{ id: string }>).map((h) => h.id)).toEqual([
+      expect((res.body as { id: string }[]).map((h) => h.id)).toEqual([
         alice.householdId,
       ]);
     });
@@ -173,8 +188,6 @@ describe('Household isolation (e2e)', () => {
     const own = () => `/households/${alice.householdId}`;
 
     it.each([
-      ['budgets', () => bobs.budget, { name: 'x' }],
-      ['planing-horizons', () => bobs.horizon, { name: 'x' }],
       ['categories', () => bobs.category, { name: 'x' }],
       ['sub-categories', () => bobs.subCategory, { name: 'x' }],
       ['markets', () => bobs.market, { name: 'x' }],
@@ -189,6 +202,66 @@ describe('Household isolation (e2e)', () => {
         await expectBobsDataIntact();
       },
     );
+
+    it('category-limits: PUT and DELETE of a foreign category id answer 404', async () => {
+      const path = `${own()}/category-limits/${bobs.category}`;
+      await call(alice, 'put', path, {
+        period_type: 'MONTHLY',
+        amount: 10,
+      }).expect(404);
+      await call(alice, 'delete', path).expect(404);
+      await expectBobsDataIntact();
+    });
+
+    it('category-limits: a foreign group id answers 404', async () => {
+      const path = `${own()}/category-limits/groups/${bobs.group}`;
+      const body = { period_type: 'MONTHLY', amount: 10 };
+      const message = `Category group with ID ${bobs.group} not found`;
+      for (const [method, sent] of [
+        ['post', body],
+        ['put', body],
+        ['delete', undefined],
+      ] as const) {
+        const res = await call(alice, method, path, sent).expect(404);
+        expect(res.body).toMatchObject({ message });
+      }
+      const limits = await call(
+        bob,
+        'get',
+        `/households/${bob.householdId}/category-limits?include_history=true`,
+      ).expect(200);
+      expect(limits.body).toEqual([]);
+      await expectBobsDataIntact();
+    });
+
+    it('category-groups: PUT and DELETE of a foreign group id answer 404', async () => {
+      const path = `${own()}/category-groups/${bobs.group}`;
+      await call(alice, 'put', path, { name: 'x' }).expect(404);
+      await call(alice, 'delete', path).expect(404);
+      const res = await call(alice, 'get', `${own()}/category-groups`).expect(
+        200,
+      );
+      expect(
+        (res.body as CategoryGroupListDto).groups.map((g) => g.id),
+      ).not.toContain(bobs.group);
+      await expectBobsDataIntact();
+    });
+
+    it('category-groups: foreign groups and categories answer 404', async () => {
+      const groups = `${own()}/category-groups`;
+      await call(alice, 'put', `${groups}/${bobs.group}/categories`, {
+        category_ids: [alices.category],
+      }).expect(404);
+      await call(alice, 'put', `${groups}/${alices.group}/categories`, {
+        category_ids: [bobs.category],
+      }).expect(404);
+      await call(
+        alice,
+        'delete',
+        `${groups}/${bobs.group}/categories/${bobs.category}`,
+      ).expect(404);
+      await expectBobsDataIntact();
+    });
 
     it("bills: a foreign bill's image answers 404", async () => {
       await call(
@@ -212,7 +285,7 @@ describe('Household isolation (e2e)', () => {
 
     const expectOnlyOwn = async (base: string) => {
       const res = await call(alice, 'get', `${own()}/${base}`).expect(200);
-      const body = res.body as Array<{ id: string }> | { data: [] };
+      const body = res.body as { id: string }[] | { data: [] };
       const ids = (Array.isArray(body) ? body : body.data).map(
         (r: { id: string }) => r.id,
       );
@@ -220,20 +293,10 @@ describe('Household isolation (e2e)', () => {
       expect(ids.length).toBeGreaterThan(0);
     };
 
-    it.each([
-      'budgets',
-      'planing-horizons',
-      'categories',
-      'sub-categories',
-      'bills',
-    ])('%s: the list contains only own records', expectOnlyOwn);
-
-    // BUG (found here, not fixed in P32): GET /markets answers 500 as soon as
-    // the household has a market. MarketService counts bills with
-    // `market_id = ANY(?)`; knex expands the id array into a value list, so
-    // Postgres gets `ANY('<uuid>')` and fails with "malformed array literal".
-    it.skip('markets: the list contains only own records', () =>
-      expectOnlyOwn('markets'));
+    it.each(['categories', 'sub-categories', 'markets', 'bills'])(
+      '%s: the list contains only own records',
+      expectOnlyOwn,
+    );
 
     it('removing a non-member from own household answers 404', async () => {
       await call(alice, 'delete', `${own()}/members/${bobId}`).expect(404);
@@ -245,30 +308,6 @@ describe('Household isolation (e2e)', () => {
 
     it.each([
       [
-        'a planning horizon on a foreign budget',
-        'planing-horizons',
-        () => ({
-          name: 'x',
-          amount: 1,
-          currency: 'EUR',
-          period_type: 'MONTHLY',
-          budget_id: bobs.budget,
-        }),
-      ],
-      [
-        'a category in a foreign planning horizon',
-        'categories',
-        () => ({ name: 'x', planing_horizon_id: bobs.horizon }),
-      ],
-      [
-        'categories in bulk in a foreign planning horizon',
-        'categories/bulk',
-        () => ({
-          planing_horizon_id: bobs.horizon,
-          categories: [{ name: 'x' }],
-        }),
-      ],
-      [
         'a sub-category in a foreign category',
         'sub-categories',
         () => ({ name: 'x', category_id: bobs.category }),
@@ -277,6 +316,15 @@ describe('Household isolation (e2e)', () => {
         'sub-categories in bulk in a foreign category',
         'sub-categories/bulk',
         () => ({ category_id: bobs.category, sub_categories: [{ name: 'x' }] }),
+      ],
+      [
+        'a category limit for a foreign category',
+        'category-limits',
+        () => ({
+          category_id: bobs.category,
+          period_type: 'MONTHLY',
+          amount: 10,
+        }),
       ],
       [
         'a bill at a foreign market',

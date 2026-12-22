@@ -3,7 +3,13 @@ import { Capability } from './capability';
 import { LlmRequest } from './llm-request';
 import { ProviderName } from './llm-provider';
 
-export type TaskRequest = Omit<LlmRequest, 'jsonSchema' | 'modelOverride'>;
+export type TaskRequest = Omit<LlmRequest, 'jsonSchema' | 'modelOverride'> & {
+  /**
+   * What `ai_requests.prompt` stores instead of `messages` (for example a
+   * prompt with a bulky block replaced by a hash). Never sent to a provider.
+   */
+  logMessages?: { role: string; text: string }[];
+};
 
 /** A task's validated output plus the id of its `ai_requests` audit row. */
 export interface AiTaskResult<Out> {

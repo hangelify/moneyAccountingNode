@@ -2,29 +2,30 @@ import { applyDecorators } from '@nestjs/common';
 import { ApiResponse } from '@nestjs/swagger';
 import { CategoryResponseDto } from '../dto/category-response.dto';
 import { CategoryBaseResponseDto } from '../dto/category-base-response.dto';
+import { RecentCategoryDto } from '../dto/recent-categories.dto';
 
 /**
  * Common API responses used across category endpoints
  */
-export const ApiUnauthorizedResponse = () =>
+const ApiUnauthorizedResponse = () =>
   ApiResponse({
     status: 401,
     description: 'Unauthorized',
   });
 
-export const ApiNotFoundResponse = () =>
+const ApiNotFoundResponse = () =>
   ApiResponse({
     status: 404,
     description: 'Category not found',
   });
 
-export const ApiBadRequestResponse = (description?: string) =>
+const ApiBadRequestResponse = (description?: string) =>
   ApiResponse({
     status: 400,
     description: description || 'Bad request - Invalid input',
   });
 
-export const ApiConflictResponse = () =>
+const ApiConflictResponse = () =>
   ApiResponse({
     status: 409,
     description:
@@ -41,9 +42,7 @@ export const ApiCreateCategoryResponses = () =>
       description: 'Category created successfully',
       type: CategoryResponseDto,
     }),
-    ApiBadRequestResponse(
-      'Bad request - Invalid input or planning horizon not found',
-    ),
+    ApiBadRequestResponse('Bad request - Invalid input'),
     ApiConflictResponse(),
     ApiUnauthorizedResponse(),
   );
@@ -56,7 +55,7 @@ export const ApiBulkCreateCategoryResponses = () =>
       type: [CategoryResponseDto],
     }),
     ApiBadRequestResponse(
-      'Bad request - Invalid input or planning horizon not found, or duplicate names within the request',
+      'Bad request - Invalid input or duplicate names within the request',
     ),
     ApiConflictResponse(),
     ApiUnauthorizedResponse(),
@@ -80,6 +79,18 @@ export const ApiGetAllCategoriesResponses = () =>
       description: 'Categories retrieved successfully',
       type: [CategoryBaseResponseDto],
     }),
+    ApiUnauthorizedResponse(),
+  );
+
+export const ApiRecentCategoriesResponses = () =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      description:
+        "Category and sub-category pairs of the household's confirmed bills of the last 90 days, newest use first; deleted ones left out",
+      type: [RecentCategoryDto],
+    }),
+    ApiResponse({ status: 400, description: 'limit is not 1..50' }),
     ApiUnauthorizedResponse(),
   );
 

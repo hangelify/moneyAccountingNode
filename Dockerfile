@@ -1,4 +1,4 @@
-# Stages: deps -> test (lint, type-check, unit tests) | builder -> runtime.
+# Stages: deps -> test (npm audit, lint, type-check, unit tests) | builder -> runtime.
 # Jenkins builds `--target test`, then `--target runtime`; a plain
 # `docker build .` produces the runtime image (last stage).
 
@@ -10,14 +10,19 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm pkg delete scripts.prepare && npm ci
 
-# --- Lint, type check and unit tests (no database needed) ---
+# --- npm audit, lint, type check and unit tests (no database needed) ---
 FROM deps AS test
 
-COPY tsconfig*.json nest-cli.json eslint.config.mjs .prettierrc ./
+COPY tsconfig*.json nest-cli.json eslint.config.mjs eslint-suppressions.json .prettierrc ./
 COPY src ./src
 COPY scripts ./scripts
 COPY test ./test
-RUN npm run lint:check && npm run type-check && npm test
+# The full audit is a report only; the build fails on high/critical in
+# production dependencies. Same RUN as the tests so the layer cache never
+# skips the audit while src changes.
+RUN (npm audit || true) \
+  && npm audit --omit=dev --audit-level=high \
+  && npm run lint:check && npm run type-check && npm test
 
 # --- Build ---
 FROM deps AS builder
@@ -48,6 +53,10 @@ COPY --from=builder /app/dist ./dist
 # The MikroORM 7 CLI prefers the TypeScript config, entities and migrations
 # (src/) whenever it is not told otherwise; the image only ships dist/.
 ENV MIKRO_ORM_CLI_PREFER_TS=false
+
+# Production defaults (Swagger off, AI_REQUIRED on) must not depend on the
+# server's .env remembering NODE_ENV.
+ENV NODE_ENV=production
 
 COPY docker-entrypoint.sh ./
 RUN chmod +x docker-entrypoint.sh

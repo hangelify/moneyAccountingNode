@@ -10,6 +10,7 @@ import {
   HttpCode,
   HttpStatus,
   UseGuards,
+  Query,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -24,10 +25,15 @@ import { BulkCreateCategoryDto } from './dto/bulk-create-category.dto';
 import { UpdateCategoryDto } from './dto/update-category.dto';
 import { CategoryResponseDto } from './dto/category-response.dto';
 import { CategoryBaseResponseDto } from './dto/category-base-response.dto';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { HouseholdMemberGuard } from '../household/guards/household-member.guard';
-import type { HouseholdContext } from '../household/guards/household-member.guard';
-import { CurrentHousehold } from '../household/decorators/current-household.decorator';
+import {
+  DEFAULT_RECENT_CATEGORIES,
+  RecentCategoriesQueryDto,
+  RecentCategoryDto,
+} from './dto/recent-categories.dto';
+import { JwtAuthGuard } from '../auth';
+import { HouseholdMemberGuard } from '../household';
+import type { HouseholdContext } from '../household';
+import { CurrentHousehold } from '../household';
 import {
   ApiCreateCategoryResponses,
   ApiBulkCreateCategoryResponses,
@@ -36,6 +42,7 @@ import {
   ApiUpdateCategoryResponses,
   ApiDeleteCategoryResponses,
   ApiSeedDefaultCategoriesResponses,
+  ApiRecentCategoriesResponses,
 } from './decorators/api-responses.decorator';
 
 @ApiTags('categories')
@@ -52,7 +59,7 @@ export class CategoryController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
     summary:
-      'Seed (or restore) the default category tree for the household. Idempotent.',
+      'Seed (or restore) the default categories and their groups for the household. Idempotent.',
   })
   @ApiSeedDefaultCategoriesResponses()
   async seedDefaults(@CurrentHousehold() ctx: HouseholdContext): Promise<void> {
@@ -61,7 +68,7 @@ export class CategoryController {
 
   @Post('bulk')
   @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'Bulk create categories for a planning horizon' })
+  @ApiOperation({ summary: 'Bulk create categories' })
   @ApiBulkCreateCategoryResponses()
   async bulkCreateCategories(
     @CurrentHousehold() ctx: HouseholdContext,
@@ -94,6 +101,19 @@ export class CategoryController {
     @CurrentHousehold() ctx: HouseholdContext,
   ): Promise<CategoryBaseResponseDto[]> {
     return this.categoryService.getAllUserCategories(ctx.householdId);
+  }
+
+  @Get('recent')
+  @ApiOperation({ summary: 'Categories used recently, newest first' })
+  @ApiRecentCategoriesResponses()
+  async getRecentCategories(
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Query() query: RecentCategoriesQueryDto,
+  ): Promise<RecentCategoryDto[]> {
+    return this.categoryService.getRecentCategories(
+      ctx.householdId,
+      query.limit ?? DEFAULT_RECENT_CATEGORIES,
+    );
   }
 
   @Get(':id')

@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call -- тест читает аргументы вызовов нетипизированного мока SDK */
 import Anthropic from '@anthropic-ai/sdk';
 import { AnthropicProvider } from './anthropic.provider';
 import {
@@ -12,7 +12,6 @@ import {
 } from './__fixtures__/call-bounds.shared';
 
 const mockCreate = jest.fn();
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 const mockCtor = jest.fn((..._args: unknown[]) => ({
   messages: { create: mockCreate },
 }));
@@ -34,14 +33,14 @@ describe('AnthropicProvider', () => {
   });
 
   it('is disabled when ANTHROPIC_API_KEY is missing', () => {
-    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env['ANTHROPIC_API_KEY'];
     const p = new AnthropicProvider(testAiCallConfig());
     expect(p.isConfigured).toBe(false);
   });
 
   it('routes system messages to the system param and images as base64 blocks', async () => {
-    process.env.ANTHROPIC_API_KEY = 'x';
-    process.env.ANTHROPIC_MODEL = 'claude-sonnet-4-6';
+    process.env['ANTHROPIC_API_KEY'] = 'x';
+    process.env['ANTHROPIC_MODEL'] = 'claude-sonnet-4-6';
     mockCreate.mockResolvedValue({
       content: [{ type: 'text', text: '{"ok":true}' }],
       usage: { input_tokens: 5, output_tokens: 7 },
@@ -79,8 +78,8 @@ describe('AnthropicProvider', () => {
 
   describe('response handling', () => {
     beforeEach(() => {
-      process.env.ANTHROPIC_API_KEY = 'x';
-      process.env.ANTHROPIC_MODEL = 'claude-sonnet-4-6';
+      process.env['ANTHROPIC_API_KEY'] = 'x';
+      process.env['ANTHROPIC_MODEL'] = 'claude-sonnet-4-6';
     });
 
     const jsonReq = {
@@ -93,26 +92,26 @@ describe('AnthropicProvider', () => {
         content: [{ type: 'text', text: '{}' }],
         stop_reason: 'end_turn',
       });
-      delete process.env.ANTHROPIC_MAX_OUTPUT_TOKENS;
+      delete process.env['ANTHROPIC_MAX_OUTPUT_TOKENS'];
       await new AnthropicProvider(testAiCallConfig()).complete(jsonReq);
-      process.env.ANTHROPIC_MAX_OUTPUT_TOKENS = '8000';
+      process.env['ANTHROPIC_MAX_OUTPUT_TOKENS'] = '8000';
       try {
         await new AnthropicProvider(testAiCallConfig()).complete(jsonReq);
       } finally {
-        delete process.env.ANTHROPIC_MAX_OUTPUT_TOKENS;
+        delete process.env['ANTHROPIC_MAX_OUTPUT_TOKENS'];
       }
       expect(mockCreate.mock.calls[0][0].max_tokens).toBe(16000);
       expect(mockCreate.mock.calls[1][0].max_tokens).toBe(8000);
     });
 
     it('fails to start on an invalid ANTHROPIC_MAX_OUTPUT_TOKENS', () => {
-      process.env.ANTHROPIC_MAX_OUTPUT_TOKENS = 'lots';
+      process.env['ANTHROPIC_MAX_OUTPUT_TOKENS'] = 'lots';
       try {
         expect(() => new AnthropicProvider(testAiCallConfig())).toThrow(
           /ANTHROPIC_MAX_OUTPUT_TOKENS/,
         );
       } finally {
-        delete process.env.ANTHROPIC_MAX_OUTPUT_TOKENS;
+        delete process.env['ANTHROPIC_MAX_OUTPUT_TOKENS'];
       }
     });
 
@@ -234,11 +233,31 @@ describe('AnthropicProvider', () => {
         usage: { inputTokens: 5, outputTokens: 6 },
       });
     });
+
+    // SDK 1.24: the API could not make the output match the schema. The body
+    // may still parse as JSON, so the stop reason alone decides.
+    it('rejects schema_enforcement_failed as an invalid response', async () => {
+      mockCreate.mockResolvedValue({
+        content: [{ type: 'text', text: '{}' }],
+        stop_reason: 'schema_enforcement_failed',
+        usage: { input_tokens: 7, output_tokens: 8 },
+      });
+      const p = new AnthropicProvider(testAiCallConfig());
+      const err: unknown = await p.complete(jsonReq).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InvalidResponseError);
+      expect(err).not.toBeInstanceOf(TruncatedResponseError);
+      expect(err).not.toBeInstanceOf(RefusalError);
+      expect(err).toMatchObject({
+        message: expect.stringContaining('schema_enforcement_failed'),
+        raw: '{}',
+        usage: { inputTokens: 7, outputTokens: 8 },
+      });
+    });
   });
 
   it('classifies 429 as transient and 400 as non-transient', () => {
-    process.env.ANTHROPIC_API_KEY = 'x';
-    process.env.ANTHROPIC_MODEL = 'claude-sonnet-4-6';
+    process.env['ANTHROPIC_API_KEY'] = 'x';
+    process.env['ANTHROPIC_MODEL'] = 'claude-sonnet-4-6';
     const p = new AnthropicProvider(testAiCallConfig());
     expect(p.isTransient({ status: 429 })).toBe(true);
     expect(p.isTransient({ status: 400 })).toBe(false);

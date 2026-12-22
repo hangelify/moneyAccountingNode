@@ -12,6 +12,8 @@ import {
   ArrayMinSize,
   ArrayMaxSize,
   ValidateNested,
+  MaxLength,
+  ValidateIf,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -23,17 +25,22 @@ import {
   MAX_FISCAL_ID_LENGTH,
   PURCHASE_TIME_PATTERN,
 } from '../tasks/schemas/parsed-bill.schema';
-import { MAX_BILL_ITEMS } from './create-bill.dto';
+import { MAX_BILL_DESCRIPTION_LENGTH, MAX_BILL_ITEMS } from './create-bill.dto';
 import { ConfirmBillItemDto, NewMarketDto } from './confirm-bill.dto';
+
+const LINE_SHORTCUT =
+  'Manual bill with one line only; edits that line. Not together with items.';
 
 export class UpdateBillDto {
   @ApiPropertyOptional({
     format: 'uuid',
-    description: 'Use an existing market; not together with new_market',
+    description:
+      'Use an existing market; null unlinks the market. Not together with new_market',
+    nullable: true,
   })
   @IsUUID()
   @IsOptional()
-  market_id?: string;
+  market_id?: string | null;
 
   @ApiPropertyOptional({
     type: NewMarketDto,
@@ -63,8 +70,9 @@ export class UpdateBillDto {
   @IsOptional()
   total_amount?: number;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ maxLength: MAX_BILL_DESCRIPTION_LENGTH })
   @IsString()
+  @MaxLength(MAX_BILL_DESCRIPTION_LENGTH)
   @IsOptional()
   description?: string;
 
@@ -106,4 +114,40 @@ export class UpdateBillDto {
   @Type(() => ConfirmBillItemDto)
   @IsOptional()
   items?: ConfirmBillItemDto[];
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: `${LINE_SHORTCUT} Moves the line to this category; a sub-category of another category is dropped.`,
+  })
+  @IsUUID()
+  @IsOptional()
+  category_id?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description: `${LINE_SHORTCUT} Sets the sub-category and with it the category; null drops the sub-category.`,
+  })
+  @ValidateIf((o: UpdateBillDto) => o.sub_category_id !== null)
+  @IsUUID()
+  @IsOptional()
+  sub_category_id?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'coffee',
+    description: `${LINE_SHORTCUT} The line name.`,
+  })
+  @IsString()
+  @Length(1, 255)
+  @IsOptional()
+  note?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description: `${LINE_SHORTCUT} Manual group of the line; null resets it to the category's group.`,
+  })
+  @ValidateIf((o: UpdateBillDto) => o.group_id !== null)
+  @IsUUID()
+  @IsOptional()
+  group_id?: string | null;
 }

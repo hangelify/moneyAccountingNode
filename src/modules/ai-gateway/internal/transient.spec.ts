@@ -34,6 +34,16 @@ describe('isTransient', () => {
     expect(isTransient(bad)).toBe(false);
   });
 
+  // Anthropic SDK 1.18+: APIConnectionError is also an APIError (no status).
+  it('keeps SDK connection errors transient now that they are APIErrors', () => {
+    const conn = new Anthropic.APIConnectionError({ message: 'reset' });
+    expect(conn).toBeInstanceOf(Anthropic.APIError);
+    expect(isTransient(conn)).toBe(true);
+    const timeout = new Anthropic.APIConnectionTimeoutError();
+    expect(timeout).toBeInstanceOf(Anthropic.APIError);
+    expect(isTransient(timeout)).toBe(false);
+  });
+
   it('ignores unrelated errors', () => {
     expect(isTransient(new Error('boom'))).toBe(false);
     expect(isTransient(undefined)).toBe(false);
@@ -52,6 +62,25 @@ describe('retryAfterMs', () => {
     expect(
       retryAfterMs(at429({ 'retry-after-ms': '1500', 'retry-after': '3' })),
     ).toBe(1500);
+  });
+
+  it('reads retry-after from an Anthropic RateLimitError', () => {
+    const err = Anthropic.APIError.generate(
+      429,
+      {},
+      'rate',
+      new Headers({ 'retry-after': '2' }),
+    );
+    expect(err).toBeInstanceOf(Anthropic.RateLimitError);
+    expect(isTransient(err)).toBe(true);
+    expect(retryAfterMs(err)).toBe(2000);
+  });
+
+  it('reads retry-after from an OpenAI RateLimitError', () => {
+    const err = at429({ 'retry-after': '2' });
+    expect(err).toBeInstanceOf(OpenAI.RateLimitError);
+    expect(isTransient(err)).toBe(true);
+    expect(retryAfterMs(err)).toBe(2000);
   });
 
   it('reads an HTTP date relative to now', () => {

@@ -1,6 +1,6 @@
 {
   "name": "accounting",
-  "version": "0.0.1",
+  "version": "0.2.0",
   "description": "",
   "author": "",
   "private": true,
@@ -16,9 +16,15 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
-    "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
-    "lint:check": "eslint \"{src,apps,libs,test}/**/*.ts\"",
+    "lint": "eslint \"{src,apps,libs,test,scripts}/**/*.ts\" --fix",
+    "lint:check": "eslint \"{src,apps,libs,test,scripts}/**/*.ts\" --max-warnings 0 --report-unused-disable-directives",
+    "lint:prune": "eslint \"{src,apps,libs,test,scripts}/**/*.ts\" --prune-suppressions",
+    "dup": "jscpd",
+    "arch": "depcruise src test scripts --config .dependency-cruiser.cjs --ignore-known .dependency-cruiser-known-violations.json --output-type err",
+    "arch:baseline": "depcruise src test scripts --config .dependency-cruiser.cjs --baseline .dependency-cruiser-known-violations.json --baseline-mode shrink-only --output-type err",
+    "knip": "knip",
     "type-check": "tsc --noEmit",
+    "verify": "npm run type-check && npm run lint:check && npm run arch && npm run dup && npm run knip && npm run test",
     "test": "NODE_OPTIONS=--experimental-vm-modules jest",
     "test:watch": "NODE_OPTIONS=--experimental-vm-modules jest --watch",
     "test:cov": "NODE_OPTIONS=--experimental-vm-modules jest --coverage",
@@ -30,13 +36,16 @@
     "migration:list": "mikro-orm migration:list",
     "migration:pending": "mikro-orm migration:pending",
     "migration:check": "ts-node -r tsconfig-paths/register scripts/check-migrations.ts",
+    "migration:drift": "ts-node -r tsconfig-paths/register scripts/check-schema-drift.ts",
+    "migrations:lint": "ts-node -r tsconfig-paths/register scripts/lint-migrations.ts",
     "migration:fresh": "mikro-orm migration:fresh",
     "seed": "mikro-orm seeder:run",
     "seed:create": "mikro-orm seeder:create",
-    "prepare": "husky"
+    "prepare": "husky",
+    "fixtures:bank-statement": "ts-node -r tsconfig-paths/register scripts/bank-statement-fixtures.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.95.1",
+    "@anthropic-ai/sdk": "^1.24.0",
     "@aws-sdk/client-s3": "^3.1045.0",
     "@aws-sdk/s3-request-presigner": "^3.1045.0",
     "@mikro-orm/cli": "^7.2.5",
@@ -47,39 +56,41 @@
     "@mikro-orm/postgresql": "^7.2.5",
     "@mikro-orm/seeder": "^7.2.5",
     "@nest-lab/throttler-storage-redis": "^1.2.0",
-    "@nestjs/common": "^11.0.1",
-    "@nestjs/core": "^11.0.1",
-    "@nestjs/jwt": "^11.0.2",
-    "@nestjs/passport": "^11.0.5",
-    "@nestjs/platform-express": "^11.0.1",
-    "@nestjs/schedule": "^6.1.3",
-    "@nestjs/swagger": "^11.2.3",
-    "@nestjs/throttler": "^6.5.0",
+    "@nestjs/bullmq": "^12.0.2",
+    "@nestjs/common": "^12.6.3",
+    "@nestjs/core": "^12.6.3",
+    "@nestjs/jwt": "^12.0.5",
+    "@nestjs/passport": "^12.0.2",
+    "@nestjs/platform-express": "^12.6.3",
+    "@nestjs/schedule": "^12.0.4",
+    "@nestjs/swagger": "^12.1.3",
+    "@nestjs/throttler": "^6.8.0",
     "bcrypt": "^6.0.0",
+    "bullmq": "^6.5.3",
     "class-transformer": "^0.5.1",
-    "class-validator": "^0.14.3",
+    "class-validator": "^0.15.1",
     "cookie-parser": "^1.4.7",
     "dotenv": "^17.2.3",
     "file-type": "^21.3.4",
+    "helmet": "^8.3.0",
     "ioredis": "^5.11.0",
     "nodemailer": "^10.3.0",
-    "openai": "^6.37.0",
+    "openai": "^7.80.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "pg": "^8.16.3",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "sharp": "^0.35.5",
-    "swagger-ui-express": "^5.0.1",
-    "zod": "^4.6.7",
-    "zod-to-json-schema": "^3.25.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@eslint/eslintrc": "^3.2.0",
-    "@eslint/js": "^9.18.0",
-    "@nestjs/cli": "^11.0.0",
-    "@nestjs/schematics": "^11.0.0",
-    "@nestjs/testing": "^11.0.1",
+    "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
+    "@eslint/js": "^10.0.1",
+    "@nestjs/cli": "^12.0.15",
+    "@nestjs/schematics": "^12.0.17",
+    "@nestjs/testing": "^12.6.3",
+    "@pdf-lib/fontkit": "^1.1.1",
     "@swc-node/register": "^1.12.1",
     "@swc/core": "^1.16.18",
     "@types/bcrypt": "^6.0.0",
@@ -91,24 +102,27 @@
     "@types/passport-jwt": "^4.0.1",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^6.0.2",
-    "eslint": "^9.18.0",
+    "dependency-cruiser": "^18.7.2",
+    "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.0.1",
-    "eslint-plugin-prettier": "^5.2.2",
-    "globals": "^16.0.0",
+    "eslint-plugin-prettier": "^5.5.7",
+    "eslint-plugin-sonarjs": "^4.2.2",
+    "globals": "^17.14.0",
     "husky": "^9.1.7",
     "jest": "^30.0.0",
+    "jscpd": "^5.4.3",
+    "knip": "^6.45.1",
     "lint-staged": "^16.2.7",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
     "prettier": "^3.4.2",
-    "source-map-support": "^0.5.21",
+    "squawk-cli": "^2.72.0",
     "supertest": "^7.0.0",
-    "testcontainers": "^12.0.4",
     "ts-jest": "^29.2.5",
-    "ts-loader": "^9.5.2",
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
-    "typescript": "^5.7.3",
-    "typescript-eslint": "^8.20.0",
-    "wait-on": "^9.0.3"
+    "typescript": "~6.0.3",
+    "typescript-eslint": "~8.72.2"
   },
   "jest": {
     "moduleFileExtensions": [
@@ -130,15 +144,19 @@
   "lint-staged": {
     "*.ts": [
       "prettier --check",
-      "eslint --fix"
+      "eslint --max-warnings 0"
     ]
   },
   "overrides": {
-    "@nestjs/platform-express": {
-      "multer": "2.5.0"
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "11.0.12"
     },
-    "@nestjs/swagger": {
-      "js-yaml": "5.5.0"
+    "@nest-lab/throttler-storage-redis": {
+      "@nestjs/common": "$@nestjs/common",
+      "@nestjs/core": "$@nestjs/core"
+    },
+    "@nestjs/cli": {
+      "minimatch": "11.0.12"
     }
   }
 }

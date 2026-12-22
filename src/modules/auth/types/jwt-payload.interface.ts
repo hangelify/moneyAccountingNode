@@ -1,6 +1,6 @@
 import { User } from '../../../entities/user.entity';
 
-export type TokenType = 'access' | 'refresh';
+type TokenType = 'access' | 'refresh';
 
 // No personal data: the claims are readable by anyone holding the token.
 export interface JwtPayload {
@@ -22,4 +22,8 @@ export type AuthenticatedUser = Pick<
   | 'currency'
   | 'language_code'
   | 'email_verified_at'
-> & { sid: string };
+> & {
+  sid: string;
+  /** Expiry of the access token, in seconds since the epoch. */
+  exp: number;
+};

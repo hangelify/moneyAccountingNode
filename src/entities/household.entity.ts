@@ -28,7 +28,12 @@ export class Household extends BaseEntity {
   })
   currency!: Currency;
 
-  @ManyToOne(() => User, { nullable: false, fieldName: 'created_by' })
+  @ManyToOne(() => User, {
+    nullable: false,
+    fieldName: 'created_by',
+    foreignKeyName: 'households_created_by_fkey',
+    updateRule: 'no action',
+  })
   created_by!: Rel<User>;
 
   @Property({ type: 'timestamptz', nullable: false, defaultRaw: 'NOW()' })
@@ -36,6 +41,16 @@ export class Household extends BaseEntity {
 
   @Property({ type: 'timestamptz', nullable: true })
   deleted_at?: Date;
+
+  /** The household this one was copied from on a shared delete (HAN-163). */
+  @ManyToOne(() => Household, {
+    nullable: true,
+    fieldName: 'copied_from_id',
+    foreignKeyName: 'households_copied_from_id_fkey',
+    updateRule: 'no action',
+    deleteRule: 'set null',
+  })
+  copied_from?: Rel<Household> | null;
 
   @OneToMany(() => HouseholdMember, (m) => m.household)
   members = new Collection<HouseholdMember>(this);

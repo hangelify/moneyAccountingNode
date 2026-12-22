@@ -54,7 +54,7 @@ describe('duplicate bills schema (PostgreSQL)', () => {
     await em.flush();
     householdId = household.id;
     userId = user.id;
-    [billA, billB] = [a.id, b.id].sort();
+    [billA, billB] = [a.id, b.id].sort() as [string, string];
   });
 
   afterAll(async () => {
@@ -93,7 +93,7 @@ describe('duplicate bills schema (PostgreSQL)', () => {
     const rows = (await exec(
       `select "status", "duplicate_of_id" from "bills" where "id" = ?`,
       [billA],
-    )) as Array<{ status: string; duplicate_of_id: string }>;
+    )) as { status: string; duplicate_of_id: string }[];
     expect(rows[0]).toEqual({ status: 'duplicate', duplicate_of_id: billB });
   });
 

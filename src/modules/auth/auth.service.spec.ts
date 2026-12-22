@@ -4,7 +4,7 @@ import * as bcrypt from 'bcrypt';
 import { EntityManager, EntityRepository } from '@mikro-orm/core';
 import { AuthService } from './auth.service';
 import type { EmailVerificationService } from './email-verification/email-verification.service';
-import { CategoryDefaultsService } from '../category/category-defaults.service';
+import { CategoryDefaultsService } from '../category';
 import { User } from '../../entities/user.entity';
 import { RefreshToken } from '../../entities/refresh-token.entity';
 import { Session } from '../../entities/session.entity';
@@ -21,7 +21,7 @@ jest.mock('bcrypt', () => {
   return { ...actual, compare: jest.fn(compare) };
 });
 
-/* eslint-disable @typescript-eslint/no-unsafe-return */
+/* eslint-disable @typescript-eslint/no-unsafe-return -- реализации jest.Mock возвращают any */
 
 interface Deps {
   seedForHousehold: jest.Mock;
@@ -41,16 +41,17 @@ function makeService(opts?: Partial<Pick<Deps, 'seedForHousehold'>>): {
   const seedForHousehold =
     opts?.seedForHousehold ??
     jest.fn().mockResolvedValue({
+      groupsCreated: 9,
       categoriesCreated: 12,
       subCategoriesCreated: 70,
     });
 
   // env vars used by issueTokensForSession
-  process.env.JWT_SECRET = 'test-secret-at-least-32-chars-long-xxxxxx';
-  process.env.JWT_REFRESH_SECRET =
+  process.env['JWT_SECRET'] = 'test-secret-at-least-32-chars-long-xxxxxx';
+  process.env['JWT_REFRESH_SECRET'] =
     'test-refresh-secret-at-least-32-chars-long-xxxxxx';
-  process.env.JWT_EXPIRES_IN_MS = '900000';
-  process.env.JWT_REFRESH_EXPIRES_IN_MS = '604800000';
+  process.env['JWT_EXPIRES_IN_MS'] = '900000';
+  process.env['JWT_REFRESH_EXPIRES_IN_MS'] = '604800000';
 
   // Repository mocks: findOne returns null (no existing user) for user; create returns the entity passed.
   const createRefreshToken = jest.fn().mockImplementation((data) => data);
@@ -176,7 +177,7 @@ describe('AuthService.verifyEmail', () => {
 });
 
 describe('AuthService.register seeder hook', () => {
-  it('seeds default categories for the new user after persist', async () => {
+  it('seeds default categories in the registration transaction', async () => {
     const { service, deps } = makeService();
     await service.register(
       {
@@ -188,23 +189,27 @@ describe('AuthService.register seeder hook', () => {
       'jest',
     );
     expect(deps.seedForHousehold).toHaveBeenCalledTimes(1);
-    expect(deps.seedForHousehold).toHaveBeenCalledWith(expect.any(String));
+    expect(deps.seedForHousehold).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.anything(),
+    );
   });
 
-  it('does NOT fail registration when seedForHousehold throws', async () => {
+  it('fails registration when seedForHousehold throws', async () => {
     const { service } = makeService({
       seedForHousehold: jest.fn().mockRejectedValue(new Error('db down')),
     });
-    const tokens = await service.register(
-      {
-        email: 'new-user-2@test',
-        password: 'supersecret-password',
-        first_name: 'Test2',
-      },
-      '1.2.3.4',
-      'jest',
-    );
-    expect(tokens.access_token).toBeDefined();
+    await expect(
+      service.register(
+        {
+          email: 'new-user-2@test',
+          password: 'supersecret-password',
+          first_name: 'Test2',
+        },
+        '1.2.3.4',
+        'jest',
+      ),
+    ).rejects.toThrow('db down');
   });
 });
 
@@ -392,20 +397,24 @@ describe('AuthService.validateUser input types', () => {
 
 describe('AuthService REFRESH_REUSE_GRACE_SECONDS validation', () => {
   afterEach(() => {
-    delete process.env.REFRESH_REUSE_GRACE_SECONDS;
+    delete process.env['REFRESH_REUSE_GRACE_SECONDS'];
   });
 
   // An invalid value must stop startup: read lazily, it would only fail on
   // the reuse path and skip the session revocation there.
   it('fails at module init on an invalid value', () => {
-    process.env.REFRESH_REUSE_GRACE_SECONDS = '30s';
+    process.env['REFRESH_REUSE_GRACE_SECONDS'] = '30s';
     const { service } = makeService();
-    expect(() => service.onModuleInit()).toThrow('REFRESH_REUSE_GRACE_SECONDS');
+    expect(() => {
+      service.onModuleInit();
+    }).toThrow('REFRESH_REUSE_GRACE_SECONDS');
   });
 
   it('accepts an unset value', () => {
     const { service } = makeService();
-    expect(() => service.onModuleInit()).not.toThrow();
+    expect(() => {
+      service.onModuleInit();
+    }).not.toThrow();
   });
 });
-/* eslint-enable @typescript-eslint/no-unsafe-return */
+/* eslint-enable @typescript-eslint/no-unsafe-return -- конец блока выше */

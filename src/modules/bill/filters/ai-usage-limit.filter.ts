@@ -4,11 +4,11 @@ import {
   ExceptionFilter,
   HttpStatus,
 } from '@nestjs/common';
-import { Response } from 'express';
+import type { Response } from 'express';
 import {
   AiBudgetExceededError,
   AiCapacityExceededError,
-} from '../../ai-gateway/errors';
+} from '../../ai-gateway';
 import { aiErrorBody } from './ai-error-body';
 
 @Catch(AiBudgetExceededError, AiCapacityExceededError)

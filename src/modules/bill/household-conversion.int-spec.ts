@@ -14,9 +14,10 @@ import { User } from '../../entities/user.entity';
 import { BillStatus } from '../../types/bill-status.enum';
 import { Currency } from '../../types/currency.enum';
 import { ExchangeRateModule } from '../exchange-rate/exchange-rate.module';
-import { ExchangeRateService } from '../exchange-rate/exchange-rate.service';
-import { EXCHANGE_RATE_PROVIDER } from '../exchange-rate/exchange-rate.provider';
-import { StubProvider } from '../exchange-rate/testing/stub-exchange-rate.provider';
+import { ExchangeRateService } from '../exchange-rate';
+import { EXCHANGE_RATE_PROVIDER } from '../exchange-rate';
+import { StubProvider } from '../exchange-rate/testing';
+import { MarketService } from '../market';
 import { BillCrudService } from './bill-crud.service';
 import { BillDashboardService } from './bill-dashboard.service';
 import { SpendingBreakdownService } from './spending-breakdown.service';
@@ -27,6 +28,7 @@ import {
 } from './household-conversion';
 import type { BillResponseDto } from './dto/bill-response.dto';
 import type { BillDashboardResponseDto } from './dto/bill-dashboard.dto';
+import { defined } from '../../common/testing/defined';
 
 jest.setTimeout(30_000);
 
@@ -94,6 +96,7 @@ describe('household currency conversion (PostgreSQL)', () => {
       ],
       providers: [
         BillCrudService,
+        MarketService,
         BillConversionService,
         BillDuplicatesService,
         BillDashboardService,
@@ -153,7 +156,7 @@ describe('household currency conversion (PostgreSQL)', () => {
 
     const bill = (
       data: Record<string, unknown>,
-      items: Array<[SubCategory, number]>,
+      items: [SubCategory, number][],
     ) => {
       const b = em.create(Bill, {
         household,
@@ -165,6 +168,8 @@ describe('household currency conversion (PostgreSQL)', () => {
         em.create(BillSubCategory, {
           bill: b,
           sub_category: sub,
+          // As the bill service does: the sub-category's category.
+          category: sub.category,
           raw_name: 'item',
           product_count: 1,
           amount,
@@ -215,7 +220,7 @@ describe('household currency conversion (PostgreSQL)', () => {
     mdlHouseholdId = mdlHousehold.id;
     writeHouseholdId = writeHousehold.id;
     writeSubId = writeBread.id;
-    for (const key of Object.keys(id) as Array<keyof typeof id>) {
+    for (const key of Object.keys(id) as (keyof typeof id)[]) {
       id[key] = bills[key].id;
     }
   });
@@ -580,7 +585,7 @@ describe('household currency conversion (PostgreSQL)', () => {
         ['Food', 28],
         ['Home', 4],
       ]);
-      expect(tree.categories[0].sub_categories[0]).toMatchObject({
+      expect(tree.categories[0]?.sub_categories[0]).toMatchObject({
         name: 'bread',
         total: 28,
       });
@@ -648,7 +653,7 @@ describe('household currency conversion (PostgreSQL)', () => {
     /** An own household with confirmed bills of `[date, amount, currency]`. */
     async function ownHousehold(
       currency: Currency,
-      bills: Array<[string, number, Currency | null]>,
+      bills: [string, number, Currency | null][],
     ): Promise<{ hid: string; billIds: string[] }> {
       const em = orm.em.fork();
       const household = em.create(Household, {
@@ -716,7 +721,7 @@ describe('household currency conversion (PostgreSQL)', () => {
       ]);
       const mdl = res.by_currency[1];
       expect(
-        mdl.period_totals.find((p) => p.period === '2026-03-02')?.total,
+        mdl?.period_totals.find((p) => p.period === '2026-03-02')?.total,
       ).toBe(200);
     });
 
@@ -778,7 +783,7 @@ describe('household currency conversion (PostgreSQL)', () => {
           provider.calls = [];
           const first = await dashboard.getDashboard(hid, feb);
           expect(provider.calls).toEqual(['2026-02-23', '2026-02-24']);
-          expect(householdAmount(first, billIds[1])).toBe(4);
+          expect(householdAmount(first, defined(billIds[1]))).toBe(4);
 
           provider.calls = [];
           await dashboard.getDashboard(hid, feb);
@@ -808,7 +813,7 @@ describe('household currency conversion (PostgreSQL)', () => {
         { currency: Currency.MDL, bill_count: 1, amount: 50 },
       ]);
       expect(total(res, '2024-01-15')).toBe(0);
-      expect(householdAmount(res, billIds[0])).toBeNull();
+      expect(householdAmount(res, defined(billIds[0]))).toBeNull();
     });
 
     it('a rate older than a week is not used: provider down → unconverted', async () => {
@@ -832,8 +837,10 @@ describe('household currency conversion (PostgreSQL)', () => {
       expect(res.in_household_currency.unconverted).toEqual([
         { currency: Currency.MDL, bill_count: 1, amount: 100 },
       ]);
-      expect(householdAmount(res, billIds[0])).toBeNull();
-      expect((await listedBill(billIds[0], hid)).household_amount).toBeNull();
+      expect(householdAmount(res, defined(billIds[0]))).toBeNull();
+      expect(
+        (await listedBill(defined(billIds[0]), hid)).household_amount,
+      ).toBeNull();
     });
 
     it('more than 10 unsaved days → 10 calls; the next request fetches the remaining', async () => {
@@ -855,12 +862,12 @@ describe('household currency conversion (PostgreSQL)', () => {
         expect(provider.calls).toEqual(days.slice(0, 10));
         expect(first.in_household_currency.unconverted).toEqual([]);
         // Not fetched yet: the latest saved day, 01-10, is used.
-        expect(householdAmount(first, billIds[11])).toBe(4);
+        expect(householdAmount(first, defined(billIds[11]))).toBe(4);
 
         provider.calls = [];
         const second = await dashboard.getDashboard(hid, jan);
         expect(provider.calls).toEqual(days.slice(10));
-        expect(householdAmount(second, billIds[11])).toBe(3.7);
+        expect(householdAmount(second, defined(billIds[11]))).toBe(3.7);
 
         provider.calls = [];
         await dashboard.getDashboard(hid, jan);
@@ -895,7 +902,7 @@ describe('household currency conversion (PostgreSQL)', () => {
         provider.calls = [];
         const second = await dashboard.getDashboard(hid, may);
         expect(provider.calls).toEqual(['2024-05-20']);
-        expect(householdAmount(second, billIds[10])).toBe(4);
+        expect(householdAmount(second, defined(billIds[10]))).toBe(4);
       } finally {
         provider.answer = original;
       }
@@ -915,8 +922,8 @@ describe('household currency conversion (PostgreSQL)', () => {
 
       expect(provider.calls).toEqual([]);
       expect(res.in_household_currency.currency).toBe(Currency.USD);
-      expect(householdAmount(res, billIds[0])).toBe(11.11);
-      expect(householdAmount(res, billIds[1])).toBe(11.11);
+      expect(householdAmount(res, defined(billIds[0]))).toBe(11.11);
+      expect(householdAmount(res, defined(billIds[1]))).toBe(11.11);
       expect(total(res, '2026-03-02')).toBe(22.22);
     });
   });

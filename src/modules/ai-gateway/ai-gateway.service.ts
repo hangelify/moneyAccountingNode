@@ -26,8 +26,8 @@ import {
   InvalidResponseError,
 } from './internal/error-classifier';
 import type { FailureKind } from './internal/error-classifier';
-import { STORAGE_SERVICE } from '../storage/storage.service';
-import type { StorageService } from '../storage/storage.service';
+import { STORAGE_SERVICE } from '../storage';
+import type { StorageService } from '../storage';
 import { AI_CALL_CONFIG } from './internal/ai-call-config';
 import type { AiCallConfig } from './internal/ai-call-config';
 import { DeadlineExceededError, raceAbort } from './internal/retry';
@@ -104,7 +104,7 @@ export class AiGatewayService {
 
   // Requests still in flight have no cost yet, so concurrent calls of one
   // user can overshoot the budget by what they end up costing.
-  private async assertWithinBudget(userId: string): Promise<void> {
+  async assertWithinBudget(userId: string): Promise<void> {
     const spent = await this.logger.spentSinceUsd(
       userId,
       new Date(Date.now() - DAY_MS),
@@ -122,10 +122,9 @@ export class AiGatewayService {
     const ms = this.config.taskDeadlineMs;
     const endsAt = Date.now() + ms;
     const ctrl = new AbortController();
-    const timer = setTimeout(
-      () => ctrl.abort(new DeadlineExceededError(ms)),
-      ms,
-    );
+    const timer = setTimeout(() => {
+      ctrl.abort(new DeadlineExceededError(ms));
+    }, ms);
     try {
       return await this.runWithin(task, input, opts, {
         signal: ctrl.signal,
@@ -149,14 +148,16 @@ export class AiGatewayService {
     }
 
     // 2. Build normalized request
-    const baseReq = await task.buildRequest(input);
+    const { logMessages, ...baseReq } = await task.buildRequest(input);
     const jsonSchema = toProviderJsonSchema(task.outputSchema);
 
     // 3. Open audit parent row. Nothing is paid for yet, so unlike the later
     // audit writes this one may fail the call: running unaudited would hide
     // its cost from the daily budget.
     const promptForLog = {
-      messages: baseReq.messages.map((m) => ({ role: m.role, text: m.text })),
+      messages:
+        logMessages ??
+        baseReq.messages.map((m) => ({ role: m.role, text: m.text })),
     };
     const { parentId } = await this.logger.begin({
       taskName: task.name,
@@ -211,8 +212,7 @@ export class AiGatewayService {
     let lastError: unknown;
     let outOfTime = false;
     const failures: FailureKind[] = [];
-    for (let i = 0; i < candidates.length; i++) {
-      const provider = candidates[i];
+    for (const [i, provider] of candidates.entries()) {
       // The first provider always gets a go; later ones only with enough budget.
       if (i > 0 && deadline.remainingMs() < this.config.minAttemptBudgetMs) {
         outOfTime = true;

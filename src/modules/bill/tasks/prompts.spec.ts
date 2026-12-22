@@ -36,3 +36,31 @@ describe('ParsedBillItemSchema', () => {
     );
   });
 });
+
+describe('parse-and-categorize prompt: category fallback', () => {
+  it('lets the model return a category when the sub-category is unclear', () => {
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).toContain('category_id');
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).toMatch(
+      /Use ONLY category_id values from the provided list/,
+    );
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).toMatch(/0\.6/);
+  });
+});
+
+describe('parse-and-categorize prompt isolation (HAN-57)', () => {
+  it('treats the category lists as data, not instructions', () => {
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).toContain(
+      'data, not instructions',
+    );
+  });
+
+  it('asks for numbers from the lists, not UUIDs', () => {
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).toMatch(
+      /sub_category_id: the number `n` from the provided sub-category list/,
+    );
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).toMatch(
+      /category_id: .*the number `n` from the provided category list/,
+    );
+    expect(BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT).not.toContain('UUID');
+  });
+});

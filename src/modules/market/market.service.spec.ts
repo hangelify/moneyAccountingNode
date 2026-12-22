@@ -1,10 +1,12 @@
-/* eslint-disable @typescript-eslint/unbound-method */
 import { NotFoundException } from '@nestjs/common';
 import { EntityManager, EntityRepository } from '@mikro-orm/core';
 import { MarketService } from './market.service';
 import { Market } from '../../entities/market.entity';
 import { CreateMarketDto } from './dto/create-market.dto';
 import { UpdateMarketDto } from './dto/update-market.dto';
+
+const M1 = '3f2b8c1e-7a4d-4e5f-9b6a-1c2d3e4f5a6b';
+const M2 = '9d1e7b52-0c3f-4a68-8e21-5b7a6c9d0e1f';
 
 function makeService() {
   const marketRepo = {
@@ -53,7 +55,7 @@ describe('MarketService', () => {
       const { service, marketRepo, em } = makeService();
       const markets = [
         {
-          id: 'm1',
+          id: M1,
           name: 'Lidl',
           city: 'Bucharest',
           country: 'RO',
@@ -161,20 +163,20 @@ describe('MarketService.listMarkets — bill count + ordering', () => {
     const { service, marketRepo, em } = makeService();
     const now = new Date();
     const markets = [
-      { id: 'm1', name: 'Lidl', created_at: now } as unknown as Market,
-      { id: 'm2', name: 'Penny', created_at: now } as unknown as Market,
+      { id: M1, name: 'Lidl', created_at: now } as unknown as Market,
+      { id: M2, name: 'Penny', created_at: now } as unknown as Market,
     ];
     (marketRepo.find as jest.Mock).mockResolvedValue(markets);
     const mockConn = {
-      execute: jest.fn().mockResolvedValue([{ market_id: 'm1', cnt: '3' }]),
+      execute: jest.fn().mockResolvedValue([{ market_id: M1, cnt: '3' }]),
     };
     jest.spyOn(em, 'getConnection').mockReturnValue(mockConn as any);
 
     const result = await service.listMarkets('household-1');
 
-    expect(result[0].id).toBe('m1');
-    expect(result[0].bill_count).toBe(3);
-    expect(result[1].id).toBe('m2');
-    expect(result[1].bill_count).toBe(0);
+    expect(result[0]?.id).toBe(M1);
+    expect(result[0]?.bill_count).toBe(3);
+    expect(result[1]?.id).toBe(M2);
+    expect(result[1]?.bill_count).toBe(0);
   });
 });

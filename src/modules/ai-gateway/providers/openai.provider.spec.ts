@@ -11,7 +11,6 @@ import {
 } from './__fixtures__/call-bounds.shared';
 
 const mockCreate = jest.fn();
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 const mockCtor = jest.fn((..._args: unknown[]) => ({
   chat: { completions: { create: mockCreate } },
 }));
@@ -26,21 +25,21 @@ jest.mock('openai', () => {
   return { __esModule: true, default: MockOpenAI };
 });
 
-/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call -- тест читает аргументы вызовов нетипизированного мока SDK */
 describe('OpenAiProvider', () => {
   beforeEach(() => {
     mockCreate.mockReset();
   });
 
   it('is disabled when OPENAI_API_KEY is missing', () => {
-    delete process.env.OPENAI_API_KEY;
+    delete process.env['OPENAI_API_KEY'];
     const p = new OpenAiProvider(testAiCallConfig());
     expect(p.isConfigured).toBe(false);
   });
 
   it('uses response_format json_schema and encodes images as data URLs', async () => {
-    process.env.OPENAI_API_KEY = 'x';
-    process.env.OPENAI_MODEL = 'gpt-4o';
+    process.env['OPENAI_API_KEY'] = 'x';
+    process.env['OPENAI_MODEL'] = 'gpt-4o';
     mockCreate.mockResolvedValue({
       choices: [{ message: { content: '{"ok":true}' } }],
       usage: { prompt_tokens: 5, completion_tokens: 7 },
@@ -78,8 +77,8 @@ describe('OpenAiProvider', () => {
   });
 
   it('throws InvalidResponseError carrying the paid usage and raw body on non-JSON content', async () => {
-    process.env.OPENAI_API_KEY = 'x';
-    process.env.OPENAI_MODEL = 'gpt-4o';
+    process.env['OPENAI_API_KEY'] = 'x';
+    process.env['OPENAI_MODEL'] = 'gpt-4o';
     mockCreate.mockResolvedValue({
       choices: [{ message: { content: 'not json {' } }],
       usage: { prompt_tokens: 5, completion_tokens: 7 },
@@ -101,8 +100,8 @@ describe('OpenAiProvider', () => {
 
   describe('response handling', () => {
     beforeEach(() => {
-      process.env.OPENAI_API_KEY = 'x';
-      process.env.OPENAI_MODEL = 'gpt-4o';
+      process.env['OPENAI_API_KEY'] = 'x';
+      process.env['OPENAI_MODEL'] = 'gpt-4o';
     });
 
     const jsonReq = {
@@ -191,8 +190,8 @@ describe('OpenAiProvider', () => {
   });
 
   it('classifies 429/5xx as transient, 4xx otherwise as non-transient', () => {
-    process.env.OPENAI_API_KEY = 'x';
-    process.env.OPENAI_MODEL = 'gpt-4o';
+    process.env['OPENAI_API_KEY'] = 'x';
+    process.env['OPENAI_MODEL'] = 'gpt-4o';
     const p = new OpenAiProvider(testAiCallConfig());
     expect(p.isTransient({ status: 429 })).toBe(true);
     expect(p.isTransient({ status: 503 })).toBe(true);
@@ -209,4 +208,4 @@ describe('OpenAiProvider', () => {
     connectionError: () => new OpenAI.APIConnectionError({}),
   });
 });
-/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call */
+/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call -- конец блока выше */

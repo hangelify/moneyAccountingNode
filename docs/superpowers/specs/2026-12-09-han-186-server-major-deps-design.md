@@ -42,9 +42,29 @@ Linear: [HAN-186](https://linear.app/hangelify/issue/HAN-186) · родител�
 | # | Задача / ветка | Состав | На что смотреть |
 |---|---|---|---|
 | 1 | HAN-211 `chore/han-211-nestjs-12` | `@nestjs/common, core, platform-express, testing, swagger, jwt, passport, cli, schematics` → 12, `schedule` 6 → 12; `typescript` → 6.x (требование NestJS 12); `class-validator` 0.15 | migration guide v11→12; ESM-пакеты при CommonJS-приложении; порядок lifecycle-хуков (Redis, BullMQ, `bill-events.hub`); cron (`draft-cleanup`, `bill-batch.sweeper`, `retention`); guard'ы, Swagger, ValidationPipe; `overrides` для multer/js-yaml — актуальны ли |
-| 2 | HAN-212 `chore/han-212-ai-sdk` | `@anthropic-ai/sdk` 1.x, `openai` 7 | `messages.create`, `chat.completions.create`; классы ошибок в `ai-gateway/internal/error-classifier.ts`, `transient.ts`; `usage.ts` (токены → стоимость); контрактные тесты на фикстурах |
+| 2 | HAN-212 `chore/han-212-ai-sdk` | `@anthropic-ai/sdk` 1.x, `openai` 7 | `messages.create`, `chat.completions.create`; классы ошибок в `ai-gateway/internal/error-classifier.ts`, `transient.ts`; `usage.ts` (токены → стоимость); уточнения — в разделе «HAN-212: уточнения» ниже |
 | 3 | HAN-213 `chore/han-213-infra-deps` | `helmet` 9, `ioredis` 6, `file-type` 22, `dotenv` 18 + все миноры/патчи | `app.setup.ts` (helmet), `config/redis.ts`, throttler-storage-redis совместим с ioredis 6, `bill/receipt-image.ts` (file-type, ESM), `main.ts` (dotenv) |
 | 4 | HAN-214 `chore/han-214-ts-types` | `@types/node` 22 → 24, `@types/supertest` 7, `typescript` — последняя 6.x | type-check, ts-jest/ts-node/typescript-eslint на TS 6 |
+
+## HAN-212: уточнения (2026-12-22)
+
+Цели: `@anthropic-ai/sdk` ^0.95 → ^1.24, `openai` ^6.37 → ^7.80. Что из changelog'ов касается нас:
+
+- **Anthropic 1.0 шлёт API-версию 2026-10-21** (`anthropic-version`). На ней `temperature`/`top_p`/`top_k`
+  дают 400 — мы их не шлём. Ключ уходит как `Authorization: Bearer`, а не `X-Api-Key` — прокси и
+  заглушек, читающих `X-Api-Key`, у нас нет.
+- **Anthropic 1.24: новый `stop_reason: schema_enforcement_failed`.** Решение владельца: явная ветка в
+  `anthropic.provider.ts` → `InvalidResponseError` с понятным сообщением и usage (код `INVALID_RESPONSE`,
+  переключение на следующего провайдера). Отдельного кода ошибки и миграции enum не делаем.
+- **Anthropic 1.18: `APIConnectionError` — подкласс `APIError`.** Порядок проверок в `isTransient` /
+  `classifyError` закрепить тестами (таймаут → не transient, обрыв связи → transient).
+- **OpenAI 7:** Node ≥ 22 (Docker на 24), `APIError.headers` — Web `Headers` (наш `retryAfterMs` так и
+  читает), новые peer-зависимости опциональны. DeepSeek — тот же клиент с `baseURL`.
+- **Тесты формы ответа.** В `providers/__fixtures__` записанных ответов нет (только fake-провайдер),
+  спеки провайдеров мокают SDK целиком, так что смена SDK их не проверяет. Решение владельца: по одному
+  тесту на SDK — настоящий клиент с подменённым `fetch` возвращает ответ в форме текущего API;
+  проверяем текст, usage, stop reason и заголовки запроса (`anthropic-version: 2026-10-21`, Bearer у
+  Anthropic). Полные контрактные тесты — HAN-12, живые вызовы — HAN-225.
 
 ## Проверка в каждом PR
 

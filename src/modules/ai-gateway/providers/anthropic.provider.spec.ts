@@ -233,6 +233,26 @@ describe('AnthropicProvider', () => {
         usage: { inputTokens: 5, outputTokens: 6 },
       });
     });
+
+    // SDK 1.24: the API could not make the output match the schema. The body
+    // may still parse as JSON, so the stop reason alone decides.
+    it('rejects schema_enforcement_failed as an invalid response', async () => {
+      mockCreate.mockResolvedValue({
+        content: [{ type: 'text', text: '{}' }],
+        stop_reason: 'schema_enforcement_failed',
+        usage: { input_tokens: 7, output_tokens: 8 },
+      });
+      const p = new AnthropicProvider(testAiCallConfig());
+      const err: unknown = await p.complete(jsonReq).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(InvalidResponseError);
+      expect(err).not.toBeInstanceOf(TruncatedResponseError);
+      expect(err).not.toBeInstanceOf(RefusalError);
+      expect(err).toMatchObject({
+        message: expect.stringContaining('schema_enforcement_failed'),
+        raw: '{}',
+        usage: { inputTokens: 7, outputTokens: 8 },
+      });
+    });
   });
 
   it('classifies 429 as transient and 400 as non-transient', () => {

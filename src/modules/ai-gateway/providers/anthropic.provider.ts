@@ -148,6 +148,14 @@ export class AnthropicProvider implements LlmProvider {
     if (stopReason === 'refusal') {
       throw new RefusalError('Anthropic model refused to answer', text, usage);
     }
+    // The body may still parse, but it is not held to the schema.
+    if (stopReason === 'schema_enforcement_failed') {
+      throw new InvalidResponseError(
+        `Anthropic could not satisfy the output schema (stop_reason=${stopReason})`,
+        text,
+        usage,
+      );
+    }
     let json: unknown;
     if (req.jsonSchema) {
       try {

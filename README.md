@@ -477,6 +477,7 @@ CI runs `npm run migrations:lint` (locally: `MIGRATIONS_BASE=dev npm run migrati
   this.addSql(`set local statement_timeout = '60s';`);
   ```
 
+- **Data first, then DDL? Fire the budget revision triggers first.** The tables of a household's budget carry deferred triggers (HAN-269, `<table>_budget_revision`). Postgres refuses `alter table` or `create index` on a table that has pending trigger events in the same transaction, so a migration that writes rows of such a table and then changes it starts with `this.addSql('set constraints all immediate;');`.
 - **Indexes on existing tables are built `CONCURRENTLY`.** That cannot run inside a transaction, and MikroORM wraps each migration in one, so put such an index in a migration of its own:
 
   ```ts

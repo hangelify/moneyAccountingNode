@@ -100,12 +100,12 @@ INSERT / UPDATE / DELETE в таблицах (бюджет берётся из �
   `schemaGenerator.ignoreTriggers` и `ignoreRoutines`, чтобы `migration:drift` и `migration:create`
   не предлагали их удалить. Сравнение таблиц и колонок остаётся.
 - Миграция `Migration20261222201829_AddHouseholdRevision` следует правилам проекта (`lock_timeout`,
-  `statement_timeout`, Squawk). `down` удаляет триггеры, функции и колонку.
+  `statement_timeout`, Squawk). `down` удаляет триггеры, функции и таблицу `household_revisions`.
 
 ### API
 
 - `GET /households/:hid/revision` (JwtAuthGuard + HouseholdMemberGuard) →
-  `200 { "revision": 42 }`. Читает одну колонку и ничего не пишет.
+  `200 { "revision": 42 }`. Читает одну строку `household_revisions` (нет строки — 0) и ничего не пишет.
 - Поле `revision` добавляется и в ответ `GET /households/:hid`.
 - Контракт описан в Swagger: DTO и `@ApiOkResponse`; 403/404 — как у остальных эндпоинтов бюджета.
 - Клиент сравнивает значение только на равенство («изменилось / нет») и не считает разницу.

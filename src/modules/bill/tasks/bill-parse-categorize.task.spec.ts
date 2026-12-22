@@ -69,6 +69,62 @@ describe('BillParseCategorizeTask', () => {
     }
   });
 
+  describe('log copy', () => {
+    const base = {
+      image: Buffer.from('img'),
+      mediaType: 'image/jpeg' as const,
+    };
+    const hashOf = async (
+      subs: typeof subcategories,
+      cats: typeof categories,
+    ): Promise<string | undefined> => {
+      const req = await task.buildRequest({
+        ...base,
+        subcategories: subs,
+        categories: cats,
+      });
+      const user = req.logMessages?.find((m) => m.role === 'user');
+      return /subcategory_tree_hash: ([0-9a-f]{64})/.exec(
+        user?.text ?? '',
+      )?.[1];
+    };
+
+    it('logs a tree hash instead of the tree', async () => {
+      const req = await task.buildRequest({
+        ...base,
+        subcategories,
+        categories,
+      });
+      const user = req.logMessages?.find((m) => m.role === 'user');
+      expect(user?.text).toMatch(/subcategory_tree_hash: [0-9a-f]{64}/);
+      expect(user?.text).not.toContain('Bread');
+      expect(user?.text).not.toContain('Tomatoes');
+      expect(user?.text).not.toContain('Bakery');
+      expect(user?.text).toContain('Extract the bill data');
+      const system = req.logMessages?.find((m) => m.role === 'system');
+      expect(system?.text).toBe(
+        req.messages.find((m) => m.role === 'system')?.text,
+      );
+      expect(req.logMessages?.some((m) => m.role === 'user')).toBe(true);
+    });
+
+    it('hashes the same tree to the same value and a renamed sub differently', async () => {
+      const a = await hashOf(subcategories, categories);
+      const b = await hashOf(subcategories, categories);
+      const renamed = await hashOf(
+        [
+          { n: 1, category: 'Bakery', sub: 'Buns' },
+          { n: 2, category: 'Produce', sub: 'Tomatoes' },
+        ],
+        categories,
+      );
+      expect(a).toBeDefined();
+      expect(b).toBe(a);
+      expect(renamed).toBeDefined();
+      expect(renamed).not.toBe(a);
+    });
+  });
+
   it('does not ask the model for the full OCR text', async () => {
     const req = await task.buildRequest({
       image: Buffer.from('img'),

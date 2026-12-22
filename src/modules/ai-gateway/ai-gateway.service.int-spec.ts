@@ -348,6 +348,27 @@ describe('AiGatewayService', () => {
     });
   });
 
+  it("logs the task's logMessages as the prompt and never sends them to the provider", async () => {
+    const fake = new FakeLlmProvider(
+      'openai',
+      new Set<Capability>(['text', 'json']),
+      [okResponse({ ok: true })],
+    );
+    const svc = await boot([fake]);
+    await cleanupOwnedRows();
+    const logMessages = [
+      { role: 'system', text: 'You are a ping responder.' },
+      { role: 'user', text: 'tree_hash: abc' },
+    ];
+
+    await svc.run(new TunedPingTask({ logMessages }), { n: 1 });
+
+    const [parent] = await findOwnedParents();
+    expect(parent?.prompt).toEqual({ messages: logMessages });
+    expect(fake.requests[0]).not.toHaveProperty('logMessages');
+    expect(fake.requests[0]?.messages[1]?.text).toBe('n=1');
+  });
+
   it('records a truncated answer as TRUNCATED with its raw body', async () => {
     const fake = new FakeLlmProvider(
       'openai',

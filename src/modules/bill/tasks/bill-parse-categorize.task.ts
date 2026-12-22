@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { AiTask, TaskRequest } from '../../ai-gateway';
@@ -43,6 +44,15 @@ export class BillParseCategorizeTask extends AiTask<
   override readonly temperature = 0;
 
   buildRequest(input: Input): Promise<TaskRequest> {
+    const tail = 'Extract the bill data and categorize each item.';
+    const treeHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          subcategories: input.subcategories,
+          categories: input.categories,
+        }),
+      )
+      .digest('hex');
     return Promise.resolve({
       messages: [
         { role: 'system', text: BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT },
@@ -51,9 +61,14 @@ export class BillParseCategorizeTask extends AiTask<
           text:
             `Sub-categories (JSON; n = sub_category_id):\n${JSON.stringify(input.subcategories)}\n\n` +
             `Categories (JSON; n = category_id):\n${JSON.stringify(input.categories)}\n\n` +
-            `Extract the bill data and categorize each item.`,
+            tail,
           images: [{ data: input.image, mediaType: input.mediaType }],
         },
+      ],
+      // The audit row keeps a fingerprint of the tree, not the tree itself.
+      logMessages: [
+        { role: 'system', text: BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT },
+        { role: 'user', text: `subcategory_tree_hash: ${treeHash}\n\n${tail}` },
       ],
     });
   }

@@ -2633,7 +2633,13 @@
           "unique": true
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "categories_name_length_check",
+          "expression": "char_length(name) >= 1 and char_length(name) <= 40",
+          "definition": "check (char_length(name) >= 1 and char_length(name) <= 40)"
+        }
+      ],
       "triggers": [],
       "foreignKeys": {
         "categories_group_id_fkey": {
@@ -5879,7 +5885,13 @@
           "unique": true
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "sub_categories_name_length_check",
+          "expression": "char_length(name) >= 1 and char_length(name) <= 40",
+          "definition": "check (char_length(name) >= 1 and char_length(name) <= 40)"
+        }
+      ],
       "triggers": [],
       "foreignKeys": {
         "sub_categories_category_id_foreign": {

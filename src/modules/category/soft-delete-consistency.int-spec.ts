@@ -148,7 +148,9 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
     let subId: string;
 
     beforeEach(async () => {
-      const { categoryId, subIds } = await makeTree(`orphan-${randomUUID()}`);
+      const { categoryId, subIds } = await makeTree(
+        `orphan-${randomUUID().slice(0, 8)}`,
+      );
       await markCategoryDeleted(categoryId);
       subId = defined(subIds[0]);
     });
@@ -181,7 +183,7 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
     });
 
     it('is not offered to the model on parse-photo', async () => {
-      const live = await makeTree(`live-${randomUUID()}`);
+      const live = await makeTree(`live-${randomUUID().slice(0, 8)}`);
       const orchestrator = {
         parseAndCategorize: jest.fn().mockResolvedValue({
           data: {

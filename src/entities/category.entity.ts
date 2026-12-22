@@ -7,6 +7,7 @@ import {
   ManyToOne,
   OneToMany,
   Index,
+  Check,
 } from '@mikro-orm/decorators/legacy';
 import { BaseEntity } from './base.entity';
 import { SubCategory } from './sub-category.entity';
@@ -24,6 +25,10 @@ import { CategoryGroup } from './category-group.entity';
   name: 'categories_household_id_name_lower_unique',
   expression:
     'create unique index "categories_household_id_name_lower_unique" on "categories" ("household_id", lower("name")) where "deleted_at" is null',
+})
+@Check({
+  name: 'categories_name_length_check',
+  expression: 'char_length(name) >= 1 and char_length(name) <= 40',
 })
 export class Category extends BaseEntity {
   @Property({ type: 'varchar', length: 255, nullable: false })

@@ -67,7 +67,7 @@ describe('limits of a category group (PostgreSQL)', () => {
     const id = randomUUID();
     await sql(
       `insert into categories (id, name, household_id, group_id) values (?, ?, ?, ?)`,
-      [id, `Category ${id}`, a, groupId],
+      [id, `Category ${id.slice(0, 8)}`, a, groupId],
     );
     return { type: 'category', id };
   }

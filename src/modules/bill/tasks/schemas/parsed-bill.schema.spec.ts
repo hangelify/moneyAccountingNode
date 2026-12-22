@@ -24,7 +24,7 @@ const bill = {
 
 const categorizedItem = {
   ...item,
-  sub_category_id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+  sub_category_id: 3,
   category_id: null,
   category_confidence: 0.9,
   category_reasoning: 'Bread.',
@@ -192,13 +192,27 @@ describe('ParsedAndCategorizedBillSchema', () => {
     expect(r.items[0]).toEqual(categorizedItem);
   });
 
+  it.each([['3'], [3.5], [0], ['3f2504e0-4f89-41d3-9a0c-0305e82c3301']])(
+    'nulls the id %p that is not a positive integer',
+    (bad) => {
+      const r = ParsedAndCategorizedBillSchema.parse({
+        ...bill,
+        items: [{ ...categorizedItem, sub_category_id: bad, category_id: bad }],
+      });
+      expect(r.items[0]).toMatchObject({
+        sub_category_id: null,
+        category_id: null,
+      });
+    },
+  );
+
   it('nulls doubtful categorization fields instead of failing the response', () => {
     const r = ParsedAndCategorizedBillSchema.parse({
       ...bill,
       items: [
         {
           ...categorizedItem,
-          sub_category_id: 'not-a-uuid',
+          sub_category_id: '3',
           category_confidence: 1.7,
           category_reasoning: 42,
         },

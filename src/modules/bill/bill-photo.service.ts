@@ -4,6 +4,7 @@ import { EntityRepository } from '@mikro-orm/core';
 import { SubCategory } from '../../entities/sub-category.entity';
 import { Category } from '../../entities/category.entity';
 import { BillAiOrchestrator } from './bill-ai.orchestrator';
+import { numberCategories, type CategoryNumbering } from './category-numbering';
 import { toLineGroupRef } from './bill-lines';
 import type { ParsedBill } from './tasks/schemas/parsed-bill.schema';
 import type { ParsedAndCategorizedBill } from './tasks/schemas/parsed-and-categorized-bill.schema';
@@ -64,25 +65,19 @@ export class BillPhotoService {
       };
     }
 
-    const subsById = new Map(subs.map((s) => [s.id, s]));
-    const catsById = new Map(cats.map((c) => [c.id, c]));
-    const subcategories = subs.map((s) => ({
-      id: s.id,
-      category_name: s.category.name,
-      sub_category_name: s.name,
-    }));
+    const numbering = numberCategories(cats, subs);
 
     const { data, requestId } = await this.orchestrator.parseAndCategorize(
       image,
       mediaType,
       { userId, householdId },
       {
-        subcategories,
-        categories: cats.map((c) => ({ id: c.id, name: c.name })),
+        subcategories: numbering.subcategories,
+        categories: numbering.categories,
       },
     );
     return {
-      parsed: this.fromParsedAndCategorized(data, subsById, catsById),
+      parsed: this.fromParsedAndCategorized(data, numbering),
       requestId,
       isReceipt: isReceipt(data),
     };
@@ -117,8 +112,7 @@ export class BillPhotoService {
 
   private fromParsedAndCategorized(
     bill: ParsedAndCategorizedBill,
-    subsById: Map<string, SubCategory>,
-    catsById: Map<string, Category>,
+    { subByNumber, categoryByNumber }: CategoryNumbering,
   ): ParsedBillResponseDto {
     return {
       draft_id: '',
@@ -131,13 +125,13 @@ export class BillPhotoService {
       purchase_time: bill.purchase_time,
       items: bill.items.map((it): ParsedBillItemResponseDto => {
         const sub = it.sub_category_id
-          ? subsById.get(it.sub_category_id)
+          ? subByNumber.get(it.sub_category_id)
           : undefined;
         // A known sub-category decides the category; the model's category
-        // only stands in when there is none. Unknown ids drop to null.
+        // only stands in when there is none. Unknown numbers drop to null.
         const category =
           sub?.category ??
-          (it.category_id ? catsById.get(it.category_id) : undefined);
+          (it.category_id ? categoryByNumber.get(it.category_id) : undefined);
         return {
           name: it.name,
           quantity: it.quantity,

@@ -74,7 +74,7 @@ describe('DedupePersonalHouseholds migration (PostgreSQL)', () => {
 
   const addCategory = (householdId: string) =>
     sql(`insert into categories (name, household_id) values (?, ?)`, [
-      `category-${randomUUID()}`,
+      `category-${randomUUID().slice(0, 8)}`,
       householdId,
     ]);
 

@@ -69,7 +69,7 @@ describe('BillPhotoService', () => {
           weight_kg: null,
           price_per_kg: null,
           final_price: 1.2,
-          sub_category_id: 'sub-a',
+          sub_category_id: 1,
           category_confidence: 0.95,
           category_reasoning: 'bread',
         },
@@ -80,7 +80,7 @@ describe('BillPhotoService', () => {
           weight_kg: null,
           price_per_kg: null,
           final_price: 2.3,
-          sub_category_id: 'sub-b',
+          sub_category_id: 2,
           category_confidence: 0.9,
         },
       ],
@@ -113,6 +113,41 @@ describe('BillPhotoService', () => {
     });
   });
 
+  it('answers the entity id, never the number the model used (HAN-57)', async () => {
+    const bill = {
+      market_name: null,
+      bill_date: null,
+      currency: null,
+      total_amount: null,
+      items: [
+        {
+          name: 'MILK',
+          quantity: 1,
+          unit: 'piece',
+          weight_kg: null,
+          price_per_kg: null,
+          final_price: 1,
+          sub_category_id: 2,
+          category_confidence: 0.9,
+        },
+      ],
+    };
+    const svc = new BillPhotoService(
+      makeOrchestrator({ bill }),
+      makeRepo(makeSubs()),
+      catRepoFor(makeRepo(makeSubs())),
+    );
+    const { parsed } = await svc.parseAndCategorize(
+      Buffer.from('x'),
+      'image/png',
+      HOUSEHOLD_ID,
+      USER_ID,
+    );
+    const item = defined(parsed.items[0]);
+    expect(item.sub_category?.id).toBe('sub-b');
+    expect(item.category?.id).toBe('cat-b');
+  });
+
   it('answers the group of the category as a non-manual group (HAN-201)', async () => {
     const subs = [
       {
@@ -134,7 +169,7 @@ describe('BillPhotoService', () => {
         },
       },
     ];
-    const line = (name: string, sub: string | null): object => ({
+    const line = (name: string, sub: number | null): object => ({
       name,
       quantity: 1,
       unit: 'piece',
@@ -152,7 +187,7 @@ describe('BillPhotoService', () => {
           bill_date: null,
           currency: null,
           total_amount: 3,
-          items: [line('BUN', 'sub-a'), line('MILK', 'sub-b'), line('X', null)],
+          items: [line('BUN', 1), line('MILK', 2), line('X', null)],
         },
       }),
       repo,
@@ -223,7 +258,7 @@ describe('BillPhotoService', () => {
           weight_kg: null,
           price_per_kg: null,
           final_price: 1,
-          sub_category_id: 'ghost-id',
+          sub_category_id: 99,
           category_confidence: 0.8,
         },
       ],
@@ -256,7 +291,7 @@ describe('BillPhotoService', () => {
           weight_kg: null,
           price_per_kg: null,
           final_price: 1,
-          sub_category_id: 'sub-a',
+          sub_category_id: 1,
           category_confidence: null,
           category_reasoning: null,
         },
@@ -478,12 +513,12 @@ describe('BillPhotoService', () => {
       { userId: USER_ID, householdId: HOUSEHOLD_ID },
       {
         subcategories: [
-          { id: 'sub-a', category_name: 'Bread', sub_category_name: 'bun' },
-          { id: 'sub-b', category_name: 'Dairy', sub_category_name: 'milk' },
+          { n: 1, category: 'Bread', sub: 'bun' },
+          { n: 2, category: 'Dairy', sub: 'milk' },
         ],
         categories: [
-          { id: 'cat-a', name: 'Bread' },
-          { id: 'cat-b', name: 'Dairy' },
+          { n: 3, category: 'Bread' },
+          { n: 4, category: 'Dairy' },
         ],
       },
     );
@@ -551,14 +586,14 @@ describe('BillPhotoService', () => {
         jest.mocked(orchestrator.parseAndCategorize).mock.calls[0]?.[3]
           ?.categories,
       ).toEqual([
-        { id: 'cat-a', name: 'Bread' },
-        { id: 'cat-b', name: 'Dairy' },
-        { id: 'cat-c', name: 'Snacks' },
+        { n: 3, category: 'Bread' },
+        { n: 4, category: 'Dairy' },
+        { n: 5, category: 'Snacks' },
       ]);
     });
 
     it('keeps the category when the sub-category is unclear', async () => {
-      const { item } = await parse(billOf(line({ category_id: 'cat-c' })));
+      const { item } = await parse(billOf(line({ category_id: 5 })));
       expect(item.sub_category).toBeNull();
       expect(item.category).toEqual({ id: 'cat-c', name: 'Snacks' });
       expect(item.category_confidence).toBe(0.7);
@@ -567,30 +602,28 @@ describe('BillPhotoService', () => {
 
     it("takes the category of a known sub-category over the model's category_id", async () => {
       const { item } = await parse(
-        billOf(line({ sub_category_id: 'sub-a', category_id: 'cat-b' })),
+        billOf(line({ sub_category_id: 1, category_id: 4 })),
       );
       expect(item.category).toEqual({ id: 'cat-a', name: 'Bread' });
     });
 
     it('falls back to the category when the sub-category id is unknown', async () => {
       const { item } = await parse(
-        billOf(line({ sub_category_id: 'sub-x', category_id: 'cat-b' })),
+        billOf(line({ sub_category_id: 99, category_id: 4 })),
       );
       expect(item.sub_category).toBeNull();
       expect(item.category?.id).toBe('cat-b');
     });
 
     it('drops a category id not in the household list', async () => {
-      const { item } = await parse(
-        billOf(line({ category_id: 'cat-foreign' })),
-      );
+      const { item } = await parse(billOf(line({ category_id: 99 })));
       expect(item.category).toBeNull();
       expect(item.group).toBeNull();
     });
 
     it('categorizes when the household has categories but no sub-categories', async () => {
       const { orchestrator, item } = await parse(
-        billOf(line({ category_id: 'cat-c' })),
+        billOf(line({ category_id: 1 })),
         [],
         [CATS[2]],
       );
@@ -607,7 +640,7 @@ describe('BillPhotoService', () => {
 
     it('answers the group of a category-only line', async () => {
       const { item } = await parse(
-        billOf(line({ category_id: 'cat-g' })),
+        billOf(line({ category_id: 1 })),
         [],
         [
           {

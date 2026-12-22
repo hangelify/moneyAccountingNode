@@ -59,7 +59,7 @@ describe('deleteCategory and the category limit (PostgreSQL)', () => {
     const id = randomUUID();
     await sql(
       `insert into categories (id, name, household_id) values (?, ?, ?)`,
-      [id, `Del ${id}`, householdId],
+      [id, `Del ${id.slice(0, 8)}`, householdId],
     );
     return id;
   }

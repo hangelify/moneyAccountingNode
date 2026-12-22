@@ -99,7 +99,11 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
       } as never),
     );
     await em.flush();
-    return { categoryId: category.id, subIds: subs.map((s) => s.id) };
+    return {
+      categoryId: category.id,
+      subIds: subs.map((s) => s.id),
+      label,
+    };
   }
 
   /** Soft-deletes the category row only, as the code before the cascade did. */
@@ -148,7 +152,9 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
     let subId: string;
 
     beforeEach(async () => {
-      const { categoryId, subIds } = await makeTree(`orphan-${randomUUID()}`);
+      const { categoryId, subIds } = await makeTree(
+        `orphan-${randomUUID().slice(0, 8)}`,
+      );
       await markCategoryDeleted(categoryId);
       subId = defined(subIds[0]);
     });
@@ -181,7 +187,7 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
     });
 
     it('is not offered to the model on parse-photo', async () => {
-      const live = await makeTree(`live-${randomUUID()}`);
+      const live = await makeTree(`live-${randomUUID().slice(0, 8)}`);
       const orchestrator = {
         parseAndCategorize: jest.fn().mockResolvedValue({
           data: {
@@ -206,12 +212,16 @@ describe('soft delete of categories and their sub-categories (PostgreSQL)', () =
       const calls = (orchestrator.parseAndCategorize as jest.Mock).mock
         .calls as unknown[][];
       expect(calls).toHaveLength(1);
+      // The model input carries request numbers and names, not ids.
       const lists = defined(calls[0])[3] as {
-        subcategories: { id: string }[];
+        subcategories: { n: number; category: string; sub: string }[];
       };
-      const offered = lists.subcategories.map((s) => s.id);
-      expect(offered).toEqual(expect.arrayContaining(live.subIds));
-      expect(offered).not.toContain(subId);
+      const orphan = await orm.em.fork().findOneOrFail(SubCategory, subId);
+      const offered = lists.subcategories.map((s) => s.sub);
+      expect(offered).toEqual(
+        expect.arrayContaining([`${live.label} sub a`, `${live.label} sub b`]),
+      );
+      expect(offered).not.toContain(orphan.name);
     });
   });
 });

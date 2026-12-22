@@ -85,7 +85,7 @@ describe('category limits (PostgreSQL)', () => {
       `insert into categories (id, name, household_id, deleted_at) values (?, ?, ?, ?)`,
       [
         id,
-        opts.name ?? `Limits ${id}`,
+        opts.name ?? `Limits ${id.slice(0, 8)}`,
         household,
         opts.deleted ? new Date() : null,
       ],

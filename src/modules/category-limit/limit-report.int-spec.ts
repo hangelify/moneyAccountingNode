@@ -149,7 +149,7 @@ describe('limits report (PostgreSQL)', () => {
     const id = randomUUID();
     await sql(
       `insert into categories (id, name, household_id) values (?, ?, ?)`,
-      [id, name ?? `Report ${id}`, hid],
+      [id, name ?? `Report ${id.slice(0, 8)}`, hid],
     );
     householdOf.set(id, hid);
     return id;
@@ -1611,7 +1611,7 @@ describe('limits report (PostgreSQL)', () => {
         expect(row.categories).toEqual([
           {
             category_id: bread,
-            category_name: `Report ${bread}`,
+            category_name: `Report ${bread.slice(0, 8)}`,
             category_archived: true,
             spent: 10,
             unconverted_lines: 0,

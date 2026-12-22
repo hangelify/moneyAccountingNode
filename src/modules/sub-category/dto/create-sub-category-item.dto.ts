@@ -1,16 +1,19 @@
-import { IsString, IsOptional, MinLength, MaxLength } from 'class-validator';
+import { IsString, IsOptional } from 'class-validator';
+import {
+  NAME_MAX_LENGTH,
+  NAME_RULES_DESCRIPTION,
+  NameRules,
+} from '../../../common/validators/name-rules';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateSubCategoryItemDto {
   @ApiProperty({
-    description: 'Sub-category name',
+    description: NAME_RULES_DESCRIPTION,
     example: 'Groceries',
     minLength: 1,
-    maxLength: 255,
+    maxLength: NAME_MAX_LENGTH,
   })
-  @IsString()
-  @MinLength(1)
-  @MaxLength(255)
+  @NameRules()
   name!: string;
 
   @ApiPropertyOptional({

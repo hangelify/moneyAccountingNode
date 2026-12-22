@@ -18,22 +18,14 @@ describe('BillAiOrchestrator', () => {
           weight_kg: null,
           price_per_kg: null,
           final_price: 2,
-          sub_category_id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+          sub_category_id: 1,
           category_confidence: 0.9,
         },
       ],
     };
-    const subcategories = [
-      {
-        id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        category_name: 'Bakery',
-        sub_category_name: 'Bread',
-      },
-    ];
+    const subcategories = [{ n: 1, category: 'Bakery', sub: 'Bread' }];
 
-    const categories = [
-      { id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', name: 'Bakery' },
-    ];
+    const categories = [{ n: 2, category: 'Bakery' }];
 
     const runMock = jest
       .fn()

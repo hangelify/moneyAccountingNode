@@ -145,7 +145,7 @@ describe('draft from AI output (PostgreSQL)', () => {
           weight_kg: null,
           price_per_kg: 1e9,
           final_price: 12.5,
-          sub_category_id: 'not-a-uuid',
+          sub_category_id: 'not-a-number',
           category_confidence: 1.7,
           category_reasoning: 'n/a',
         },
@@ -869,7 +869,8 @@ describe('draft from AI output (PostgreSQL)', () => {
             price_per_kg: null,
             final_price: 3,
             sub_category_id: null,
-            category_id: categoryId,
+            // Numbers of this request: Bread = 1, then Food = 2, Other = 3.
+            category_id: 2,
             category_confidence: 0.7,
             category_reasoning: 'Cheese is food.',
           },

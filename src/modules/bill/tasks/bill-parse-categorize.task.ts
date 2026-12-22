@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { AiTask, TaskRequest } from '../../ai-gateway';
@@ -9,14 +10,14 @@ import {
 import { BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT } from './prompts';
 
 const SubCategoryInfoSchema = z.object({
-  id: z.string().uuid(),
-  category_name: z.string(),
-  sub_category_name: z.string(),
+  n: z.number().int().positive(),
+  category: z.string(),
+  sub: z.string(),
 });
 
 const CategoryInfoSchema = z.object({
-  id: z.uuid(),
-  name: z.string(),
+  n: z.number().int().positive(),
+  category: z.string(),
 });
 
 const InputSchema = z.object({
@@ -43,24 +44,31 @@ export class BillParseCategorizeTask extends AiTask<
   override readonly temperature = 0;
 
   buildRequest(input: Input): Promise<TaskRequest> {
-    const categories = input.categories
-      .map((c) => `${c.id} | ${c.name}`)
-      .join('\n');
-    const tree = input.subcategories
-      .map((s) => `${s.id} | ${s.category_name} > ${s.sub_category_name}`)
-      .join('\n');
-
+    const tail = 'Extract the bill data and categorize each item.';
+    const treeHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          subcategories: input.subcategories,
+          categories: input.categories,
+        }),
+      )
+      .digest('hex');
     return Promise.resolve({
       messages: [
         { role: 'system', text: BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT },
         {
           role: 'user',
           text:
-            `Available categories (category_id | category):\n${categories}\n\n` +
-            `Available sub-categories (sub_category_id | category > sub_category):\n${tree}\n\n` +
-            `Extract the bill data and categorize each item.`,
+            `Sub-categories (JSON; n = sub_category_id):\n${JSON.stringify(input.subcategories)}\n\n` +
+            `Categories (JSON; n = category_id):\n${JSON.stringify(input.categories)}\n\n` +
+            tail,
           images: [{ data: input.image, mediaType: input.mediaType }],
         },
+      ],
+      // The audit row keeps a fingerprint of the tree, not the tree itself.
+      logMessages: [
+        { role: 'system', text: BILL_PARSE_CATEGORIZE_SYSTEM_PROMPT },
+        { role: 'user', text: `subcategory_tree_hash: ${treeHash}\n\n${tail}` },
       ],
     });
   }

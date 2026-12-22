@@ -1048,11 +1048,6 @@
       "count": 1
     }
   },
-  "src/modules/bill/tasks/bill-parse-categorize.task.ts": {
-    "@typescript-eslint/no-deprecated": {
-      "count": 1
-    }
-  },
   "src/modules/bill/tasks/bill-parser.task.spec.ts": {
     "@typescript-eslint/no-unnecessary-condition": {
       "count": 1

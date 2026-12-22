@@ -148,14 +148,16 @@ export class AiGatewayService {
     }
 
     // 2. Build normalized request
-    const baseReq = await task.buildRequest(input);
+    const { logMessages, ...baseReq } = await task.buildRequest(input);
     const jsonSchema = toProviderJsonSchema(task.outputSchema);
 
     // 3. Open audit parent row. Nothing is paid for yet, so unlike the later
     // audit writes this one may fail the call: running unaudited would hide
     // its cost from the daily budget.
     const promptForLog = {
-      messages: baseReq.messages.map((m) => ({ role: m.role, text: m.text })),
+      messages:
+        logMessages ??
+        baseReq.messages.map((m) => ({ role: m.role, text: m.text })),
     };
     const { parentId } = await this.logger.begin({
       taskName: task.name,

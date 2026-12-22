@@ -657,6 +657,42 @@ describe('confirm and create bill (PostgreSQL)', () => {
       ]);
     });
 
+    it('createBill saves a zero line (part of a set)', async () => {
+      const created = await crud().createBill(householdId, userId, {
+        ...required,
+        total_amount: 10,
+        items: priced(10, 0),
+      });
+      expect(created.amount_mismatch).toBe(false);
+      const { items: saved } = await load(created.id);
+      expect(saved.map((i) => String(i.amount)).sort()).toEqual([
+        '0.00',
+        '10.00',
+      ]);
+    });
+
+    it('updateBill saves a zero line (part of a set)', async () => {
+      const created = await crud().createBill(householdId, userId, {
+        ...required,
+        total_amount: 10,
+        items: priced(10),
+      });
+      // A read receipt: a manual bill's only line follows its total (HAN-49).
+      await orm.em
+        .fork()
+        .nativeUpdate(Bill, { id: created.id }, { source: BillSource.PHOTO });
+
+      const updated = await crud().updateBill(created.id, householdId, {
+        items: priced(10, 0),
+      });
+      expect(updated.amount_mismatch).toBe(false);
+      const { items: saved } = await load(created.id);
+      expect(saved.map((i) => String(i.amount)).sort()).toEqual([
+        '0.00',
+        '10.00',
+      ]);
+    });
+
     it('is true when the confirmed items exceed a discounted total', async () => {
       const id = await makeDraft();
       const result = await crud().confirmBill(id, householdId, userId, {

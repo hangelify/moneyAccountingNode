@@ -36,6 +36,16 @@ describe('classifyError', () => {
     );
   });
 
+  // Anthropic SDK 1.18+: APIConnectionError is also an APIError, with no status.
+  it('does not classify a dropped connection as TIMEOUT or a 4xx', () => {
+    for (const err of [
+      new Anthropic.APIConnectionError({ message: 'reset' }),
+      new OpenAI.APIConnectionError({ message: 'reset' }),
+    ]) {
+      expect(classifyError(err).code).toBe(AiAttemptErrorCode.UNKNOWN);
+    }
+  });
+
   it('classifies RetryExhaustedError by its underlying cause', () => {
     const exhausted = new RetryExhaustedError({ status: 429 });
     expect(classifyError(exhausted).code).toBe(AiAttemptErrorCode.RATE_LIMIT);

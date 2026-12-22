@@ -45,7 +45,7 @@
     "fixtures:bank-statement": "ts-node -r tsconfig-paths/register scripts/bank-statement-fixtures.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.95.1",
+    "@anthropic-ai/sdk": "^1.24.0",
     "@aws-sdk/client-s3": "^3.1045.0",
     "@aws-sdk/s3-request-presigner": "^3.1045.0",
     "@mikro-orm/cli": "^7.2.5",
@@ -75,7 +75,7 @@
     "helmet": "^8.3.0",
     "ioredis": "^5.11.0",
     "nodemailer": "^10.3.0",
-    "openai": "^6.37.0",
+    "openai": "^7.80.0",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "pg": "^8.16.3",

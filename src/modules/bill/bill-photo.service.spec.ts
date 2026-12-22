@@ -12,8 +12,8 @@ describe('BillPhotoService', () => {
 
   function makeSubs() {
     return [
-      { id: 1, name: 'bun', category: { id: 'cat-a', name: 'Bread' } },
-      { id: 2, name: 'milk', category: { id: 'cat-b', name: 'Dairy' } },
+      { id: 'sub-a', name: 'bun', category: { id: 'cat-a', name: 'Bread' } },
+      { id: 'sub-b', name: 'milk', category: { id: 'cat-b', name: 'Dairy' } },
     ];
   }
 
@@ -99,7 +99,7 @@ describe('BillPhotoService', () => {
     expect(res.items).toHaveLength(2);
     expect(res).not.toHaveProperty('raw_extracted_text');
     expect(res.items[0]?.sub_category).toEqual({
-      id: 1,
+      id: 'sub-a',
       name: 'bun',
       category_name: 'Bread',
     });
@@ -107,16 +107,51 @@ describe('BillPhotoService', () => {
     expect(res.items[0]?.category_confidence).toBe(0.95);
     expect(res.items[0]?.category_reasoning).toBe('bread');
     expect(res.items[1]?.sub_category).toEqual({
-      id: 2,
+      id: 'sub-b',
       name: 'milk',
       category_name: 'Dairy',
     });
   });
 
+  it('answers the entity id, never the number the model used (HAN-57)', async () => {
+    const bill = {
+      market_name: null,
+      bill_date: null,
+      currency: null,
+      total_amount: null,
+      items: [
+        {
+          name: 'MILK',
+          quantity: 1,
+          unit: 'piece',
+          weight_kg: null,
+          price_per_kg: null,
+          final_price: 1,
+          sub_category_id: 2,
+          category_confidence: 0.9,
+        },
+      ],
+    };
+    const svc = new BillPhotoService(
+      makeOrchestrator({ bill }),
+      makeRepo(makeSubs()),
+      catRepoFor(makeRepo(makeSubs())),
+    );
+    const { parsed } = await svc.parseAndCategorize(
+      Buffer.from('x'),
+      'image/png',
+      HOUSEHOLD_ID,
+      USER_ID,
+    );
+    const item = defined(parsed.items[0]);
+    expect(item.sub_category?.id).toBe('sub-b');
+    expect(item.category?.id).toBe('cat-b');
+  });
+
   it('answers the group of the category as a non-manual group (HAN-201)', async () => {
     const subs = [
       {
-        id: 1,
+        id: 'sub-a',
         name: 'bun',
         category: {
           id: 'cat-a',
@@ -125,7 +160,7 @@ describe('BillPhotoService', () => {
         },
       },
       {
-        id: 2,
+        id: 'sub-b',
         name: 'milk',
         category: {
           id: 'cat-b',

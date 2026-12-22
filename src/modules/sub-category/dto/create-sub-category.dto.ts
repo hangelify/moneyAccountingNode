@@ -1,22 +1,19 @@
+import { IsString, IsOptional, IsUUID } from 'class-validator';
 import {
-  IsString,
-  IsOptional,
-  IsUUID,
-  MinLength,
-  MaxLength,
-} from 'class-validator';
+  NAME_MAX_LENGTH,
+  NameRules,
+} from '../../../common/validators/name-rules';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateSubCategoryDto {
   @ApiProperty({
-    description: 'Sub-category name',
+    description:
+      "1–40 characters: letters, digits, spaces, emoji and & - , . ( ) ' /",
     example: 'Groceries',
     minLength: 1,
-    maxLength: 255,
+    maxLength: NAME_MAX_LENGTH,
   })
-  @IsString()
-  @MinLength(1)
-  @MaxLength(255)
+  @NameRules()
   name!: string;
 
   @ApiPropertyOptional({

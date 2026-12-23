@@ -115,4 +115,20 @@ describe('Budget revision (e2e)', () => {
       .set('Authorization', auth(stranger))
       .expect(403);
   });
+
+  it('is documented in Swagger', async () => {
+    const res = await http().get('/api-json').expect(200);
+    const doc = res.body as {
+      paths: Record<string, Record<string, unknown>>;
+      components: {
+        schemas: Record<string, { properties?: Record<string, unknown> }>;
+      };
+    };
+    expect(doc.paths['/households/{hid}/revision']?.['get']).toBeDefined();
+    for (const name of ['HouseholdRevisionDto', 'HouseholdDetailResponseDto']) {
+      expect(
+        doc.components.schemas[name]?.properties?.['revision'],
+      ).toMatchObject({ type: 'number' });
+    }
+  });
 });

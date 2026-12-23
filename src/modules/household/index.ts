@@ -6,6 +6,7 @@
 export type {
   HouseholdDetailResponseDto,
   HouseholdResponseDto,
+  HouseholdRevisionDto,
   InviteListItemDto,
   InviteResponseDto,
 } from './dto/household-response.dto';

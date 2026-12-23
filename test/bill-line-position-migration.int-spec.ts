@@ -61,6 +61,10 @@ describe('AddBillLinePosition migration (PostgreSQL)', () => {
 
   beforeEach(async () => {
     trx = await conn().begin();
+    // The budget revision triggers (HAN-269) are deferred to commit; this
+    // transaction writes rows and then alters their tables, which Postgres
+    // refuses while trigger events are pending.
+    await conn().execute('set constraints all immediate', [], 'run', trx);
     // The test database is migrated already: back to the schema before.
     await sql(
       `alter table bill_sub_categories drop column if exists "position"`,

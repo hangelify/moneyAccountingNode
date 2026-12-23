@@ -17,6 +17,7 @@ import {
 } from '@mikro-orm/core';
 import { createHash, randomBytes } from 'crypto';
 import { Household } from '../../entities/household.entity';
+import { HouseholdRevision } from '../../entities/household-revision.entity';
 import { HouseholdMember } from '../../entities/household-member.entity';
 import { HouseholdInvite } from '../../entities/household-invite.entity';
 import { User } from '../../entities/user.entity';
@@ -29,6 +30,7 @@ import { CreateInviteDto } from './dto/create-invite.dto';
 import {
   HouseholdResponseDto,
   HouseholdDetailResponseDto,
+  HouseholdRevisionDto,
   HouseholdListItemDto,
   HouseholdMemberDto,
   InviteListItemDto,
@@ -183,7 +185,17 @@ export class HouseholdService {
     return {
       ...this.toDto(household, members.length, mine.role, mine.display_name),
       members,
+      revision: (await this.getRevision(hid)).revision,
     };
+  }
+
+  /**
+   * The budget revision of the household (HAN-269): 0 until its first
+   * change. The member guard has already refused a deleted household.
+   */
+  async getRevision(hid: string): Promise<HouseholdRevisionDto> {
+    const row = await this.em.findOne(HouseholdRevision, { household: hid });
+    return { revision: row?.revision ?? 0 };
   }
 
   async updateHousehold(

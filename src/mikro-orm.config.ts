@@ -21,7 +21,13 @@ export function createMikroOrmConfig() {
     forceUtcTimezone: false,
     // v6 inferred `on update cascade` for every ManyToOne and the migrations
     // created the FKs that way; v7 no longer infers it.
-    schemaGenerator: { defaultUpdateRule: 'cascade' },
+    schemaGenerator: {
+      defaultUpdateRule: 'cascade',
+      // Triggers and functions are written by hand in migrations (the budget
+      // revision, HAN-269); schema diffs must not drop them.
+      ignoreTriggers: true,
+      ignoreRoutines: true,
+    },
     entities: ['./dist/**/*.entity.js'],
     entitiesTs: ['./src/**/*.entity.ts'],
     migrations: {

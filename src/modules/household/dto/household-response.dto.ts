@@ -72,9 +72,25 @@ export class HouseholdListItemDto extends HouseholdResponseDto {
   bill_count!: number;
 }
 
+export class HouseholdRevisionDto {
+  @ApiProperty({
+    example: 42,
+    description:
+      'Grows on every change of the household budget data (limits, groups, categories, bills, markets, members). Compare for equality only.',
+  })
+  revision!: number;
+}
+
 export class HouseholdDetailResponseDto extends HouseholdResponseDto {
   @ApiProperty({ type: [HouseholdMemberDto] })
   members!: HouseholdMemberDto[];
+
+  @ApiProperty({
+    example: 42,
+    description:
+      'The budget revision, as GET /households/{hid}/revision returns it',
+  })
+  revision!: number;
 }
 
 export class InviteResponseDto {

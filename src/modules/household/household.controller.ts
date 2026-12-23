@@ -37,6 +37,7 @@ import {
   HouseholdResponseDto,
   HouseholdDetailResponseDto,
   HouseholdListItemDto,
+  HouseholdRevisionDto,
   InviteListItemDto,
   InviteResponseDto,
 } from './dto/household-response.dto';
@@ -87,6 +88,20 @@ export class HouseholdController {
     @Param('hid', ParseUUIDPipe) hid: string,
   ): Promise<HouseholdDetailResponseDto> {
     return this.householdService.getHousehold(hid, user.id);
+  }
+
+  @Get(':hid/revision')
+  @UseGuards(HouseholdMemberGuard)
+  @ApiOperation({
+    summary:
+      "The household's budget revision: it grows whenever a member changes the budget data",
+  })
+  @ApiOkResponse({ type: HouseholdRevisionDto })
+  @ApiParam({ name: 'hid', description: 'Household ID' })
+  async getRevision(
+    @Param('hid', ParseUUIDPipe) hid: string,
+  ): Promise<HouseholdRevisionDto> {
+    return this.householdService.getRevision(hid);
   }
 
   @Put(':hid')

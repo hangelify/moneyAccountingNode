@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql';
 import { defined } from '../../common/testing/defined';
 import { BankImport } from '../../entities/bank-import.entity';
@@ -19,6 +20,7 @@ interface StatementRow {
   status?: string;
   bank_tx_id?: string;
   fingerprint?: string;
+  operation_date?: string;
 }
 
 interface StatementOptions {
@@ -132,6 +134,21 @@ describe('BankTransactionDedupService (PostgreSQL)', () => {
       )
     ).map((r) => [r['status'], r['duplicate_of_id']]);
 
+  /** Waits until a search on another connection waits for a row lock. */
+  const searchIsBlocked = async (): Promise<void> => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      // Outside the test's transaction, which would see one frozen snapshot.
+      const rows = await orm.em.getConnection().execute<Row[]>(
+        `select 1 from pg_stat_activity
+         where datname = current_database() and wait_event_type = 'Lock'
+           and query like '%with own as%'`,
+      );
+      if (rows.length > 0) return;
+      await setTimeout(10);
+    }
+    throw new Error('The search never waited for the row');
+  };
+
   beforeAll(async () => {
     orm = await MikroORM.init(createMikroOrmConfig());
   });
@@ -240,6 +257,17 @@ describe('BankTransactionDedupService (PostgreSQL)', () => {
     ]);
   });
 
+  it('finds a bank id whatever the date', async () => {
+    const first = await confirmed([{ ...A, bank_tx_id: 'same' }]);
+    const next = await statement([
+      { ...A, bank_tx_id: 'same', operation_date: '2026-10-05' },
+    ]);
+    expect(await mark(next.id)).toBe(1);
+    expect(await outcome(next.id)).toEqual([
+      ['already_imported', first.rows[0]],
+    ]);
+  });
+
   it('prefers the original that became a bill', async () => {
     const bill = await confirmed([A], { confirmedAt: '2026-12-01T10:00:00Z' });
     await confirmed([{ ...A, status: 'skipped_by_user' }], {
@@ -283,6 +311,45 @@ describe('BankTransactionDedupService (PostgreSQL)', () => {
       { ...C, status: 'skipped_by_user' },
     ]);
     expect(await mark(own.id)).toBe(0);
+  });
+
+  it('never takes a row for its own original', async () => {
+    const own = await confirmed([{ ...A, status: 'skipped' }]);
+    expect(await mark(own.id)).toBe(0);
+  });
+
+  it('keeps a decision made while it was searching', async () => {
+    const conn = orm.em.getConnection();
+    await confirmed([A]);
+    const next = await statement([A]);
+    const [household] = await sql(
+      'select created_by from households where id = ?',
+      [householdId],
+    );
+    // Committed, so that a second connection sees it.
+    await conn.commit(trx);
+    trx = await conn.begin();
+    try {
+      await sql(
+        `update bank_transactions set status = 'skipped_by_user' where import_id = ?`,
+        [next.id],
+      );
+      const marking = service.markAlreadyImported(orm.em.fork(), next.id);
+      await searchIsBlocked();
+      await conn.commit(trx);
+      trx = await conn.begin();
+
+      expect(await marking).toBe(0);
+      expect(await outcome(next.id)).toEqual([['skipped_by_user', null]]);
+    } finally {
+      await sql('delete from households where id in (?, ?)', [
+        householdId,
+        otherId,
+      ]);
+      await sql('delete from users where id = ?', [household?.['created_by']]);
+      await conn.commit(trx);
+      trx = await conn.begin();
+    }
   });
 
   it('refreshes rows the caller has loaded', async () => {

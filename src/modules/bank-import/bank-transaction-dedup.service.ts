@@ -46,7 +46,7 @@ const MARK_SQL = `
   update bank_transactions t
   set status = 'already_imported', duplicate_of_id = match.original_id
   from match
-  where t.id = match.id
+  where t.id = match.id and t.status in ('new', 'skipped')
   returning t.id
 `;
 

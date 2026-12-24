@@ -8,6 +8,7 @@ import {
   LockMode,
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
+import { uuids } from '../../common/utils/uuid-array';
 import {
   BANK_IMPORTS_FILE_UNIQUE,
   BankImport,
@@ -19,6 +20,17 @@ import type { BankCode } from '../../types/bank-code.enum';
 import type { BankImportErrorCode } from '../../types/bank-import-error.enum';
 import { BankImportStatus } from '../../types/bank-import-status.enum';
 import type { BankStatementFormat } from '../../types/bank-statement-format.enum';
+import type { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
+import {
+  noRows,
+  type RowCounts,
+  toImportDto,
+  toTransactionDto,
+} from './bank-import.mapper';
+import type {
+  BankImportDetailDto,
+  BankImportDto,
+} from './dto/bank-import-response.dto';
 
 const CANCELLABLE = [BankImportStatus.PROCESSING, BankImportStatus.PENDING];
 
@@ -101,6 +113,47 @@ export class BankImportService {
     });
   }
 
+  /** The household's imports, newest first, without cancelled ones. */
+  async list(householdId: string): Promise<BankImportDto[]> {
+    const em = this.em.fork();
+    const imports = await em.find(
+      BankImport,
+      { household: householdId, status: { $ne: BankImportStatus.CANCELLED } },
+      { populate: ['created_by'], orderBy: { created_at: 'desc', id: 'asc' } },
+    );
+    const counts = await countRows(
+      em,
+      imports.map(({ id }) => id),
+    );
+    return imports.map((found) =>
+      toImportDto(found, counts.get(found.id) ?? noRows()),
+    );
+  }
+
+  /** An import in any state with its rows; a cancelled one has none left. */
+  async get(
+    householdId: string,
+    importId: string,
+  ): Promise<BankImportDetailDto> {
+    const em = this.em.fork();
+    const found = await em.findOne(
+      BankImport,
+      { id: importId, household: householdId },
+      { populate: ['created_by'] },
+    );
+    if (!found) throw importNotFound(importId);
+    const rows = await em.find(
+      BankTransaction,
+      { import: importId },
+      { orderBy: { row_index: 'asc' } },
+    );
+    const counts = noRows();
+    for (const row of rows) counts[row.status]++;
+    return Object.assign(toImportDto(found, counts), {
+      transactions: rows.map(toTransactionDto),
+    });
+  }
+
   private async insert(args: NewImport): Promise<{ id: string }> {
     const em = this.em.fork();
     const created = new BankImport();
@@ -130,6 +183,27 @@ export class BankImportService {
       status: holder.status,
     });
   }
+}
+
+/** The rows of each import by status; an import without rows is missing. */
+async function countRows(
+  em: EntityManager,
+  importIds: string[],
+): Promise<Map<string, RowCounts>> {
+  const rows = (await em.getConnection().execute(
+    `select import_id, status, count(*)::int as n
+     from bank_transactions
+     where import_id = any(?::uuid[])
+     group by import_id, status`,
+    [uuids(importIds)],
+  )) as { import_id: string; status: BankTransactionStatus; n: number }[];
+  const counts = new Map<string, RowCounts>();
+  for (const { import_id, status, n } of rows) {
+    const ofImport = counts.get(import_id) ?? noRows();
+    ofImport[status] = n;
+    counts.set(import_id, ofImport);
+  }
+  return counts;
 }
 
 /** One conditional UPDATE: it waits for a cancel and then sees its result. */

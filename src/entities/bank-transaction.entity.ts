@@ -31,6 +31,21 @@ import { Currency } from '../types/currency.enum';
   expression:
     'create index "bank_transactions_bill_id_index" on "bank_transactions" ("bill_id") where "bill_id" is not null',
 })
+// One transaction, one bill (HAN-67). Only rows that became a bill count: a
+// preview, a skipped row or a copy marked already_imported may repeat the key.
+@Index({
+  name: 'bank_transactions_household_fingerprint_unique',
+  expression: `create unique index "bank_transactions_household_fingerprint_unique" on "bank_transactions" ("household_id", "fingerprint") where "bank_tx_id" is null and "status" in ('created', 'linked')`,
+})
+@Index({
+  name: 'bank_transactions_household_bank_tx_id_unique',
+  expression: `create unique index "bank_transactions_household_bank_tx_id_unique" on "bank_transactions" ("household_id", "bank_tx_id") where "bank_tx_id" is not null and "status" in ('created', 'linked')`,
+})
+@Index({
+  name: 'bank_transactions_duplicate_of_id_index',
+  expression:
+    'create index "bank_transactions_duplicate_of_id_index" on "bank_transactions" ("duplicate_of_id") where "duplicate_of_id" is not null',
+})
 @Check({
   name: 'bank_transactions_account_mask_check',
   expression: 'char_length(account_mask) <= 4',
@@ -213,4 +228,14 @@ export class BankTransaction extends BaseEntity {
     foreignKeyName: 'bank_transactions_bill_id_fkey',
   })
   bill?: Rel<Bill> | null;
+
+  /** The same transaction in an earlier, confirmed import. */
+  @ManyToOne(() => BankTransaction, {
+    nullable: true,
+    fieldName: 'duplicate_of_id',
+    deleteRule: 'set null',
+    updateRule: 'no action',
+    foreignKeyName: 'bank_transactions_duplicate_of_id_fkey',
+  })
+  duplicate_of?: Rel<BankTransaction> | null;
 }

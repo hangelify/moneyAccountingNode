@@ -3,7 +3,11 @@ export enum BankTransactionStatus {
   NEW = 'new',
   /** A bill was created from it. */
   CREATED = 'created',
-  /** Attached to a bill that existed before. */
+  /**
+   * Attached to a bill that existed before. Set only when the import is
+   * confirmed: a bill merely suggested in the preview is not a link, or the
+   * unique indexes would act before the user decides.
+   */
   LINKED = 'linked',
   /** The same transaction came with an earlier import. */
   ALREADY_IMPORTED = 'already_imported',

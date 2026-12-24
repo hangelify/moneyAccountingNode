@@ -5,6 +5,9 @@ import { BankImport } from '../src/entities/bank-import.entity';
 import { BankTransaction } from '../src/entities/bank-transaction.entity';
 import { Household } from '../src/entities/household.entity';
 import { Migration20261224120000_AddBankImports } from '../src/migrations/Migration20261224120000_AddBankImports';
+import { Migration20261224150000_AddBankTransactionDuplicateOf } from '../src/migrations/Migration20261224150000_AddBankTransactionDuplicateOf';
+import { Migration20261224150001_ValidateBankTransactionDuplicateOfFk } from '../src/migrations/Migration20261224150001_ValidateBankTransactionDuplicateOfFk';
+import { Migration20261224150002_AddBankTransactionUniqueIndexes } from '../src/migrations/Migration20261224150002_AddBankTransactionUniqueIndexes';
 import { BankCode } from '../src/types/bank-code.enum';
 import { BankImportStatus } from '../src/types/bank-import-status.enum';
 import { BankStatementFormat } from '../src/types/bank-statement-format.enum';
@@ -15,6 +18,14 @@ import { Currency } from '../src/types/currency.enum';
 type Row = Record<string, unknown>;
 
 const SHA = 'a'.repeat(64);
+
+type MigrationClass = new (
+  ...args: ConstructorParameters<typeof Migration20261224120000_AddBankImports>
+) => {
+  up: () => void;
+  down: () => void;
+  getQueries: () => unknown[];
+};
 
 // Bank statement imports and their transactions (HAN-66). Each test runs in
 // a transaction that is rolled back, migrations included.
@@ -126,6 +137,18 @@ describe('bank import schema (PostgreSQL)', () => {
       [householdId],
     );
     return Number(row?.['n']);
+  };
+
+  const run = async (
+    Migration: MigrationClass,
+    direction: 'up' | 'down',
+  ): Promise<void> => {
+    const migration = new Migration(orm.em.getDriver(), orm.config);
+    migration[direction]();
+    for (const query of migration.getQueries().map(String)) {
+      // The test runs in a transaction, where nothing is built concurrently.
+      await sql(query.replace(' concurrently', ''));
+    }
   };
 
   it('saves and reads back a transaction', async () => {
@@ -313,14 +336,6 @@ describe('bank import schema (PostgreSQL)', () => {
   });
 
   it('migrates down and up again', async () => {
-    const run = async (direction: 'up' | 'down'): Promise<void> => {
-      const migration = new Migration20261224120000_AddBankImports(
-        orm.em.getDriver(),
-        orm.config,
-      );
-      migration[direction]();
-      for (const query of migration.getQueries().map(String)) await sql(query);
-    };
     const present = (): Promise<Row[]> =>
       sql(
         `select typname from pg_type
@@ -331,11 +346,135 @@ describe('bank import schema (PostgreSQL)', () => {
       );
 
     expect(await present()).toHaveLength(9);
-    await run('down');
+    await run(Migration20261224120000_AddBankImports, 'down');
     expect(await present()).toEqual([{ typname: 'currency_enum' }]);
 
-    await run('up');
+    await run(Migration20261224120000_AddBankImports, 'up');
     await addTransaction(await addImport());
     expect(await count('bank_transactions')).toBe(1);
+  });
+
+  describe('one transaction, one bill (HAN-67)', () => {
+    const OTHER_SHA = 'b'.repeat(64);
+
+    it.each<[string, Row, Row]>([
+      ['fingerprint', { status: 'created' }, { status: 'created' }],
+      ['fingerprint', { status: 'created' }, { status: 'linked' }],
+      ['fingerprint', { status: 'linked' }, { status: 'linked' }],
+      [
+        'bank_tx_id',
+        { status: 'created', bank_tx_id: 'A' },
+        { status: 'linked', bank_tx_id: 'A', fingerprint: OTHER_SHA },
+      ],
+    ])('refuses the %s of %j again in %j', async (key, first, second) => {
+      await addTransaction(await addImport(), first);
+      const importId = await addImport();
+      const err = await failure(() => addTransaction(importId, second));
+      expect(err.code).toBe('23505');
+      expect(err.message).toContain(
+        `bank_transactions_household_${key}_unique`,
+      );
+    });
+
+    it('a key binds only rows that became a bill', async () => {
+      await addTransaction(await addImport(), { status: 'created' });
+      const importId = await addImport();
+      const statuses = [
+        'new',
+        'already_imported',
+        'skipped',
+        'skipped_by_user',
+      ];
+      for (const [row_index, status] of statuses.entries()) {
+        await addTransaction(importId, { row_index, status });
+      }
+      expect(await count('bank_transactions')).toBe(5);
+
+      const foreign = await addImport({ household_id: otherId });
+      await addTransaction(foreign, {
+        household_id: otherId,
+        status: 'created',
+      });
+    });
+
+    it('different bank ids may share a fingerprint', async () => {
+      const importId = await addImport();
+      for (const [row_index, bank_tx_id] of ['A', 'B'].entries()) {
+        await addTransaction(importId, {
+          row_index,
+          bank_tx_id,
+          status: 'created',
+        });
+      }
+      expect(await count('bank_transactions')).toBe(2);
+    });
+
+    it('a deleted expense can be restored', async () => {
+      const setStatus = (id: string, status: string): Promise<Row[]> =>
+        sql('update bank_transactions set status = ? where id = ?', [
+          status,
+          id,
+        ]);
+      const original = await addTransaction(await addImport(), {
+        status: 'created',
+      });
+      const duplicate = await addTransaction(await addImport(), {
+        status: 'already_imported',
+        duplicate_of_id: original,
+      });
+      await setStatus(original, 'skipped_by_user');
+      await setStatus(duplicate, 'created');
+      const err = await failure(() => setStatus(original, 'created'));
+      expect(err.code).toBe('23505');
+    });
+
+    it('deleting the original keeps its duplicate', async () => {
+      const importId = await addImport();
+      const original = await addTransaction(importId);
+      const id = await addTransaction(await addImport(), {
+        status: 'already_imported',
+        duplicate_of_id: original,
+      });
+      const loaded = await fork().findOneOrFail(BankTransaction, { id });
+      expect(loaded.duplicate_of?.id).toBe(original);
+
+      await sql('delete from bank_imports where id = ?', [importId]);
+      expect(
+        await sql(
+          'select id, duplicate_of_id from bank_transactions where household_id = ?',
+          [householdId],
+        ),
+      ).toEqual([{ id, duplicate_of_id: null }]);
+    });
+
+    it('migrates the duplicate link down and up', async () => {
+      const migrations: MigrationClass[] = [
+        Migration20261224150000_AddBankTransactionDuplicateOf,
+        Migration20261224150001_ValidateBankTransactionDuplicateOfFk,
+        Migration20261224150002_AddBankTransactionUniqueIndexes,
+      ];
+      const present = async (): Promise<unknown[]> =>
+        (
+          await sql(
+            `select indexname as name from pg_indexes
+             where tablename = 'bank_transactions' and indexname in (
+               'bank_transactions_household_fingerprint_unique',
+               'bank_transactions_household_bank_tx_id_unique',
+               'bank_transactions_duplicate_of_id_index')
+             union all
+             select column_name from information_schema.columns
+             where table_name = 'bank_transactions'
+               and column_name = 'duplicate_of_id'`,
+          )
+        ).map((r) => r['name']);
+
+      expect(await present()).toHaveLength(4);
+      for (const migration of migrations.toReversed()) {
+        await run(migration, 'down');
+      }
+      expect(await present()).toEqual([]);
+      for (const migration of migrations) await run(migration, 'up');
+      expect(await present()).toHaveLength(4);
+    });
   });
 });

@@ -33,6 +33,7 @@ const BRANCH_WORDS = new Set(['nr', 'sac', 'filiala', 'store']);
 
 const LEGAL_FORMS = new Set([
   'srl',
+  'sc',
   'sa',
   'ics',
   'im',
@@ -60,20 +61,48 @@ const PLACES = new Set([
   'iasi',
 ]);
 
-/** Alone these name no merchant: "MARKET 24" is not every other market. */
+/**
+ * These alone name no merchant: "MARKET 24" is not every other market.
+ * Folded, as keys are.
+ */
 const GENERIC_WORDS = new Set([
   'market',
   'supermarket',
   'hipermarket',
+  'minimarket',
   'magazin',
+  'shop',
+  'store',
+  'alimentara',
   'farmacia',
   'apoteca',
   'hotel',
   'restaurant',
   'cafe',
+  'cafenea',
+  'coffee',
   'bar',
+  'pizza',
+  'club',
+  'studio',
+  'gym',
+  'taxi',
   'parcare',
+  'atm',
+  'gara',
+  'aeroport',
+  'primaria',
+  'scoala',
+  'gradinita',
   'nr',
+  'маркет',
+  'супермаркет',
+  'магазин',
+  'аптека',
+  'кафе',
+  'бар',
+  'ресторан',
+  'гостиница',
 ]);
 
 const NUMBER = /^\p{L}{0,3}\d+\p{L}{0,3}$/u;
@@ -85,15 +114,22 @@ const NUMBER = /^\p{L}{0,3}\d+\p{L}{0,3}$/u;
  */
 export function normalizeMerchant(raw: string): MerchantName | null {
   const words = splitWords(raw);
-  const all = dropStars(words);
-  if (all.length === 0) return null;
+  if (dropStars(words).length === 0) return null;
 
-  const merchant = stripSite(dropStars(stripPrefixes(words)));
-  const network = findNetwork(merchant);
-  if (network) return { key: network.key, display: network.display };
+  const printed = dropStars(stripPrefixes(words));
+  let name = words;
+  let before: Word[];
+  // Repeated, as what one pass uncovers may itself be a prefix, a site or a
+  // network: "S.R.L. MOLDRETAIL GROUP", "PETKIT.MD 12".
+  do {
+    before = name;
+    const merchant = stripSite(dropStars(stripPrefixes(trimForms(before))));
+    const network = findNetwork(merchant);
+    if (network) return { key: network.key, display: network.display };
 
-  const name = trimForms(cutAtNumber(merchant));
-  return toName(isDistinctive(name) ? name : all);
+    name = trimForms(cutAtNumber(merchant));
+  } while (toKey(name) !== toKey(before));
+  return toName(isDistinctive(name) ? name : printed);
 }
 
 function toWord(text: string): Word {
@@ -103,17 +139,23 @@ function toWord(text: string): Word {
 
 /** A star stays on its word: `BKG*` is a prefix, `LIDL*` is not. */
 function splitWords(raw: string): Word[] {
-  return raw
-    .normalize('NFKC')
-    .replace(/["'`„“”«»‘’ʼ]/g, '')
-    .replace(/(?<!\p{L})(?:\p{L}\.)+\p{L}\.?(?!\p{L})/gu, (initials) =>
-      initials.replaceAll('.', ''),
-    )
-    .replaceAll('*', '* ')
-    .split(/[\s_\-(),/]+/)
-    .map((text) => text.replace(/^\.+/, '').replace(/(?<!\.)\.+$/, ''))
-    .filter((text) => text !== '')
-    .map(toWord);
+  return (
+    raw
+      // Before NFKC, which turns the numero sign into the word "No".
+      .replace(/[#№]\s*(?=\d)/g, ' ')
+      .normalize('NFKC')
+      .replace(/["'`„“”«»‘’ʼ]/g, '')
+      .replace(/(?<!\p{L})(?:\p{L}\.)+\p{L}\.?(?!\p{L})/gu, (initials) =>
+        initials.replaceAll('.', ''),
+      )
+      // "Nr.1", "NR35": the same as "nr 1".
+      .replace(/(?<!\p{L})nr\.?(?=\d)/giu, 'nr ')
+      .replaceAll('*', '* ')
+      .split(/[\s_\-(),/]+/)
+      .map((text) => text.replace(/^\.+/, '').replace(/(?<!\.)\.+$/, ''))
+      .filter((text) => text !== '' && text !== '*')
+      .map(toWord)
+  );
 }
 
 function dropStars(words: Word[]): Word[] {
@@ -207,17 +249,18 @@ function trimForms(words: Word[]): Word[] {
 }
 
 function isDistinctive(words: Word[]): boolean {
-  const [first, ...others] = words;
-  return (
-    first !== undefined && (others.length > 0 || !GENERIC_WORDS.has(first.key))
-  );
+  return words.some(({ key }) => !GENERIC_WORDS.has(key));
+}
+
+function toKey(words: Word[]): string {
+  return words.map(({ key }) => key).join(' ');
 }
 
 function toName(words: Word[]): MerchantName {
   const text = words.map((word) => word.text).join(' ');
   const oneCase = text === text.toUpperCase() || text === text.toLowerCase();
   return {
-    key: words.map((word) => word.key).join(' '),
+    key: toKey(words),
     display: oneCase ? words.map(titleCase).join(' ') : text,
   };
 }

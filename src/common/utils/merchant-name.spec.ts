@@ -68,6 +68,7 @@ const FROM_STATEMENTS: Case[] = [
   ['MOLDRETAIL L-01/7', 'moldretail', 'Moldretail'],
   ['MAIB APP STARNET\nSOLUTII SR', 'starnet', 'Starnet'],
   ['MAIB P2P', 'maib p2p', 'MAIB P2P'],
+  ['SOLARA PARFUM SRL\nSC', 'solara parfum', 'Solara Parfum'],
 ];
 
 const OTHER_CASES: Case[] = [
@@ -85,6 +86,35 @@ const OTHER_CASES: Case[] = [
   ['LIDL 1234 CHISINAU MD', 'lidl', 'Lidl'],
   ['LOCAL BAR', 'local bar', 'Local Bar'],
   ['DM DROGERIE', 'dm drogerie', 'Dm Drogerie'],
+  // A legal form, a number or a site address around a known name.
+  ['I.C.S. "LUKOIL-MOLDOVA" S.R.L.', 'lukoil', 'Lukoil'],
+  ['S.R.L. "MOLDRETAIL GROUP"', 'moldretail', 'Moldretail'],
+  ['S.C. KAUFLAND ROMANIA S.R.L.', 'kaufland', 'Kaufland'],
+  ['12 KAUFLAND BOTANICA', 'kaufland', 'Kaufland'],
+  ['PETKIT.MD S.R.L.', 'petkit', 'Petkit'],
+  ['PETKIT.MD 12', 'petkit', 'Petkit'],
+  ['NETFLIX COM 12', 'netflix', 'Netflix'],
+  ['ICS MAIB LEASING', 'leasing', 'Leasing'],
+  ['MAIB SA', 'maib', 'Maib'],
+  ['POS *', 'pos', 'Pos'],
+  ['PAYPAL *STEAM', 'paypal steam', 'Paypal Steam'],
+  // How receipts print a branch number.
+  ['Hipermarket Nr.1', 'nr 1', 'Nr 1'],
+  ['HIPERMARKET NR1', 'nr 1', 'Nr 1'],
+  ['LOCAL NR.63', 'local', 'Local'],
+  ['ANDYS NR.5', 'andys', 'Andys'],
+  ['STARBUCKS #55', 'starbucks', 'Starbucks'],
+  // Generic words only: the text is kept, or unrelated shops would merge.
+  ['CAFE BAR 12', 'cafe bar 12', 'Cafe Bar 12'],
+  ['CAFE BAR 7', 'cafe bar 7', 'Cafe Bar 7'],
+  ['HOTEL RESTAURANT 5', 'hotel restaurant 5', 'Hotel Restaurant 5'],
+  ['SHOP 5', 'shop 5', 'Shop 5'],
+  ['TAXI 14700', 'taxi 14700', 'Taxi 14700'],
+  ['GARA CHISINAU', 'gara chisinau', 'Gara Chisinau'],
+  ['МАГАЗИН №5', 'магазин 5', 'Магазин 5'],
+  ['АПТЕКА 7', 'аптека 7', 'Аптека 7'],
+  ['MAIB MARKET 24', 'market 24', 'Market 24'],
+  ['BKG*HOTEL 5', 'hotel 5', 'Hotel 5'],
 ];
 
 const CASES = [...FROM_STATEMENTS, ...OTHER_CASES];

@@ -1,4 +1,5 @@
 import { normalizeMerchant } from './merchant-name';
+import { MERCHANT_NETWORKS } from './merchant-networks';
 
 type Case = [raw: string, key: string, display: string];
 
@@ -40,6 +41,33 @@ const FROM_STATEMENTS: Case[] = [
   ['F129', 'f129', 'F129'],
   ['FTP KLEIDI', 'ftp kleidi', 'Ftp Kleidi'],
   ['FTP PELASGIA', 'ftp pelasgia', 'Ftp Pelasgia'],
+  ['LINELLA 222', 'linella', 'Linella'],
+  ['MAIB LINELLA NR35', 'linella', 'Linella'],
+  ['HIPERMARKET NR 1', 'nr 1', 'Nr 1'],
+  ['SUPERMARKET NR 1', 'nr 1', 'Nr 1'],
+  ['NR 1 MOSCOVA SELF\nSER', 'nr 1', 'Nr 1'],
+  ['"GRANIER" Ion Creanga', 'granier', 'Granier'],
+  ['LOCAL', 'local', 'Local'],
+  ['LOCAL 63 C.Iesilor XL', 'local', 'Local'],
+  ['BONUS 08 D.Cantemir 7', 'bonus', 'Bonus'],
+  ['KAUFLAND 1240 C (17)', 'kaufland', 'Kaufland'],
+  ['LIDL BALGARIYA EOOD', 'lidl', 'Lidl'],
+  ['MEGAIMAGE 0083\nMARASES', 'mega image', 'Mega Image'],
+  ['McD Store 1384 Berlin', 'mcdonalds', "McDonald's"],
+  ['Lukoil SAC 023 Market', 'lukoil', 'Lukoil'],
+  ['MAIB BEMOL SAC\nLEUSENI', 'bemol', 'Bemol'],
+  ['PEGAS_PUSKIN', 'pegas', 'Pegas'],
+  ['LA PLACINTE 17', 'la placinte', 'La Plăcinte'],
+  ['FRANZELUTA CREANGA', 'franzeluta', 'Franzeluța'],
+  ['FARMACIA FELICIA F10', 'felicia', 'Felicia'],
+  ['FARMACIA FAMILIEI SRL', 'farmacia familiei', 'Farmacia Familiei'],
+  ['DM FILIALA R03L', 'dm', 'dm'],
+  ['VET-ZOOMAMA Paris', 'vet zoomama', 'Vet-Zoomama'],
+  ['cineplex md', 'cineplex', 'Cineplex'],
+  ['MOLDRETAIL GROUP\nF104', 'moldretail', 'Moldretail'],
+  ['MOLDRETAIL L-01/7', 'moldretail', 'Moldretail'],
+  ['MAIB APP STARNET\nSOLUTII SR', 'starnet', 'Starnet'],
+  ['MAIB P2P', 'maib p2p', 'MAIB P2P'],
 ];
 
 const OTHER_CASES: Case[] = [
@@ -53,6 +81,10 @@ const OTHER_CASES: Case[] = [
   ['PLĂCINTE ȘTEFAN', 'placinte stefan', 'Plăcinte Ștefan'],
   ['Plăcinte Ştefan', 'placinte stefan', 'Plăcinte Ştefan'],
   ['КАФЕ ПУШКИН 12', 'кафе пушкин', 'Кафе Пушкин'],
+  ['LIDL*1234', 'lidl', 'Lidl'],
+  ['LIDL 1234 CHISINAU MD', 'lidl', 'Lidl'],
+  ['LOCAL BAR', 'local bar', 'Local Bar'],
+  ['DM DROGERIE', 'dm drogerie', 'Dm Drogerie'],
 ];
 
 const CASES = [...FROM_STATEMENTS, ...OTHER_CASES];
@@ -72,5 +104,22 @@ describe('normalizeMerchant', () => {
 
   it.each(['', '  ', '***'])('%j is no name', (raw) => {
     expect(normalizeMerchant(raw)).toBeNull();
+  });
+});
+
+describe('MERCHANT_NETWORKS', () => {
+  const names = MERCHANT_NETWORKS.flatMap((network) =>
+    network.names.map((name) => ({ name, network })),
+  );
+
+  it.each(names)('$name is $network.display', ({ name, network }) => {
+    const { key, display } = network;
+    expect(normalizeMerchant(name)).toEqual({ key, display });
+    expect(normalizeMerchant(display)?.key).toBe(key);
+  });
+
+  it('lists every name once', () => {
+    const all = names.map(({ name }) => name);
+    expect(all).toEqual([...new Set(all)]);
   });
 });

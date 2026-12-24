@@ -1,3 +1,5 @@
+import { MERCHANT_NETWORKS, type MerchantNetwork } from './merchant-networks';
+
 export interface MerchantName {
   /** For comparison: lower case, no diacritics. */
   key: string;
@@ -86,9 +88,11 @@ export function normalizeMerchant(raw: string): MerchantName | null {
   const all = dropStars(words);
   if (all.length === 0) return null;
 
-  const name = trimForms(
-    cutAtNumber(stripSite(dropStars(stripPrefixes(words)))),
-  );
+  const merchant = stripSite(dropStars(stripPrefixes(words)));
+  const network = findNetwork(merchant);
+  if (network) return { key: network.key, display: network.display };
+
+  const name = trimForms(cutAtNumber(merchant));
   return toName(isDistinctive(name) ? name : all);
 }
 
@@ -150,6 +154,26 @@ function stripSite(words: Word[]): Word[] {
         : start;
     })
     .map(toWord);
+}
+
+function findNetwork(words: Word[]): MerchantNetwork | undefined {
+  return MERCHANT_NETWORKS.find(({ names, match }) =>
+    names.some((name) => {
+      const keys = name.split(' ');
+      return (
+        startsWith(words, keys) &&
+        (match === 'prefix' || isBranchNumber(words.slice(keys.length)))
+      );
+    }),
+  );
+}
+
+/** Nothing, or a number, alone or introduced: "63", "nr 5", "filiala R03L". */
+function isBranchNumber(words: Word[]): boolean {
+  const [first, second] = words;
+  if (!first) return true;
+  const number = second && BRANCH_WORDS.has(first.key) ? second : first;
+  return NUMBER.test(number.key);
 }
 
 /** Drops leading numbers, then everything from the next one on. */

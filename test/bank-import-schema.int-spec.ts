@@ -197,6 +197,27 @@ describe('bank import schema (PostgreSQL)', () => {
     }
   });
 
+  it('updates a row and moves it to another import', async () => {
+    const id = await addTransaction(await addImport());
+    const targetId = await addImport();
+
+    const em = fork();
+    const row = await em.findOneOrFail(BankTransaction, { id });
+    row.status = BankTransactionStatus.SKIPPED;
+    row.import = em.getReference(BankImport, targetId);
+    await em.flush();
+
+    expect(
+      await sql(
+        'select import_id, household_id, status from bank_transactions where id = ?',
+        [id],
+      ),
+    ).toEqual([
+      { import_id: targetId, household_id: householdId, status: 'skipped' },
+    ]);
+    expect(JSON.parse(JSON.stringify(row))).not.toHaveProperty('import_scope');
+  });
+
   it('refuses a transaction of another household', async () => {
     const importId = await addImport();
     const err = await failure(() =>
@@ -229,6 +250,13 @@ describe('bank import schema (PostgreSQL)', () => {
     ['bank_transactions_original_check', { original_currency: 'EUR' }],
     ['bank_transactions_amount_check', { amount: '0' }],
     ['bank_transactions_fee_check', { fee: '-1' }],
+    ['bank_transactions_amount_check', { amount: 'NaN' }],
+    ['bank_transactions_fee_check', { fee: 'NaN' }],
+    [
+      'bank_transactions_original_check',
+      { original_amount: 'NaN', original_currency: 'EUR' },
+    ],
+    ['bank_transactions_balance_after_check', { balance_after: 'NaN' }],
     ['bank_transactions_row_index_check', { row_index: -1 }],
     ['bank_transactions_account_mask_check', { account_mask: '12345' }],
     ['bank_transactions_fingerprint_check', { fingerprint: 'abc' }],

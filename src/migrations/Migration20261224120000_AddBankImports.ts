@@ -29,7 +29,8 @@ const BANK_IMPORTS = `
   );
 `;
 
-// The composite key keeps a transaction in the household of its import.
+// The composite key keeps a transaction in the household of its import. Numeric
+// columns accept NaN, which passes `<> 0` and `>= 0`, so the checks name it.
 const BANK_TRANSACTIONS = `
   create table "bank_transactions" (
     "id" uuid not null default gen_random_uuid(),
@@ -69,9 +70,11 @@ const BANK_TRANSACTIONS = `
     constraint "bank_transactions_fingerprint_check"
       check (char_length(fingerprint) = 64),
     constraint "bank_transactions_original_check"
-      check ((original_amount is null) = (original_currency is null)),
-    constraint "bank_transactions_amount_check" check (amount <> 0),
-    constraint "bank_transactions_fee_check" check (fee >= 0),
+      check (((original_amount is null) = (original_currency is null)) and original_amount <> 'NaN'::numeric),
+    constraint "bank_transactions_amount_check" check (amount <> 0 and amount <> 'NaN'::numeric),
+    constraint "bank_transactions_fee_check" check (fee >= 0 and fee <> 'NaN'::numeric),
+    constraint "bank_transactions_balance_after_check"
+      check (balance_after <> 'NaN'::numeric),
     constraint "bank_transactions_row_index_check" check (row_index >= 0)
   );
 `;

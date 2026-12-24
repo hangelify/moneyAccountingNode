@@ -41,10 +41,21 @@ import { Currency } from '../types/currency.enum';
 })
 @Check({
   name: 'bank_transactions_original_check',
-  expression: '(original_amount is null) = (original_currency is null)',
+  expression: `((original_amount is null) = (original_currency is null)) and original_amount <> 'NaN'::numeric`,
 })
-@Check({ name: 'bank_transactions_amount_check', expression: 'amount <> 0' })
-@Check({ name: 'bank_transactions_fee_check', expression: 'fee >= 0' })
+// Numeric columns accept NaN, which passes `<> 0` and `>= 0`.
+@Check({
+  name: 'bank_transactions_amount_check',
+  expression: `amount <> 0 and amount <> 'NaN'::numeric`,
+})
+@Check({
+  name: 'bank_transactions_fee_check',
+  expression: `fee >= 0 and fee <> 'NaN'::numeric`,
+})
+@Check({
+  name: 'bank_transactions_balance_after_check',
+  expression: `balance_after <> 'NaN'::numeric`,
+})
 @Check({
   name: 'bank_transactions_row_index_check',
   expression: 'row_index >= 0',
@@ -67,9 +78,10 @@ export class BankTransaction extends BaseEntity {
   import!: Rel<BankImport>;
 
   /**
-   * Schema only, never read or written: the foreign key that keeps a
-   * transaction in the household of its import. As the one relation it
-   * breaks queries: `{ import: entity }` silently finds nothing.
+   * Schema only: the foreign key that keeps a transaction in the household of
+   * its import. Use `import`; never read, filter by or assign this one: an
+   * assignment does change import_id, and filters by it fail. It cannot be the
+   * only relation, as `{ import: entity }` would then silently find nothing.
    */
   @ManyToOne(() => BankImport, {
     nullable: true,

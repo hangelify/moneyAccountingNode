@@ -1637,14 +1637,20 @@
         },
         {
           "name": "bank_transactions_amount_check",
-          "expression": "amount <> 0",
-          "definition": "CHECK ((amount <> (0)::numeric))",
+          "expression": "(amount <> 0) AND (amount <> 'NaN'::numeric)",
+          "definition": "CHECK (((amount <> (0)::numeric) AND (amount <> 'NaN'::numeric)))",
           "columnName": "amount"
         },
         {
+          "name": "bank_transactions_balance_after_check",
+          "expression": "balance_after <> 'NaN'::numeric",
+          "definition": "CHECK ((balance_after <> 'NaN'::numeric))",
+          "columnName": "balance_after"
+        },
+        {
           "name": "bank_transactions_fee_check",
-          "expression": "fee >= 0",
-          "definition": "CHECK ((fee >= (0)::numeric))",
+          "expression": "(fee >= 0) AND (fee <> 'NaN'::numeric)",
+          "definition": "CHECK (((fee >= (0)::numeric) AND (fee <> 'NaN'::numeric)))",
           "columnName": "fee"
         },
         {
@@ -1655,8 +1661,8 @@
         },
         {
           "name": "bank_transactions_original_check",
-          "expression": "(original_amount IS NULL) = (original_currency IS NULL)",
-          "definition": "CHECK (((original_amount IS NULL) = (original_currency IS NULL)))",
+          "expression": "((original_amount IS NULL) = (original_currency IS NULL)) AND (original_amount <> 'NaN'::numeric)",
+          "definition": "CHECK ((((original_amount IS NULL) = (original_currency IS NULL)) AND (original_amount <> 'NaN'::numeric)))",
           "columnName": "original_amount"
         },
         {

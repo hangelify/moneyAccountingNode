@@ -85,7 +85,8 @@ Linear: HAN-66 (родитель HAN-38, эпик HAN-37). Размер: неб�
 - Индексы `(household_id, operation_date)` и `(bill_id)` where `bill_id is not null`.
 - Check: `original_amount` и `original_currency` обе заполнены или обе пустые;
   `amount <> 0`; `fee >= 0`; `row_index >= 0`; `char_length(account_mask) <= 4`;
-  `char_length(fingerprint) = 64`.
+  `char_length(fingerprint) = 64`; ни одна из четырёх сумм не `NaN` (`numeric` его
+  принимает, и он проходит `<> 0` и `>= 0`).
 
 `text` с проверкой длины и `bigint` вместо `varchar(n)` и `int` требует Squawk (как в `category_groups`).
 
@@ -101,8 +102,8 @@ Linear: HAN-66 (родитель HAN-38, эпик HAN-37). Размер: неб�
 - `import` — обычная, по `import_id`, `createForeignKeyConstraint: false`; для кода;
 - `import_scope` — только описание ключа: `joinColumns: ['import_id', 'household_id']`,
   `referencedColumnNames: ['id', 'household_id']`, `ownColumns: []`,
-  `columnTypes: ['uuid', 'uuid']`, `nullable`, `hidden`. Код её не читает и не пишет,
-  в сущности — комментарий почему.
+  `columnTypes: ['uuid', 'uuid']`, `nullable`, `hidden`. Код её не читает и не присваивает
+  (присваивание меняет `import_id`), в сущности — комментарий почему.
 
 С такой парой работают фильтры по id, сущности и `$in`, populate, коллекция, вставка и
 обновление; дрейф пустой; строка с чужим `household_id` отклоняется.

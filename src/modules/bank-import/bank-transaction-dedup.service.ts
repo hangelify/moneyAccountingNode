@@ -4,32 +4,38 @@ import { BankTransaction } from '../../entities/bank-transaction.entity';
 
 /**
  * Marks the undecided rows of one import that a confirmed import of the same
- * household and bank already holds. Two joins instead of one `or`, which
- * would compare every pair of rows. An original that became a bill wins: the
+ * household and bank already holds. An original that became a bill wins: the
  * others may have been skipped or deleted since.
+ *
+ * Written for its plan: the import's rows are fresh, so the planner expects
+ * a handful and picks nested loops. Two joins instead of one `or`, the date
+ * (part of the fingerprint) and `not materialized` let those loops use the
+ * index on household and date instead of comparing every pair of rows.
  */
 const MARK_SQL = `
   with own as (
-    select t.id, t.household_id, i.bank, t.bank_tx_id, t.fingerprint
+    select t.id, t.household_id, i.bank, t.operation_date, t.bank_tx_id,
+           t.fingerprint
     from bank_transactions t
     join bank_imports i on i.id = t.import_id
     where t.import_id = ? and t.status in ('new', 'skipped')
-  ), original as (
-    select o.id, o.household_id, i.bank, o.bank_tx_id, o.fingerprint, o.status,
-           i.confirmed_at
+  ), original as not materialized (
+    select o.id, o.household_id, i.bank, o.operation_date, o.bank_tx_id,
+           o.fingerprint, o.status, i.confirmed_at
     from bank_transactions o
     join bank_imports i on i.id = o.import_id
-    where o.household_id = (select household_id from bank_imports where id = ?)
-      and o.import_id <> ?
+    where o.import_id <> ?
       and i.status = 'confirmed'
       and o.status <> 'already_imported'
   ), candidate as (
     select own.id, original.id as original_id, original.status,
            original.confirmed_at
     from own join original using (household_id, bank, bank_tx_id)
+    where own.bank_tx_id is not null
     union all
     select own.id, original.id, original.status, original.confirmed_at
-    from own join original using (household_id, bank, fingerprint)
+    from own
+    join original using (household_id, bank, operation_date, fingerprint)
     where own.bank_tx_id is null or original.bank_tx_id is null
   ), match as (
     select distinct on (id) id, original_id
@@ -66,7 +72,7 @@ export class BankTransactionDedupService {
       .getConnection()
       .execute<
         { id: string }[]
-      >(MARK_SQL, [importId, importId, importId], 'all', tx.getTransactionContext());
+      >(MARK_SQL, [importId, importId], 'all', tx.getTransactionContext());
     if (marked.length > 0) {
       // The caller may hold these rows as "new" and would create their bills.
       await tx.find(

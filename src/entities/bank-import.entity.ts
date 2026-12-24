@@ -18,6 +18,9 @@ import { BankImportErrorCode } from '../types/bank-import-error.enum';
 import { BankImportStatus } from '../types/bank-import-status.enum';
 import { BankStatementFormat } from '../types/bank-statement-format.enum';
 
+/** Refuses the file of an import that is under way or confirmed (HAN-68). */
+export const BANK_IMPORTS_FILE_UNIQUE = 'bank_imports_household_file_unique';
+
 /**
  * One uploaded bank statement (HAN-66). The file itself is never stored, only
  * its hash and the rows read from it.
@@ -33,6 +36,10 @@ import { BankStatementFormat } from '../types/bank-statement-format.enum';
   name: 'bank_imports_household_created_index',
   expression:
     'create index "bank_imports_household_created_index" on "bank_imports" ("household_id", "created_at" desc)',
+})
+@Index({
+  name: BANK_IMPORTS_FILE_UNIQUE,
+  expression: `create unique index "${BANK_IMPORTS_FILE_UNIQUE}" on "bank_imports" ("household_id", "file_sha256") where "status" not in ('cancelled', 'failed')`,
 })
 @Index({
   name: 'bank_imports_created_by_user_id_index',

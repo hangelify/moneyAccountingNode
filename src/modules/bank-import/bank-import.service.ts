@@ -1,0 +1,158 @@
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  EntityManager,
+  LockMode,
+  UniqueConstraintViolationException,
+} from '@mikro-orm/core';
+import {
+  BANK_IMPORTS_FILE_UNIQUE,
+  BankImport,
+} from '../../entities/bank-import.entity';
+import { BankTransaction } from '../../entities/bank-transaction.entity';
+import { Household } from '../../entities/household.entity';
+import { User } from '../../entities/user.entity';
+import type { BankCode } from '../../types/bank-code.enum';
+import type { BankImportErrorCode } from '../../types/bank-import-error.enum';
+import { BankImportStatus } from '../../types/bank-import-status.enum';
+import type { BankStatementFormat } from '../../types/bank-statement-format.enum';
+
+const CANCELLABLE = [BankImportStatus.PROCESSING, BankImportStatus.PENDING];
+
+interface NewImport {
+  householdId: string;
+  userId: string;
+  bank: BankCode;
+  format: BankStatementFormat;
+  /** sha256 (hex) of the file. */
+  fileSha256: string;
+}
+
+/**
+ * The states of a bank statement import (HAN-68):
+ * processing → pending | failed, processing | pending → cancelled.
+ * Confirming a pending import is HAN-81.
+ */
+@Injectable()
+export class BankImportService {
+  constructor(private readonly em: EntityManager) {}
+
+  /**
+   * Starts an import, in a transaction of its own. A file whose import is
+   * under way or confirmed is a 409 naming that import; two uploads at once
+   * are told apart by the unique index.
+   */
+  async create(args: NewImport): Promise<{ id: string }> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.insert(args);
+      } catch (err) {
+        if (!isRepeatedFile(err)) throw err;
+        await this.refuseRepeatedFile(args);
+        // Nobody holds the file any more: its import was cancelled meanwhile.
+        if (attempt > 1) throw err;
+      }
+    }
+  }
+
+  /**
+   * The statement has been read: processing → pending. Call it in the
+   * transaction that saves the rows, before saving them. False means the
+   * import is no longer processing (the user cancelled it): drop the result.
+   */
+  finishParsing(tx: EntityManager, importId: string): Promise<boolean> {
+    return leaveProcessing(tx, importId, { status: BankImportStatus.PENDING });
+  }
+
+  /** False when the import is no longer processing; it stays as it is. */
+  markFailed(importId: string, code: BankImportErrorCode): Promise<boolean> {
+    return leaveProcessing(this.em.fork(), importId, {
+      status: BankImportStatus.FAILED,
+      error_code: code,
+    });
+  }
+
+  /**
+   * Cancels an import nobody confirmed and deletes its rows at once: they
+   * hold personal data. Cancelling it again changes nothing.
+   */
+  async cancel(householdId: string, importId: string): Promise<void> {
+    await this.em.fork().transactional(async (tx) => {
+      const found = await tx.findOne(
+        BankImport,
+        { id: importId, household: householdId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+      );
+      if (!found) throw importNotFound(importId);
+      if (found.status === BankImportStatus.CANCELLED) return;
+      if (!CANCELLABLE.includes(found.status)) {
+        throw new ConflictException({
+          statusCode: 409,
+          message: `A ${found.status} import cannot be cancelled`,
+          reason: 'not_cancellable',
+          status: found.status,
+        });
+      }
+      found.status = BankImportStatus.CANCELLED;
+      await tx.nativeDelete(BankTransaction, { import: importId });
+    });
+  }
+
+  private async insert(args: NewImport): Promise<{ id: string }> {
+    const em = this.em.fork();
+    const created = new BankImport();
+    created.household = em.getReference(Household, args.householdId);
+    created.created_by = em.getReference(User, args.userId);
+    created.bank = args.bank;
+    created.format = args.format;
+    created.file_sha256 = args.fileSha256;
+    em.persist(created);
+    await em.flush();
+    return { id: created.id };
+  }
+
+  /** Throws the 409 while another import holds the file. */
+  private async refuseRepeatedFile(args: NewImport): Promise<void> {
+    const holder = await this.em.fork().findOne(BankImport, {
+      household: args.householdId,
+      file_sha256: args.fileSha256,
+      status: { $nin: [BankImportStatus.CANCELLED, BankImportStatus.FAILED] },
+    });
+    if (!holder) return;
+    throw new ConflictException({
+      statusCode: 409,
+      message: 'This file has already been imported',
+      reason: 'file_already_imported',
+      import_id: holder.id,
+      status: holder.status,
+    });
+  }
+}
+
+/** One conditional UPDATE: it waits for a cancel and then sees its result. */
+async function leaveProcessing(
+  em: EntityManager,
+  importId: string,
+  next: Pick<BankImport, 'status' | 'error_code'>,
+): Promise<boolean> {
+  const updated = await em.nativeUpdate(
+    BankImport,
+    { id: importId, status: BankImportStatus.PROCESSING },
+    next,
+  );
+  return updated > 0;
+}
+
+function isRepeatedFile(err: unknown): boolean {
+  return (
+    err instanceof UniqueConstraintViolationException &&
+    (err as { constraint?: string }).constraint === BANK_IMPORTS_FILE_UNIQUE
+  );
+}
+
+function importNotFound(importId: string): NotFoundException {
+  return new NotFoundException(`Bank import with ID ${importId} not found`);
+}

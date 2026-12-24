@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql';
 import { defined } from '../../common/testing/defined';
@@ -78,7 +78,8 @@ describe('BankTransactionDedupService (PostgreSQL)', () => {
       household_id,
       bank: 'maib',
       format: 'pdf',
-      file_sha256: 'f'.repeat(64),
+      // One import per file (HAN-68), so each statement is another file.
+      file_sha256: createHash('sha256').update(randomUUID()).digest('hex'),
       status,
       error_code: status === 'failed' ? 'parse_failed' : null,
       confirmed_at: status === 'confirmed' ? confirmedAt : null,

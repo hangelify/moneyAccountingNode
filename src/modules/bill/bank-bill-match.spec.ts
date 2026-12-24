@@ -87,6 +87,13 @@ const shops: Case[] = [
     { market_name: ' ' },
     unknownShop,
   ],
+  ['a blank bank name', { raw_merchant: ' ' }, {}, unknownShop],
+  [
+    'no market ids, another shop',
+    { market_id: null },
+    { market_name: 'KFC' },
+    otherShop,
+  ],
   [
     'same market id, other name',
     { market_id: 'm1' },
@@ -121,6 +128,12 @@ const sums: Case[] = [
     'a tip, a bill of the next day',
     { amount: '-110.00' },
     { bill_date: '2026-10-04' },
+    none,
+  ],
+  [
+    'a tip, a bill of the day before',
+    { amount: '-110.00' },
+    { bill_date: '2026-10-02' },
     none,
   ],
   ['a tip, another shop', { amount: '-110.00' }, { market_name: 'KFC' }, none],

@@ -48,8 +48,9 @@ const DATE_SLACK_DAYS = 1;
 
 /**
  * A tip on top of the bill, in percent of the bill. Only on the day of the
- * operation: in the maib fixtures that confuses 3 of 390 purchases with
- * another one, against 22 over all the days a bill may have.
+ * operation and only upwards: in the maib fixtures that confuses 3 of 390
+ * purchases with another one, against 22 for 15% either way on any day a bill
+ * may have.
  */
 const MAX_TIP_PERCENT = 15;
 

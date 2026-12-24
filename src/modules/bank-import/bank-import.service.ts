@@ -79,7 +79,12 @@ export class BankImportService {
     return leaveProcessing(tx, importId, { status: BankImportStatus.PENDING });
   }
 
-  /** False when the import is no longer processing; it stays as it is. */
+  /**
+   * The statement could not be read: processing → failed. False when the
+   * import is no longer processing; it stays as it is. Runs in a transaction
+   * of its own: call it after the one that called finishParsing has rolled
+   * back, or the two wait for each other forever.
+   */
   markFailed(importId: string, code: BankImportErrorCode): Promise<boolean> {
     return leaveProcessing(this.em.fork(), importId, {
       status: BankImportStatus.FAILED,

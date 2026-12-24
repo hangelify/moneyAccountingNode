@@ -3,6 +3,7 @@
 // The Nest module is not exported here: import it from ./<m>.module, so
 // loading this barrel never pulls the module graph (and its cycles) in.
 
+export { BankTransactionDedupService } from './bank-transaction-dedup.service';
 export type {
   BankImportDetailDto,
   BankImportDto,

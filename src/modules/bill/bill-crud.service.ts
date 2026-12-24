@@ -14,6 +14,7 @@ import {
   LockMode,
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
+import { BankTransaction } from '../../entities/bank-transaction.entity';
 import { Bill } from '../../entities/bill.entity';
 import { BillSubCategory } from '../../entities/bill-sub-category.entity';
 import { Market } from '../../entities/market.entity';
@@ -25,6 +26,7 @@ import { User } from '../../entities/user.entity';
 import { Household } from '../../entities/household.entity';
 import { AiRequest } from '../../entities/ai-request.entity';
 import { isCalendarDate, todayIsoDate } from '../../common/utils/calendar-date';
+import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import { BillStatus } from '../../types/bill-status.enum';
 import { BillSource } from '../../types/bill-source.enum';
 import { BillParseErrorCode } from '../../types/bill-parse-error.enum';
@@ -642,6 +644,20 @@ export class BillCrudService {
       if (!bill) throw new NotFoundException(`Bill with ID ${id} not found`);
       bill.deleted_at = new Date();
       await em.flush();
+      // Skipped in its bank statement, or the statement would still hold the
+      // transaction as spent (HAN-68). Any other way to delete a confirmed
+      // bill must do the same. Not limited to the household: the row stays
+      // where the statement was imported when its bill is moved.
+      await em.nativeUpdate(
+        BankTransaction,
+        {
+          bill: bill.id,
+          status: {
+            $in: [BankTransactionStatus.CREATED, BankTransactionStatus.LINKED],
+          },
+        },
+        { status: BankTransactionStatus.SKIPPED_BY_USER, bill: null },
+      );
       // A confirmed bill may be the original of others; keep the purchase counted.
       if (bill.status === BillStatus.CONFIRMED) {
         await this.duplicates.promoteAfterDelete(em, bill.id);

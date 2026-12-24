@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../src/mikro-orm.config';
 import { BankImport } from '../src/entities/bank-import.entity';
@@ -8,6 +8,7 @@ import { Migration20261224120000_AddBankImports } from '../src/migrations/Migrat
 import { Migration20261224150000_AddBankTransactionDuplicateOf } from '../src/migrations/Migration20261224150000_AddBankTransactionDuplicateOf';
 import { Migration20261224150001_ValidateBankTransactionDuplicateOfFk } from '../src/migrations/Migration20261224150001_ValidateBankTransactionDuplicateOfFk';
 import { Migration20261224150002_AddBankTransactionUniqueIndexes } from '../src/migrations/Migration20261224150002_AddBankTransactionUniqueIndexes';
+import { Migration20261224160000_AddBankImportFileUnique } from '../src/migrations/Migration20261224160000_AddBankImportFileUnique';
 import { BankCode } from '../src/types/bank-code.enum';
 import { BankImportStatus } from '../src/types/bank-import-status.enum';
 import { BankStatementFormat } from '../src/types/bank-statement-format.enum';
@@ -113,7 +114,8 @@ describe('bank import schema (PostgreSQL)', () => {
       household_id: householdId,
       bank: 'maib',
       format: 'pdf',
-      file_sha256: SHA,
+      // One import per file (HAN-68), so each call imports another file.
+      file_sha256: createHash('sha256').update(randomUUID()).digest('hex'),
       ...row,
     });
 
@@ -475,6 +477,52 @@ describe('bank import schema (PostgreSQL)', () => {
       expect(await present()).toEqual([]);
       for (const migration of migrations) await run(migration, 'up');
       expect(await present()).toHaveLength(4);
+    });
+  });
+
+  describe('one import per file (HAN-68)', () => {
+    const FILE_INDEX = 'bank_imports_household_file_unique';
+    const confirmed_at = '2026-12-24T10:00:00Z';
+
+    it.each([
+      { status: 'processing' },
+      { status: 'pending' },
+      { status: 'confirmed', confirmed_at },
+    ])('refuses the file of an import that is %j', async (first) => {
+      await addImport({ ...first, file_sha256: SHA });
+      const err = await failure(() => addImport({ file_sha256: SHA }));
+      expect(err.code).toBe('23505');
+      expect(err.message).toContain(FILE_INDEX);
+    });
+
+    it.each([
+      { status: 'cancelled' },
+      { status: 'failed', error_code: 'parse_failed' },
+    ])('accepts the file of an import that is %j', async (first) => {
+      await addImport({ ...first, file_sha256: SHA });
+      await addImport({ file_sha256: SHA });
+      expect(await count('bank_imports')).toBe(2);
+    });
+
+    it('accepts the file in another household', async () => {
+      await addImport({ file_sha256: SHA });
+      await addImport({ file_sha256: SHA, household_id: otherId });
+      expect(await count('bank_imports')).toBe(1);
+    });
+
+    it('migrates the file index down and up', async () => {
+      const present = async (): Promise<number> =>
+        (
+          await sql('select 1 from pg_indexes where indexname = ?', [
+            FILE_INDEX,
+          ])
+        ).length;
+
+      expect(await present()).toBe(1);
+      await run(Migration20261224160000_AddBankImportFileUnique, 'down');
+      expect(await present()).toBe(0);
+      await run(Migration20261224160000_AddBankImportFileUnique, 'up');
+      expect(await present()).toBe(1);
     });
   });
 });

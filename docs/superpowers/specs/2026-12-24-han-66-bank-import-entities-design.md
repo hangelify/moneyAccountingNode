@@ -44,7 +44,7 @@ Linear: HAN-66 (родитель HAN-38, эпик HAN-37). Размер: неб�
 | `household_id` | uuid | нет | → households, on delete cascade |
 | `bank` | enum `bank_code` | нет | `maib` |
 | `format` | enum `bank_statement_format` | нет | `pdf` |
-| `file_sha256` | varchar(64) | нет | |
+| `file_sha256` | text | нет | |
 | `status` | enum `bank_import_status` | нет | `processing` (по умолчанию), `pending`, `confirmed`, `cancelled`, `failed` |
 | `error_code` | enum `bank_import_error` | да | `unsupported_file`, `parse_failed`, `internal_error` |
 | `created_by_user_id` | uuid | да | → users, on delete set null |
@@ -53,7 +53,7 @@ Linear: HAN-66 (родитель HAN-38, эпик HAN-37). Размер: неб�
 
 - Unique `(id, household_id)` — цель составного ключа.
 - Индексы `(household_id, created_at desc)` и `(created_by_user_id)`.
-- Check: `(status = 'failed') = (error_code is not null)`;
+- Check: `char_length(file_sha256) = 64`; `(status = 'failed') = (error_code is not null)`;
   `(status = 'confirmed') = (confirmed_at is not null)`.
 
 Счётчики не хранятся, а считаются по строкам: после удаления чека статус строки
@@ -65,8 +65,8 @@ Linear: HAN-66 (родитель HAN-38, эпик HAN-37). Размер: неб�
 |---|---|---|---|
 | `id` | uuid | нет | |
 | `import_id`, `household_id` | uuid | нет | вместе → bank_imports `(id, household_id)`, on delete cascade; `household_id` также → households, cascade |
-| `row_index` | int | нет | порядок в файле, с 0 |
-| `account_mask` | varchar(4) | да | последние 4 знака |
+| `row_index` | bigint | нет | порядок в файле, с 0 |
+| `account_mask` | text | да | последние 4 знака |
 | `operation_date` | date | нет | |
 | `booking_date` | date | да | |
 | `amount`, `currency` | numeric(19,2), `currency_enum` | нет | списано (−) или зачислено (+) по счёту |
@@ -76,7 +76,7 @@ Linear: HAN-66 (родитель HAN-38, эпик HAN-37). Размер: неб�
 | `raw_merchant` | text | нет | |
 | `raw_description` | text | да | обнуляет HAN-71 |
 | `bank_tx_id` | text | да | |
-| `fingerprint` | varchar(64) | нет | |
+| `fingerprint` | text | нет | |
 | `type` | enum `bank_transaction_type` | нет | `expense`, `income`, `transfer`, `cash_withdrawal`, `refund` |
 | `status` | enum `bank_transaction_status` | нет | `new` (по умолчанию), `created`, `linked`, `already_imported`, `skipped`, `skipped_by_user` |
 | `bill_id` | uuid | да | → bills, on delete set null |
@@ -84,7 +84,10 @@ Linear: HAN-66 (родитель HAN-38, эпик HAN-37). Размер: неб�
 - Unique `(import_id, row_index)`; он же индекс для выборки строк импорта.
 - Индексы `(household_id, operation_date)` и `(bill_id)` where `bill_id is not null`.
 - Check: `original_amount` и `original_currency` обе заполнены или обе пустые;
-  `amount <> 0`; `fee >= 0`; `row_index >= 0`.
+  `amount <> 0`; `fee >= 0`; `row_index >= 0`; `char_length(account_mask) <= 4`;
+  `char_length(fingerprint) = 64`.
+
+`text` с проверкой длины и `bigint` вместо `varchar(n)` и `int` требует Squawk (как в `category_groups`).
 
 Правила «`created` / `linked` ⇒ есть `bill_id`» в базе нет: физическое удаление чека
 обнуляет ссылку, и такая проверка сломала бы удаление. Это правило держат сервисы.

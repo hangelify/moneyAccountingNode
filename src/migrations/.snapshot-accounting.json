@@ -717,6 +717,999 @@
       "comment": null
     },
     {
+      "name": "bank_imports",
+      "schema": "public",
+      "columns": {
+        "bank": {
+          "name": "bank",
+          "type": "bank_code",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "maib"
+          ],
+          "mappedType": "unknown",
+          "nativeEnumName": "bank_code"
+        },
+        "confirmed_at": {
+          "name": "confirmed_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": "now()",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "error_code": {
+          "name": "error_code",
+          "type": "bank_import_error",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "unsupported_file",
+            "parse_failed",
+            "internal_error"
+          ],
+          "mappedType": "unknown",
+          "nativeEnumName": "bank_import_error"
+        },
+        "file_sha256": {
+          "name": "file_sha256",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "format": {
+          "name": "format",
+          "type": "bank_statement_format",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "pdf"
+          ],
+          "mappedType": "unknown",
+          "nativeEnumName": "bank_statement_format"
+        },
+        "household_id": {
+          "name": "household_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": true,
+          "nullable": false,
+          "unique": true,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "gen_random_uuid()",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "status": {
+          "name": "status",
+          "type": "bank_import_status",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'processing'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "processing",
+            "pending",
+            "confirmed",
+            "cancelled",
+            "failed"
+          ],
+          "mappedType": "unknown",
+          "nativeEnumName": "bank_import_status"
+        }
+      },
+      "indexes": [
+        {
+          "columnNames": [
+            "created_by_user_id"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "bank_imports_created_by_user_id_index",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "household_id",
+            "created_at"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "bank_imports_household_created_index",
+          "primary": false,
+          "unique": false,
+          "columns": [
+            {
+              "name": "household_id"
+            },
+            {
+              "name": "created_at",
+              "sort": "DESC"
+            }
+          ]
+        },
+        {
+          "columnNames": [
+            "id",
+            "household_id"
+          ],
+          "composite": true,
+          "constraint": true,
+          "keyName": "bank_imports_id_household_unique",
+          "primary": false,
+          "unique": true
+        },
+        {
+          "columnNames": [
+            "id"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "bank_imports_pkey",
+          "primary": true,
+          "unique": true
+        }
+      ],
+      "checks": [
+        {
+          "name": "bank_imports_confirmed_at_check",
+          "expression": "(status = 'confirmed'::text) = (confirmed_at IS NOT NULL)",
+          "definition": "CHECK ((((status)::text = 'confirmed'::text) = (confirmed_at IS NOT NULL)))",
+          "columnName": "confirmed_at"
+        },
+        {
+          "name": "bank_imports_error_code_check",
+          "expression": "(status = 'failed'::text) = (error_code IS NOT NULL)",
+          "definition": "CHECK ((((status)::text = 'failed'::text) = (error_code IS NOT NULL)))",
+          "columnName": "error_code"
+        },
+        {
+          "name": "bank_imports_file_sha256_check",
+          "expression": "char_length(file_sha256) = 64",
+          "definition": "CHECK ((char_length(file_sha256) = 64))",
+          "columnName": "file_sha256"
+        }
+      ],
+      "triggers": [],
+      "foreignKeys": {
+        "bank_imports_created_by_user_id_fkey": {
+          "columnNames": [
+            "created_by_user_id"
+          ],
+          "constraintName": "bank_imports_created_by_user_id_fkey",
+          "localTableName": "public.bank_imports",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.users",
+          "deleteRule": "set null"
+        },
+        "bank_imports_household_id_fkey": {
+          "columnNames": [
+            "household_id"
+          ],
+          "constraintName": "bank_imports_household_id_fkey",
+          "localTableName": "public.bank_imports",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.households",
+          "deleteRule": "cascade"
+        }
+      },
+      "comment": null
+    },
+    {
+      "name": "bank_transactions",
+      "schema": "public",
+      "columns": {
+        "account_mask": {
+          "name": "account_mask",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "amount": {
+          "name": "amount",
+          "type": "numeric(19,2)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": 19,
+          "scale": 2,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "decimal"
+        },
+        "balance_after": {
+          "name": "balance_after",
+          "type": "numeric(19,2)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": 19,
+          "scale": 2,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "decimal"
+        },
+        "bank_tx_id": {
+          "name": "bank_tx_id",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "bill_id": {
+          "name": "bill_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "booking_date": {
+          "name": "booking_date",
+          "type": "date",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "date"
+        },
+        "currency": {
+          "name": "currency",
+          "type": "currency_enum",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "EUR",
+            "GBP",
+            "RON",
+            "PLN",
+            "MDL",
+            "CZK",
+            "HUF",
+            "BGN",
+            "HRK",
+            "DKK",
+            "SEK",
+            "NOK",
+            "CHF",
+            "ISK",
+            "RSD",
+            "BAM",
+            "ALL",
+            "MKD",
+            "UAH",
+            "BYN",
+            "RUB",
+            "TRY",
+            "JPY",
+            "CNY",
+            "INR",
+            "KRW",
+            "THB",
+            "SGD",
+            "MYR",
+            "IDR",
+            "PHP",
+            "VND",
+            "HKD",
+            "TWD",
+            "PKR",
+            "BDT",
+            "LKR",
+            "NPR",
+            "MMK",
+            "KHR",
+            "LAK",
+            "MNT",
+            "KZT",
+            "UZS",
+            "AZN",
+            "AMD",
+            "GEL",
+            "ILS",
+            "JOD",
+            "LBP",
+            "SAR",
+            "AED",
+            "QAR",
+            "KWD",
+            "BHD",
+            "OMR",
+            "IRR",
+            "IQD",
+            "ZAR",
+            "EGP",
+            "NGN",
+            "KES",
+            "GHS",
+            "ETB",
+            "UGX",
+            "TZS",
+            "RWF",
+            "XOF",
+            "XAF",
+            "MAD",
+            "TND",
+            "DZD",
+            "LYD",
+            "AOA",
+            "MZN",
+            "ZMW",
+            "BWP",
+            "MUR",
+            "USD",
+            "CAD",
+            "MXN",
+            "BRL",
+            "ARS",
+            "CLP",
+            "COP",
+            "PEN",
+            "VES",
+            "UYU",
+            "PYG",
+            "BOB",
+            "GTQ",
+            "HNL",
+            "NIO",
+            "CRC",
+            "PAB",
+            "DOP",
+            "HTG",
+            "JMD",
+            "BBD",
+            "BZD",
+            "TTD",
+            "XCD",
+            "GYD",
+            "SRD"
+          ],
+          "mappedType": "unknown",
+          "nativeEnumName": "currency_enum"
+        },
+        "fee": {
+          "name": "fee",
+          "type": "numeric(19,2)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": 19,
+          "scale": 2,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "decimal"
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "household_id": {
+          "name": "household_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": true,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "gen_random_uuid()",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "import_id": {
+          "name": "import_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": true,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "operation_date": {
+          "name": "operation_date",
+          "type": "date",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "date"
+        },
+        "original_amount": {
+          "name": "original_amount",
+          "type": "numeric(19,2)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": 19,
+          "scale": 2,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "decimal"
+        },
+        "original_currency": {
+          "name": "original_currency",
+          "type": "currency_enum",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "EUR",
+            "GBP",
+            "RON",
+            "PLN",
+            "MDL",
+            "CZK",
+            "HUF",
+            "BGN",
+            "HRK",
+            "DKK",
+            "SEK",
+            "NOK",
+            "CHF",
+            "ISK",
+            "RSD",
+            "BAM",
+            "ALL",
+            "MKD",
+            "UAH",
+            "BYN",
+            "RUB",
+            "TRY",
+            "JPY",
+            "CNY",
+            "INR",
+            "KRW",
+            "THB",
+            "SGD",
+            "MYR",
+            "IDR",
+            "PHP",
+            "VND",
+            "HKD",
+            "TWD",
+            "PKR",
+            "BDT",
+            "LKR",
+            "NPR",
+            "MMK",
+            "KHR",
+            "LAK",
+            "MNT",
+            "KZT",
+            "UZS",
+            "AZN",
+            "AMD",
+            "GEL",
+            "ILS",
+            "JOD",
+            "LBP",
+            "SAR",
+            "AED",
+            "QAR",
+            "KWD",
+            "BHD",
+            "OMR",
+            "IRR",
+            "IQD",
+            "ZAR",
+            "EGP",
+            "NGN",
+            "KES",
+            "GHS",
+            "ETB",
+            "UGX",
+            "TZS",
+            "RWF",
+            "XOF",
+            "XAF",
+            "MAD",
+            "TND",
+            "DZD",
+            "LYD",
+            "AOA",
+            "MZN",
+            "ZMW",
+            "BWP",
+            "MUR",
+            "USD",
+            "CAD",
+            "MXN",
+            "BRL",
+            "ARS",
+            "CLP",
+            "COP",
+            "PEN",
+            "VES",
+            "UYU",
+            "PYG",
+            "BOB",
+            "GTQ",
+            "HNL",
+            "NIO",
+            "CRC",
+            "PAB",
+            "DOP",
+            "HTG",
+            "JMD",
+            "BBD",
+            "BZD",
+            "TTD",
+            "XCD",
+            "GYD",
+            "SRD"
+          ],
+          "mappedType": "unknown",
+          "nativeEnumName": "currency_enum"
+        },
+        "raw_description": {
+          "name": "raw_description",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "raw_merchant": {
+          "name": "raw_merchant",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "row_index": {
+          "name": "row_index",
+          "type": "bigint",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "bigint"
+        },
+        "status": {
+          "name": "status",
+          "type": "bank_transaction_status",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'new'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "new",
+            "created",
+            "linked",
+            "already_imported",
+            "skipped",
+            "skipped_by_user"
+          ],
+          "mappedType": "unknown",
+          "nativeEnumName": "bank_transaction_status"
+        },
+        "type": {
+          "name": "type",
+          "type": "bank_transaction_type",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "expense",
+            "income",
+            "transfer",
+            "cash_withdrawal",
+            "refund"
+          ],
+          "mappedType": "unknown",
+          "nativeEnumName": "bank_transaction_type"
+        }
+      },
+      "indexes": [
+        {
+          "columnNames": [
+            "bill_id"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "bank_transactions_bill_id_index",
+          "primary": false,
+          "unique": false,
+          "where": "bill_id IS NOT NULL"
+        },
+        {
+          "columnNames": [
+            "household_id",
+            "operation_date"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "bank_transactions_household_date_index",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "import_id",
+            "row_index"
+          ],
+          "composite": true,
+          "constraint": true,
+          "keyName": "bank_transactions_import_row_unique",
+          "primary": false,
+          "unique": true
+        },
+        {
+          "columnNames": [
+            "id"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "bank_transactions_pkey",
+          "primary": true,
+          "unique": true
+        }
+      ],
+      "checks": [
+        {
+          "name": "bank_transactions_account_mask_check",
+          "expression": "char_length(account_mask) <= 4",
+          "definition": "CHECK ((char_length(account_mask) <= 4))",
+          "columnName": "account_mask"
+        },
+        {
+          "name": "bank_transactions_amount_check",
+          "expression": "amount <> 0",
+          "definition": "CHECK ((amount <> (0)::numeric))",
+          "columnName": "amount"
+        },
+        {
+          "name": "bank_transactions_fee_check",
+          "expression": "fee >= 0",
+          "definition": "CHECK ((fee >= (0)::numeric))",
+          "columnName": "fee"
+        },
+        {
+          "name": "bank_transactions_fingerprint_check",
+          "expression": "char_length(fingerprint) = 64",
+          "definition": "CHECK ((char_length(fingerprint) = 64))",
+          "columnName": "fingerprint"
+        },
+        {
+          "name": "bank_transactions_original_check",
+          "expression": "(original_amount IS NULL) = (original_currency IS NULL)",
+          "definition": "CHECK (((original_amount IS NULL) = (original_currency IS NULL)))",
+          "columnName": "original_amount"
+        },
+        {
+          "name": "bank_transactions_row_index_check",
+          "expression": "row_index >= 0",
+          "definition": "CHECK ((row_index >= 0))",
+          "columnName": "row_index"
+        }
+      ],
+      "triggers": [],
+      "foreignKeys": {
+        "bank_transactions_bill_id_fkey": {
+          "columnNames": [
+            "bill_id"
+          ],
+          "constraintName": "bank_transactions_bill_id_fkey",
+          "localTableName": "public.bank_transactions",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.bills",
+          "deleteRule": "set null"
+        },
+        "bank_transactions_household_id_fkey": {
+          "columnNames": [
+            "household_id"
+          ],
+          "constraintName": "bank_transactions_household_id_fkey",
+          "localTableName": "public.bank_transactions",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.households",
+          "deleteRule": "cascade"
+        },
+        "bank_transactions_import_household_fkey": {
+          "columnNames": [
+            "import_id",
+            "household_id"
+          ],
+          "constraintName": "bank_transactions_import_household_fkey",
+          "localTableName": "public.bank_transactions",
+          "referencedColumnNames": [
+            "id",
+            "household_id"
+          ],
+          "referencedTableName": "public.bank_imports",
+          "deleteRule": "cascade"
+        }
+      },
+      "comment": null
+    },
+    {
       "name": "bill_batch_items",
       "schema": "public",
       "columns": {
@@ -6660,6 +7653,63 @@
         "PENDING",
         "SUCCESS",
         "FAILED"
+      ]
+    },
+    "bank_code": {
+      "name": "bank_code",
+      "schema": "public",
+      "items": [
+        "maib"
+      ]
+    },
+    "bank_import_error": {
+      "name": "bank_import_error",
+      "schema": "public",
+      "items": [
+        "unsupported_file",
+        "parse_failed",
+        "internal_error"
+      ]
+    },
+    "bank_import_status": {
+      "name": "bank_import_status",
+      "schema": "public",
+      "items": [
+        "processing",
+        "pending",
+        "confirmed",
+        "cancelled",
+        "failed"
+      ]
+    },
+    "bank_statement_format": {
+      "name": "bank_statement_format",
+      "schema": "public",
+      "items": [
+        "pdf"
+      ]
+    },
+    "bank_transaction_status": {
+      "name": "bank_transaction_status",
+      "schema": "public",
+      "items": [
+        "new",
+        "created",
+        "linked",
+        "already_imported",
+        "skipped",
+        "skipped_by_user"
+      ]
+    },
+    "bank_transaction_type": {
+      "name": "bank_transaction_type",
+      "schema": "public",
+      "items": [
+        "expense",
+        "income",
+        "transfer",
+        "cash_withdrawal",
+        "refund"
       ]
     },
     "bill_batch_item_status_enum": {

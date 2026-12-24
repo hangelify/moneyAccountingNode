@@ -1,0 +1,341 @@
+import { randomUUID } from 'node:crypto';
+import { MikroORM, type EntityManager } from '@mikro-orm/postgresql';
+import { createMikroOrmConfig } from '../src/mikro-orm.config';
+import { BankImport } from '../src/entities/bank-import.entity';
+import { BankTransaction } from '../src/entities/bank-transaction.entity';
+import { Household } from '../src/entities/household.entity';
+import { Migration20261224120000_AddBankImports } from '../src/migrations/Migration20261224120000_AddBankImports';
+import { BankCode } from '../src/types/bank-code.enum';
+import { BankImportStatus } from '../src/types/bank-import-status.enum';
+import { BankStatementFormat } from '../src/types/bank-statement-format.enum';
+import { BankTransactionStatus } from '../src/types/bank-transaction-status.enum';
+import { BankTransactionType } from '../src/types/bank-transaction-type.enum';
+import { Currency } from '../src/types/currency.enum';
+
+type Row = Record<string, unknown>;
+
+const SHA = 'a'.repeat(64);
+
+// Bank statement imports and their transactions (HAN-66). Each test runs in
+// a transaction that is rolled back, migrations included.
+describe('bank import schema (PostgreSQL)', () => {
+  let orm: MikroORM;
+  let trx: Awaited<
+    ReturnType<ReturnType<MikroORM['em']['getConnection']>['begin']>
+  >;
+  let householdId = '';
+  let otherId = '';
+  let billId = '';
+
+  const conn = (): ReturnType<MikroORM['em']['getConnection']> =>
+    orm.em.getConnection();
+  const sql = (query: string, params: unknown[] = []): Promise<Row[]> =>
+    conn().execute<Row[]>(query, params, 'all', trx);
+
+  /** An entity manager working in the test's transaction. */
+  const fork = (): EntityManager => {
+    const em = orm.em.fork();
+    em.setTransactionContext(trx);
+    return em;
+  };
+
+  beforeAll(async () => {
+    orm = await MikroORM.init(createMikroOrmConfig());
+  });
+
+  afterAll(async () => {
+    await orm.close();
+  });
+
+  beforeEach(async () => {
+    trx = await conn().begin();
+    const userId = randomUUID();
+    householdId = randomUUID();
+    otherId = randomUUID();
+    billId = randomUUID();
+    await sql(
+      `insert into users (id, first_name, email, password) values (?, 'BI', ?, 'x')`,
+      [userId, `bank-import-${userId}@example.com`],
+    );
+    for (const id of [householdId, otherId]) {
+      await sql(
+        `insert into households (id, name, created_by, currency) values (?, 'BI', ?, 'MDL')`,
+        [id, userId],
+      );
+    }
+    await sql(
+      `insert into bills (id, household_id, amount, bill_date) values (?, ?, 10, '2026-06-05')`,
+      [billId, householdId],
+    );
+  });
+
+  afterEach(async () => {
+    await conn().rollback(trx);
+  });
+
+  /** Runs `action` in a savepoint and returns the error it fails with. */
+  const failure = async (
+    action: () => Promise<unknown>,
+  ): Promise<{ code?: string; message: string }> => {
+    await sql('savepoint expect_failure');
+    try {
+      await action();
+    } catch (err) {
+      await sql('rollback to savepoint expect_failure');
+      return err as { code?: string; message: string };
+    }
+    throw new Error('expected to fail');
+  };
+
+  const insert = async (table: string, row: Row): Promise<string> => {
+    const values = { id: randomUUID(), ...row };
+    const columns = Object.keys(values);
+    await sql(
+      `insert into ${table} (${columns.join(', ')}) values (${columns.map(() => '?').join(', ')})`,
+      Object.values(values),
+    );
+    return values.id;
+  };
+
+  const addImport = (row: Row = {}): Promise<string> =>
+    insert('bank_imports', {
+      household_id: householdId,
+      bank: 'maib',
+      format: 'pdf',
+      file_sha256: SHA,
+      ...row,
+    });
+
+  const addTransaction = (importId: string, row: Row = {}): Promise<string> =>
+    insert('bank_transactions', {
+      import_id: importId,
+      household_id: householdId,
+      row_index: 0,
+      operation_date: '2026-06-05',
+      amount: '-55.69',
+      currency: 'MDL',
+      raw_merchant: 'LINELLA 222',
+      fingerprint: SHA,
+      type: 'expense',
+      ...row,
+    });
+
+  const count = async (table: string): Promise<number> => {
+    const [row] = await sql(
+      `select count(*)::int as n from ${table} where household_id = ?`,
+      [householdId],
+    );
+    return Number(row?.['n']);
+  };
+
+  it('saves and reads back a transaction', async () => {
+    const em = fork();
+    const household = em.getReference(Household, householdId);
+    const bankImport = new BankImport();
+    bankImport.household = household;
+    bankImport.bank = BankCode.MAIB;
+    bankImport.format = BankStatementFormat.PDF;
+    bankImport.file_sha256 = SHA;
+    const transaction = new BankTransaction();
+    transaction.import = bankImport;
+    transaction.household = household;
+    transaction.row_index = 0;
+    transaction.operation_date = '2026-06-05';
+    transaction.amount = '-831.16';
+    transaction.currency = Currency.MDL;
+    transaction.original_amount = '-40.70';
+    transaction.original_currency = Currency.EUR;
+    transaction.raw_merchant = 'REWE Markt GmbH-Zw';
+    transaction.fingerprint = SHA;
+    transaction.type = BankTransactionType.EXPENSE;
+    em.persist([bankImport, transaction]);
+    await em.flush();
+    em.clear();
+
+    const found = await em.findOneOrFail(
+      BankTransaction,
+      { id: transaction.id },
+      { populate: ['import'] },
+    );
+    expect(found).toMatchObject({
+      row_index: 0,
+      operation_date: '2026-06-05',
+      amount: '-831.16',
+      currency: Currency.MDL,
+      original_amount: '-40.70',
+      original_currency: Currency.EUR,
+      raw_merchant: 'REWE Markt GmbH-Zw',
+      fingerprint: SHA,
+      type: BankTransactionType.EXPENSE,
+      status: BankTransactionStatus.NEW,
+    });
+    expect(found.household.id).toBe(householdId);
+    expect(found.import.id).toBe(bankImport.id);
+    expect(found.import.status).toBe(BankImportStatus.PROCESSING);
+    expect(found.import.created_at).toBeInstanceOf(Date);
+  });
+
+  it('finds rows by import', async () => {
+    const importId = await addImport();
+    const wanted = await addTransaction(importId);
+    await addTransaction(await addImport());
+
+    const em = fork();
+    const bankImport = await em.findOneOrFail(
+      BankImport,
+      { id: importId },
+      { populate: ['transactions'] },
+    );
+    expect(bankImport.transactions.getIdentifiers()).toEqual([wanted]);
+    for (const where of [
+      { import: importId },
+      { import: bankImport },
+      { import: { $in: [importId] } },
+    ]) {
+      const rows = await fork().find(BankTransaction, where);
+      expect(rows.map((r) => r.id)).toEqual([wanted]);
+    }
+  });
+
+  it('updates a row and moves it to another import', async () => {
+    const id = await addTransaction(await addImport());
+    const targetId = await addImport();
+
+    const em = fork();
+    const row = await em.findOneOrFail(BankTransaction, { id });
+    row.status = BankTransactionStatus.SKIPPED;
+    row.import = em.getReference(BankImport, targetId);
+    await em.flush();
+
+    expect(
+      await sql(
+        'select import_id, household_id, status from bank_transactions where id = ?',
+        [id],
+      ),
+    ).toEqual([
+      { import_id: targetId, household_id: householdId, status: 'skipped' },
+    ]);
+    expect(JSON.parse(JSON.stringify(row))).not.toHaveProperty('import_scope');
+  });
+
+  it('refuses a transaction of another household', async () => {
+    const importId = await addImport();
+    const err = await failure(() =>
+      addTransaction(importId, { household_id: otherId }),
+    );
+    expect(err.code).toBe('23503');
+    expect(err.message).toContain('bank_transactions_import_household_fkey');
+  });
+
+  it.each<[string, Row]>([
+    ['bank_imports_error_code_check', { status: 'failed' }],
+    [
+      'bank_imports_error_code_check',
+      { status: 'pending', error_code: 'parse_failed' },
+    ],
+    ['bank_imports_confirmed_at_check', { status: 'confirmed' }],
+    [
+      'bank_imports_confirmed_at_check',
+      { status: 'pending', confirmed_at: '2026-12-24T10:00:00Z' },
+    ],
+    ['bank_imports_file_sha256_check', { file_sha256: 'abc' }],
+  ])('%s refuses an import with %j', async (constraint, row) => {
+    const err = await failure(() => addImport(row));
+    expect(err.code).toBe('23514');
+    expect(err.message).toContain(constraint);
+  });
+
+  it.each<[string, Row]>([
+    ['bank_transactions_original_check', { original_amount: '-40.70' }],
+    ['bank_transactions_original_check', { original_currency: 'EUR' }],
+    ['bank_transactions_amount_check', { amount: '0' }],
+    ['bank_transactions_fee_check', { fee: '-1' }],
+    ['bank_transactions_amount_check', { amount: 'NaN' }],
+    ['bank_transactions_fee_check', { fee: 'NaN' }],
+    [
+      'bank_transactions_original_check',
+      { original_amount: 'NaN', original_currency: 'EUR' },
+    ],
+    ['bank_transactions_balance_after_check', { balance_after: 'NaN' }],
+    ['bank_transactions_row_index_check', { row_index: -1 }],
+    ['bank_transactions_account_mask_check', { account_mask: '12345' }],
+    ['bank_transactions_fingerprint_check', { fingerprint: 'abc' }],
+  ])('%s refuses a transaction with %j', async (constraint, row) => {
+    const importId = await addImport();
+    const err = await failure(() => addTransaction(importId, row));
+    expect(err.code).toBe('23514');
+    expect(err.message).toContain(constraint);
+  });
+
+  it('accepts a failed import with a code and a confirmed one with a time', async () => {
+    await addImport({ status: 'failed', error_code: 'parse_failed' });
+    await addImport({
+      status: 'confirmed',
+      confirmed_at: '2026-12-24T10:00:00Z',
+    });
+    expect(await count('bank_imports')).toBe(2);
+  });
+
+  it('refuses two rows with one index in an import', async () => {
+    const importId = await addImport();
+    await addTransaction(importId);
+    const err = await failure(() => addTransaction(importId));
+    expect(err.code).toBe('23505');
+    expect(err.message).toContain('bank_transactions_import_row_unique');
+  });
+
+  it('deleting an import deletes its rows', async () => {
+    const importId = await addImport();
+    await addTransaction(importId);
+    await sql('delete from bank_imports where id = ?', [importId]);
+    expect(await count('bank_transactions')).toBe(0);
+  });
+
+  it('deleting a household deletes its imports and rows', async () => {
+    await addTransaction(await addImport());
+    await sql('delete from bills where id = ?', [billId]);
+    await sql('delete from households where id = ?', [householdId]);
+    expect(await count('bank_imports')).toBe(0);
+    expect(await count('bank_transactions')).toBe(0);
+  });
+
+  it('deleting a bill keeps the transaction', async () => {
+    const id = await addTransaction(await addImport(), {
+      status: 'created',
+      bill_id: billId,
+    });
+    await sql('delete from bills where id = ?', [billId]);
+    expect(
+      await sql('select status, bill_id from bank_transactions where id = ?', [
+        id,
+      ]),
+    ).toEqual([{ status: 'created', bill_id: null }]);
+  });
+
+  it('migrates down and up again', async () => {
+    const run = async (direction: 'up' | 'down'): Promise<void> => {
+      const migration = new Migration20261224120000_AddBankImports(
+        orm.em.getDriver(),
+        orm.config,
+      );
+      migration[direction]();
+      for (const query of migration.getQueries().map(String)) await sql(query);
+    };
+    const present = (): Promise<Row[]> =>
+      sql(
+        `select typname from pg_type
+         where typname in ('bank_imports', 'bank_transactions', 'bank_code',
+           'bank_statement_format', 'bank_import_status', 'bank_import_error',
+           'bank_transaction_type', 'bank_transaction_status', 'currency_enum')
+         order by typname`,
+      );
+
+    expect(await present()).toHaveLength(9);
+    await run('down');
+    expect(await present()).toEqual([{ typname: 'currency_enum' }]);
+
+    await run('up');
+    await addTransaction(await addImport());
+    expect(await count('bank_transactions')).toBe(1);
+  });
+});

@@ -9,13 +9,16 @@ const MAPPED = [
   'sub_categories',
   'markets',
   'bills',
+  'bank_imports',
+  'bank_transactions',
 ] as const;
 
 /**
  * Fills every map in one statement, so all of them (and every copy made from
  * them) see one snapshot of the source: a bill committed meanwhile is in no
  * copy, never in some, nor without its new market. Sub-categories follow the
- * source's categories; `?` is the source household.
+ * source's categories, statement rows their confirmed imports; `?` is the
+ * source household.
  */
 const FILL_MAPS = `with
   g as (insert into map_category_groups (old_id, new_id)
@@ -26,7 +29,14 @@ const FILL_MAPS = `with
     select id, gen_random_uuid() from sub_categories
     where category_id in (select id from categories where household_id = ?)),
   mk as (insert into map_markets (old_id, new_id)
-    select id, gen_random_uuid() from markets where household_id = ?)
+    select id, gen_random_uuid() from markets where household_id = ?),
+  bi as (insert into map_bank_imports (old_id, new_id)
+    select id, gen_random_uuid() from bank_imports
+    where household_id = ? and status = 'confirmed'),
+  bt as (insert into map_bank_transactions (old_id, new_id)
+    select id, gen_random_uuid() from bank_transactions
+    where import_id in (select id from bank_imports
+      where household_id = ? and status = 'confirmed'))
 insert into map_bills (old_id, new_id)
   select id, gen_random_uuid() from bills
   where household_id = ? and deleted_at is null`;
@@ -134,6 +144,34 @@ const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
     },
     bySource: true,
   },
+  bank_imports: {
+    from: `bank_imports s join map_bank_imports m on m.old_id = s.id`,
+    remap: { id: 'm.new_id', household_id: '@new' },
+  },
+  bank_transactions: {
+    from: `bank_transactions s
+      join map_bank_transactions m on m.old_id = s.id
+      join map_bank_imports i on i.old_id = s.import_id
+      left join map_bills b on b.old_id = s.bill_id
+      left join map_bank_transactions d on d.old_id = s.duplicate_of_id`,
+    remap: {
+      id: 'm.new_id',
+      import_id: 'i.new_id',
+      household_id: '@new',
+      bill_id: 'b.new_id',
+      duplicate_of_id: 'd.new_id',
+      // Its bill is in no copy: moved to another budget, or deleted. Left as
+      // it was, the row would hold its unique index with no bill to delete,
+      // so the transaction could never be brought back.
+      status: `case when s.status in ('created', 'linked') and b.new_id is null
+        then 'skipped_by_user' else s.status end`,
+      // Personal data the copy has no use for: the bank's text of anything
+      // but spending may name a person.
+      raw_merchant: `case when s.type = 'expense' then s.raw_merchant else '' end`,
+      raw_description: 'null',
+      balance_after: 'null',
+    },
+  },
 };
 
 /** Insert order: parents before the rows that reference them. */
@@ -147,6 +185,8 @@ const COPY_ORDER: readonly CopiedTable[] = [
   'bill_duplicate_dismissals',
   'category_limits',
   'category_limit_carry_stops',
+  'bank_imports',
+  'bank_transactions',
 ];
 
 /** `insert … select` for one table and its bound parameters. */
@@ -189,7 +229,8 @@ export interface CopyMaps {
 /**
  * Picks, once, the rows of `source` that every copy takes: old id → new id
  * maps (temporary tables dropped on commit) for category groups, categories,
- * sub-categories, markets and bills. All but bills are taken with their
+ * sub-categories, markets, bills, confirmed bank imports and their rows.
+ * Categories, their groups, sub-categories and markets are taken with their
  * deleted rows (old bill lines and limits may point at them), bills only
  * live ones. Runs inside the caller's transaction and takes no locks; a later
  * call replaces the maps, so use the result before building another.
@@ -209,13 +250,11 @@ export async function buildCopyMaps(
     );
     await exec(txEm, `truncate map_${table}`);
   }
-  await exec(txEm, FILL_MAPS, [
-    source.id,
-    source.id,
-    source.id,
-    source.id,
-    source.id,
-  ]);
+  await exec(
+    txEm,
+    FILL_MAPS,
+    Array.from(FILL_MAPS.matchAll(/\?/g), () => source.id),
+  );
   return { source };
 }
 

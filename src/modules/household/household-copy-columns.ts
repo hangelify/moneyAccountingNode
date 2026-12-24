@@ -7,7 +7,9 @@ export type CopiedTable =
   | 'bill_sub_categories'
   | 'bill_duplicate_dismissals'
   | 'category_limits'
-  | 'category_limit_carry_stops';
+  | 'category_limit_carry_stops'
+  | 'bank_imports'
+  | 'bank_transactions';
 
 /**
  * Every column of each copied table, as the copy SQL lists them. An int spec
@@ -133,5 +135,40 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'period_start',
       'created_by_id',
       'created_at',
+    ],
+    bank_imports: [
+      'id',
+      'household_id',
+      'bank',
+      'format',
+      'file_sha256',
+      'status',
+      'error_code',
+      'created_by_user_id',
+      'created_at',
+      'confirmed_at',
+    ],
+    bank_transactions: [
+      'id',
+      'import_id',
+      'household_id',
+      'row_index',
+      'account_mask',
+      'operation_date',
+      'booking_date',
+      'amount',
+      'currency',
+      'original_amount',
+      'original_currency',
+      'fee',
+      'balance_after',
+      'raw_merchant',
+      'raw_description',
+      'bank_tx_id',
+      'fingerprint',
+      'type',
+      'status',
+      'bill_id',
+      'duplicate_of_id',
     ],
   };

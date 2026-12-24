@@ -30,12 +30,12 @@ function normalize(v: string | null): string | null {
   return s ? s : null;
 }
 
-function cents(amount: number): number {
+export function cents(amount: number): number {
   return Math.round(amount * 100);
 }
 
 /** Whole days between two `YYYY-MM-DD` days, computed in UTC so no zone shifts it. */
-function dayDistance(a: string, b: string): number {
+export function dayDistance(a: string, b: string): number {
   return Math.abs(Date.parse(a) - Date.parse(b)) / DAY_MS;
 }
 

@@ -18,6 +18,7 @@ import { AiGatewayModule } from './modules/ai-gateway/ai-gateway.module';
 import { AnthropicProvider } from './modules/ai-gateway';
 import { OpenAiProvider } from './modules/ai-gateway';
 import { DeepSeekProvider } from './modules/ai-gateway';
+import { BankImportModule } from './modules/bank-import/bank-import.module';
 import { BillModule } from './modules/bill/bill.module';
 import { BillBatchModule } from './modules/bill/batch/bill-batch.module';
 import { MarketModule } from './modules/market/market.module';
@@ -46,6 +47,7 @@ export const APP_THROTTLERS = [{ name: 'default', ttl: 60_000, limit: 100 }];
     // BillController's GET bills/:id would otherwise catch GET bills/events.
     BillBatchModule.register(),
     BillModule,
+    BankImportModule,
     MarketModule,
     HouseholdModule,
     RetentionModule,

@@ -201,6 +201,8 @@ Household
 | `category_confidence` | AI confidence score 0–1 |
 | `category_reasoning` | Free-text explanation from the AI |
 
+**`BankImport`** is one uploaded bank statement (the file itself is never stored) and **`BankTransaction`** is one of its rows. A transaction that a confirmed import of the household already holds gets the status `already_imported` and points at the original (`duplicate_of`), so overlapping statements add nothing twice. It is recognized by the bank's own id or, without one, by a fingerprint of the account mask, dates, amount, currency and its number among identical rows. Unique indexes also keep one transaction from becoming two bills.
+
 ---
 
 #### AI Observability

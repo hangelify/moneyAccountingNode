@@ -64,6 +64,7 @@ function makeService() {
   const em = {
     persist: jest.fn().mockReturnThis(),
     flush: jest.fn().mockResolvedValue(undefined),
+    nativeUpdate: jest.fn().mockResolvedValue(0),
     find: jest.fn().mockResolvedValue([]),
     populate: jest.fn().mockResolvedValue([]),
     findOne: jest.fn(),

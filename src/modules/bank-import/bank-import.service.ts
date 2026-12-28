@@ -1,8 +1,4 @@
-import {
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import {
   EntityManager,
   LockMode,
@@ -20,13 +16,17 @@ import type { BankCode } from '../../types/bank-code.enum';
 import type { BankImportErrorCode } from '../../types/bank-import-error.enum';
 import { BankImportStatus } from '../../types/bank-import-status.enum';
 import type { BankStatementFormat } from '../../types/bank-statement-format.enum';
+import type { StatementWarning } from '../../types/bank-statement-warning';
 import type { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
+import { importNotFound } from './bank-import.errors';
 import {
+  countByStatus,
   noRows,
   type RowCounts,
   toImportDto,
   toTransactionDto,
 } from './bank-import.mapper';
+import { clearedWarnings } from './cleared-bank-text';
 import type {
   BankImportDetailDto,
   BankImportDto,
@@ -34,10 +34,14 @@ import type {
 
 const CANCELLABLE = [BankImportStatus.PROCESSING, BankImportStatus.PENDING];
 
+const CANCEL = `
+  update bank_imports i
+  set status = 'cancelled', warnings = ${clearedWarnings('i')}
+  where i.id = ?`;
+
 interface NewImport {
   householdId: string;
   userId: string;
-  bank: BankCode;
   format: BankStatementFormat;
   /** sha256 (hex) of the file. */
   fileSha256: string;
@@ -71,30 +75,45 @@ export class BankImportService {
   }
 
   /**
-   * The statement has been read: processing → pending. Call it in the
+   * The statement has been read: processing → pending, with its bank and
+   * warnings. Call it in the
    * transaction that saves the rows, before saving them. False means the
    * import is no longer processing (the user cancelled it): drop the result.
    */
-  finishParsing(tx: EntityManager, importId: string): Promise<boolean> {
-    return leaveProcessing(tx, importId, { status: BankImportStatus.PENDING });
-  }
-
-  /**
-   * The statement could not be read: processing → failed. False when the
-   * import is no longer processing; it stays as it is. Runs in a transaction
-   * of its own: call it after the one that called finishParsing has rolled
-   * back, or the two wait for each other forever.
-   */
-  markFailed(importId: string, code: BankImportErrorCode): Promise<boolean> {
-    return leaveProcessing(this.em.fork(), importId, {
-      status: BankImportStatus.FAILED,
-      error_code: code,
+  finishParsing(
+    tx: EntityManager,
+    importId: string,
+    read: { bank: BankCode; warnings: StatementWarning[] },
+  ): Promise<boolean> {
+    return leaveProcessing(tx, importId, {
+      status: BankImportStatus.PENDING,
+      bank: read.bank,
+      warnings: read.warnings,
     });
   }
 
   /**
-   * Cancels an import nobody confirmed and deletes its rows at once: they
-   * hold personal data. Cancelling it again changes nothing.
+   * The statement could not be read: processing → failed, with the bank when it
+   * was recognized. False when the
+   * import is no longer processing; it stays as it is. Runs in a transaction
+   * of its own: call it after the one that called finishParsing has rolled
+   * back, or the two wait for each other forever.
+   */
+  markFailed(
+    importId: string,
+    code: BankImportErrorCode,
+    bank: BankCode | null,
+  ): Promise<boolean> {
+    return leaveProcessing(this.em.fork(), importId, {
+      status: BankImportStatus.FAILED,
+      error_code: code,
+      bank,
+    });
+  }
+
+  /**
+   * Cancels an import nobody confirmed and deletes its rows and the text of
+   * its warnings at once: they hold personal data. Cancelling it again changes nothing.
    */
   async cancel(householdId: string, importId: string): Promise<void> {
     await this.em.fork().transactional(async (tx) => {
@@ -113,7 +132,9 @@ export class BankImportService {
           status: found.status,
         });
       }
-      found.status = BankImportStatus.CANCELLED;
+      await tx
+        .getConnection()
+        .execute(CANCEL, [importId], 'run', tx.getTransactionContext());
       await tx.nativeDelete(BankTransaction, { import: importId });
     });
   }
@@ -152,9 +173,7 @@ export class BankImportService {
       { import: importId },
       { orderBy: { row_index: 'asc' } },
     );
-    const counts = noRows();
-    for (const row of rows) counts[row.status]++;
-    return Object.assign(toImportDto(found, counts), {
+    return Object.assign(toImportDto(found, countByStatus(rows)), {
       transactions: rows.map(toTransactionDto),
     });
   }
@@ -164,7 +183,6 @@ export class BankImportService {
     const created = new BankImport();
     created.household = em.getReference(Household, args.householdId);
     created.created_by = em.getReference(User, args.userId);
-    created.bank = args.bank;
     created.format = args.format;
     created.file_sha256 = args.fileSha256;
     em.persist(created);
@@ -215,7 +233,9 @@ async function countRows(
 async function leaveProcessing(
   em: EntityManager,
   importId: string,
-  next: Pick<BankImport, 'status' | 'error_code'>,
+  next: Partial<
+    Pick<BankImport, 'status' | 'error_code' | 'bank' | 'warnings'>
+  >,
 ): Promise<boolean> {
   const updated = await em.nativeUpdate(
     BankImport,
@@ -230,8 +250,4 @@ function isRepeatedFile(err: unknown): boolean {
     err instanceof UniqueConstraintViolationException &&
     (err as { constraint?: string }).constraint === BANK_IMPORTS_FILE_UNIQUE
   );
-}
-
-function importNotFound(importId: string): NotFoundException {
-  return new NotFoundException(`Bank import with ID ${importId} not found`);
 }

@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { EntityManager } from '@mikro-orm/core';
 import { Cron } from '@nestjs/schedule';
 import { uuids } from '../../common/utils/uuid-array';
-import { clearedBankText } from '../bank-import';
+import { clearedBankText, clearedWarnings } from '../bank-import';
 import { RETENTION_CONFIG } from './retention.env';
 import type { RetentionConfig } from './retention.env';
 import { runExclusive } from './retention-lock';
@@ -46,9 +46,10 @@ const CANCEL_ABANDONED_IMPORTS = `
      LIMIT ?
      FOR UPDATE SKIP LOCKED
   )
-  UPDATE bank_imports SET status = 'cancelled'
-   WHERE id IN (SELECT id FROM batch)
-  RETURNING id`;
+  UPDATE bank_imports i
+     SET status = 'cancelled', warnings = ${clearedWarnings('i')}
+   WHERE i.id IN (SELECT id FROM batch)
+  RETURNING i.id`;
 
 const DELETE_IMPORT_ROWS = `
   DELETE FROM bank_transactions WHERE import_id = ANY(?::uuid[])`;
@@ -73,11 +74,23 @@ const SCRUB_BANK_TEXT = `
          balance_after = ${cleared.balance_after}
    WHERE t.id IN (SELECT id FROM batch)`;
 
+// The same for the unread rows of a statement, which need not have others.
+const SCRUB_BANK_WARNINGS = `
+  WITH batch AS (
+    SELECT i.id FROM bank_imports i
+     WHERE i.status = 'confirmed' AND i.confirmed_at < ?
+       AND i.warnings IS DISTINCT FROM ${clearedWarnings('i')}
+     LIMIT ?
+     FOR NO KEY UPDATE OF i SKIP LOCKED
+  )
+  UPDATE bank_imports i SET warnings = ${clearedWarnings('i')}
+   WHERE i.id IN (SELECT id FROM batch)`;
+
 /**
  * Daily data retention: deletes expired auth rows and nulls the raw prompts
  * and answers of old AI requests (their metadata and cost are kept), and
  * cancels bank imports nobody confirmed and clears the personal data of the
- * confirmed ones (the transactions are kept). Each batch runs under an
+ * confirmed ones, warnings included (the transactions are kept). Each batch runs under an
  * advisory lock, so with several app instances only one does the work.
  */
 @Injectable()
@@ -103,6 +116,9 @@ export class RetentionService {
     );
     await this.report('bank transaction text(s)', () =>
       this.scrubBankText(now),
+    );
+    await this.report('bank import warning(s)', () =>
+      this.scrubBankWarnings(now),
     );
   }
 
@@ -170,6 +186,17 @@ export class RetentionService {
     const cutoff = this.cutoff(now, this.config.bankTextDays);
     return this.inBatches('bank-text', (tx) =>
       this.runBatch(tx, SCRUB_BANK_TEXT, [cutoff]),
+    );
+  }
+
+  /**
+   * Erases the text of the unread rows of statements confirmed longer than
+   * the retention period ago; returns the number of imports.
+   */
+  scrubBankWarnings(now = new Date()): Promise<number> {
+    const cutoff = this.cutoff(now, this.config.bankTextDays);
+    return this.inBatches('bank-warnings', (tx) =>
+      this.runBatch(tx, SCRUB_BANK_WARNINGS, [cutoff]),
     );
   }
 

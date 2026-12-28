@@ -83,6 +83,8 @@ export interface MarketCategory {
 
 export interface FoundMarket {
   market_id: string;
+  /** The market's own name. */
+  name: string;
   category: MarketCategory | null;
   /** Whether the name itself is one of a live market's names. */
   recorded: boolean;
@@ -116,7 +118,7 @@ const LOOKUP = `with live_names as (
             as w(position int, name text, key text, display text)
    left   join live_names r on lower(r.name) = lower(w.name)
  )
- select f.position, f.market_id, f.recorded,
+ select f.position, f.market_id, m.name, f.recorded,
         case when c.id is not null then json_build_object(
           'category_id', c.id,
           'sub_category_id', sc.id,
@@ -145,6 +147,7 @@ export async function lookupMarkets(
   const rows = await execRows<{
     position: number;
     market_id: string;
+    name: string;
     recorded: boolean;
     category: MarketCategory | null;
   }>(em, LOOKUP, [

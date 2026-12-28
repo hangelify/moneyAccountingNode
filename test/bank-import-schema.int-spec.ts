@@ -9,6 +9,8 @@ import { Migration20261224150000_AddBankTransactionDuplicateOf } from '../src/mi
 import { Migration20261224150001_ValidateBankTransactionDuplicateOfFk } from '../src/migrations/Migration20261224150001_ValidateBankTransactionDuplicateOfFk';
 import { Migration20261224150002_AddBankTransactionUniqueIndexes } from '../src/migrations/Migration20261224150002_AddBankTransactionUniqueIndexes';
 import { Migration20261224160000_AddBankImportFileUnique } from '../src/migrations/Migration20261224160000_AddBankImportFileUnique';
+import { Migration20261228140000_AddBankImportWarnings } from '../src/migrations/Migration20261228140000_AddBankImportWarnings';
+import { Migration20261228140001_ValidateBankImportBankCheck } from '../src/migrations/Migration20261228140001_ValidateBankImportBankCheck';
 import { BankCode } from '../src/types/bank-code.enum';
 import { BankImportStatus } from '../src/types/bank-import-status.enum';
 import { BankStatementFormat } from '../src/types/bank-statement-format.enum';
@@ -264,6 +266,15 @@ describe('bank import schema (PostgreSQL)', () => {
       { status: 'pending', confirmed_at: '2026-12-24T10:00:00Z' },
     ],
     ['bank_imports_file_sha256_check', { file_sha256: 'abc' }],
+    ['bank_imports_bank_check', { bank: null, status: 'pending' }],
+    [
+      'bank_imports_bank_check',
+      {
+        bank: null,
+        status: 'confirmed',
+        confirmed_at: '2026-12-24T10:00:00Z',
+      },
+    ],
   ])('%s refuses an import with %j', async (constraint, row) => {
     const err = await failure(() => addImport(row));
     expect(err.code).toBe('23514');
@@ -348,10 +359,14 @@ describe('bank import schema (PostgreSQL)', () => {
       );
 
     expect(await present()).toHaveLength(9);
+    await run(Migration20261228140001_ValidateBankImportBankCheck, 'down');
+    await run(Migration20261228140000_AddBankImportWarnings, 'down');
     await run(Migration20261224120000_AddBankImports, 'down');
     expect(await present()).toEqual([{ typname: 'currency_enum' }]);
 
     await run(Migration20261224120000_AddBankImports, 'up');
+    await run(Migration20261228140000_AddBankImportWarnings, 'up');
+    await run(Migration20261228140001_ValidateBankImportBankCheck, 'up');
     await addTransaction(await addImport());
     expect(await count('bank_transactions')).toBe(1);
   });
@@ -477,6 +492,50 @@ describe('bank import schema (PostgreSQL)', () => {
       expect(await present()).toEqual([]);
       for (const migration of migrations) await run(migration, 'up');
       expect(await present()).toHaveLength(4);
+    });
+  });
+
+  describe('an unknown bank and warnings (HAN-78)', () => {
+    it.each([
+      { status: 'processing' },
+      { status: 'failed', error_code: 'unsupported_file' },
+      { status: 'cancelled' },
+    ])('accepts an import without a bank that is %j', async (row) => {
+      await addImport({ bank: null, ...row });
+      expect(await count('bank_imports')).toBe(1);
+    });
+
+    it('has no warnings by default', async () => {
+      const id = await addImport();
+      expect(
+        await sql('select warnings from bank_imports where id = ?', [id]),
+      ).toEqual([{ warnings: [] }]);
+    });
+
+    it('migrates down and up while a failed import has no bank', async () => {
+      const kept = await addImport();
+      await addTransaction(kept);
+      await addImport({
+        bank: null,
+        status: 'failed',
+        error_code: 'unsupported_file',
+      });
+
+      await run(Migration20261228140001_ValidateBankImportBankCheck, 'down');
+      await run(Migration20261228140000_AddBankImportWarnings, 'down');
+      expect(
+        await sql('select id, bank from bank_imports where household_id = ?', [
+          householdId,
+        ]),
+      ).toEqual([{ id: kept, bank: 'maib' }]);
+      const err = await failure(() => addImport({ bank: null }));
+      expect(err.code).toBe('23502');
+
+      await run(Migration20261228140000_AddBankImportWarnings, 'up');
+      await run(Migration20261228140001_ValidateBankImportBankCheck, 'up');
+      await addImport({ bank: null });
+      expect(await count('bank_imports')).toBe(2);
+      expect(await count('bank_transactions')).toBe(1);
     });
   });
 

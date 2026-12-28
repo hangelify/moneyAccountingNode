@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { EntityManager } from '@mikro-orm/postgresql';
+import type { EntityManager } from '@mikro-orm/core';
 import { BankTransaction } from '../../entities/bank-transaction.entity';
 
 /**
@@ -68,11 +68,14 @@ export class BankTransactionDedupService {
     importId: string,
   ): Promise<number> {
     await tx.flush();
-    const marked = await tx
+    const marked = (await tx
       .getConnection()
-      .execute<
-        { id: string }[]
-      >(MARK_SQL, [importId, importId], 'all', tx.getTransactionContext());
+      .execute(
+        MARK_SQL,
+        [importId, importId],
+        'all',
+        tx.getTransactionContext(),
+      )) as { id: string }[];
     if (marked.length > 0) {
       // The caller may hold these rows as "new" and would create their bills.
       await tx.find(

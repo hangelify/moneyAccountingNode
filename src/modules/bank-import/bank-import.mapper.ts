@@ -19,6 +19,12 @@ export function noRows(): RowCounts {
   };
 }
 
+export function countByStatus(rows: BankTransaction[]): RowCounts {
+  const counts = noRows();
+  for (const { status } of rows) counts[status]++;
+  return counts;
+}
+
 /** `created_by` must be loaded. The file's hash is left out on purpose. */
 export function toImportDto(
   source: BankImport,
@@ -26,7 +32,7 @@ export function toImportDto(
 ): BankImportDto {
   return {
     id: source.id,
-    bank: source.bank,
+    bank: source.bank ?? null,
     format: source.format,
     status: source.status,
     error_code: source.error_code ?? null,

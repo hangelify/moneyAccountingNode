@@ -25,8 +25,8 @@ const NO_ROWS = {
   skipped_by_user: 0,
 };
 
-// Listing, reading and cancelling statement imports (HAN-68). There is no
-// upload yet, so imports and their rows are inserted with SQL.
+// Listing, reading and cancelling statement imports (HAN-68). Imports
+// and their rows are inserted with SQL; bank-import-upload.e2e-spec.ts uploads.
 describe('Bank imports (e2e)', () => {
   let app: NestExpressApplication;
   let user: TestUser;
@@ -169,6 +169,19 @@ describe('Bank imports (e2e)', () => {
 
   it('answers an empty list', async () => {
     expect(await list()).toEqual([]);
+  });
+
+  it('shows a failed import of an unknown bank', async () => {
+    const id = await addImport({
+      bank: null,
+      status: 'failed',
+      error_code: 'unsupported_file',
+    });
+    const [listed] = await list();
+    for (const answer of [listed, await read(id)]) {
+      expect(answer).toMatchObject({ id, bank: null });
+      expect(answer).not.toHaveProperty('warnings');
+    }
   });
 
   it('counts rows by status', async () => {

@@ -51,6 +51,16 @@ function cell(text: PdfText, description: string, edge: number): PdfTextItem {
   return item;
 }
 
+/** Puts the text where the column ends: `edge` is the right one. */
+function setNumber(
+  text: PdfText,
+  description: string,
+  edge: number,
+  s: string,
+): void {
+  Object.assign(cell(text, description, edge), { x: edge - 50, w: 50, s });
+}
+
 const remove = (text: PdfText, gone: PdfTextItem): void => {
   keep(text, (item) => item !== gone);
 };
@@ -506,20 +516,87 @@ describe('parseMaibStatement: other accounts', () => {
 
   it('reads millions', () => {
     const text = load(DECEMBER);
-    for (const [edge, s] of [
-      [300, '-1 234 567.89'],
-      [380, '1 234 567.89'],
-    ] as const) {
-      const item = cell(text, SHOP, edge);
-      item.x = edge - 50;
-      item.w = 50;
-      item.s = s;
-    }
+    setNumber(text, SHOP, 300, '-1 234 567.89');
+    setNumber(text, SHOP, 380, '1 234 567.89');
     expect(byMerchant(parse(text), SHOP)).toMatchObject({
       amount: '-1234567.89',
       original_amount: null,
       original_currency: null,
     });
+  });
+});
+
+describe('parseMaibStatement: values the database cannot hold', () => {
+  const unreadOf = (text: PdfText): string[] =>
+    parse(text).warnings.flatMap((warning) =>
+      warning.kind === 'unread_row' ? [warning.text ?? ''] : [],
+    );
+
+  it('reports a row of year 0000', () => {
+    const text = load(DECEMBER);
+    cell(text, SHOP, 40).s = '0000-12-05';
+    expect(parse(text).operations).toHaveLength(32);
+    expect(parse(text).warnings[0]).toMatchObject({
+      kind: 'unread_row',
+      text: expect.stringContaining('0000-12-05') as string,
+    });
+  });
+
+  it('reports a sum of 18 digits', () => {
+    const text = load(DECEMBER);
+    setNumber(text, SHOP, 300, '-123 456 789 012 345 678.00');
+    setNumber(text, SHOP, 380, '123 456 789 012 345 678.00');
+    expect(parse(text).operations).toHaveLength(32);
+    expect(unreadOf(text)).toHaveLength(1);
+  });
+
+  it('reads a sum of 17 digits', () => {
+    const text = load(DECEMBER);
+    setNumber(text, SHOP, 300, '-12 345 678 901 234 567.00');
+    setNumber(text, SHOP, 380, '12 345 678 901 234 567.00');
+    expect(byMerchant(parse(text), SHOP)?.amount).toBe('-12345678901234567.00');
+  });
+
+  it('reads a description of 500 characters', () => {
+    const text = load(DECEMBER);
+    find(text, SHOP).s = 'x'.repeat(500);
+    expect(parse(text)).toMatchObject({ warnings: [] });
+    expect(byMerchant(parse(text), 'xxx')?.raw_merchant).toHaveLength(500);
+  });
+
+  it('reports a longer one, with a part of its text', () => {
+    const text = load(DECEMBER);
+    find(text, SHOP).s = `${SHOP} ${'www '.repeat(8_000)}`;
+    expect(parse(text).operations).toHaveLength(32);
+    const [unread, ...others] = unreadOf(text);
+    expect(others).toEqual([]);
+    expect(unread).toContain(SHOP);
+    expect(unread?.length).toBeLessThanOrEqual(501);
+  });
+
+  it('strips NUL and broken Unicode from a description', () => {
+    const text = load(DECEMBER);
+    find(text, SHOP).s = 'LIN\0EL\ud800LA \u{1F600}';
+    expect(byMerchant(parse(text), 'LINELLA \u{1F600}')).toMatchObject({
+      amount: '-2510.03',
+    });
+  });
+
+  it('strips them from a warning', () => {
+    const text = load(DECEMBER);
+    remove(text, cell(text, SHOP, 380));
+    find(text, SHOP).s = 'LIN\0EL\ud800LA \u{1F600}';
+    const [unread] = unreadOf(text);
+    expect(unread).toContain('LINELLA \u{1F600}');
+    expect(unread).not.toContain('\0');
+    expect(unread).not.toMatch(/\p{Cs}/u);
+  });
+
+  it('drops an item left empty', () => {
+    const text = load(DECEMBER);
+    const { y } = find(text, SHOP);
+    text.pages[1]?.items.push({ s: '\0', x: 237, y, w: 9, h: 8, f: 0 });
+    expect(parse(text)).toEqual(parse(load(DECEMBER)));
   });
 });
 
@@ -549,13 +626,28 @@ describe('parseMaibStatement: nothing to read', () => {
     expect(parseMaibStatement(text)).toBeNull();
   });
 
-  it('accepts a period without operations', () => {
+  /** A statement of a period without operations. */
+  function emptyPeriod(): PdfText {
     const text = load(DECEMBER);
     for (const total of ['26 932.60', '33 139.00'])
       find(text, total).s = '0.00';
     text.pages.splice(1);
     keep(text, ({ y }) => y > 500 || y < 50);
-    expect(parse(text)).toMatchObject({ operations: [], warnings: [] });
+    return text;
+  }
+
+  it('accepts a period without operations', () => {
+    expect(parse(emptyPeriod())).toMatchObject({
+      operations: [],
+      warnings: [],
+    });
+  });
+
+  it('gives up on an empty period with a stray line', () => {
+    const text = emptyPeriod();
+    const stray = { s: 'x', x: 40, y: 400, w: 5, h: 8, f: 0 };
+    text.pages[0]?.items.push(stray);
+    expect(parseMaibStatement(text)).toBeNull();
   });
 });
 

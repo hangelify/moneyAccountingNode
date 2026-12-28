@@ -6,7 +6,8 @@
 // Public for the retention test that compares its cancel with the nightly one.
 export { BankImportService } from './bank-import.service';
 export { BankTransactionDedupService } from './bank-transaction-dedup.service';
-export { clearedBankText } from './cleared-bank-text';
+export { clearedBankText, clearedWarnings } from './cleared-bank-text';
+export type { BankImportPreviewDto } from './dto/bank-import-preview.dto';
 export type {
   BankImportDetailDto,
   BankImportDto,

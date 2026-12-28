@@ -102,20 +102,23 @@ export class MarketService {
   }
 
   /**
-   * The live market of each name and the category it remembers (HAN-73), for
-   * a preview: nothing is written. Unknown and blank names are absent.
+   * The live market of each name, with its own name and the category it
+   * remembers (HAN-73), for a preview: nothing is written. Unknown and blank names are absent.
    */
   async findByNames(
     householdId: string,
     names: string[],
   ): Promise<
-    Map<string, { market_id: string; category: MarketCategory | null }>
+    Map<
+      string,
+      { market_id: string; name: string; category: MarketCategory | null }
+    >
   > {
     const found = await lookupMarkets(this.em, householdId, names);
     return new Map(
-      [...found].map(([name, { market_id, category }]) => [
-        name,
-        { market_id, category },
+      [...found].map(([wanted, { market_id, name, category }]) => [
+        wanted,
+        { market_id, name, category },
       ]),
     );
   }

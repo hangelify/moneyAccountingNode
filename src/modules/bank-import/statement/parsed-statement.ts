@@ -1,5 +1,6 @@
 import type { BankCode } from '../../../types/bank-code.enum';
 import type { BankStatementFormat } from '../../../types/bank-statement-format.enum';
+import type { StatementWarning } from '../../../types/bank-statement-warning';
 import type { Currency } from '../../../types/currency.enum';
 
 /** A processed operation; the fields are named as in BankTransaction. */
@@ -22,21 +23,6 @@ export interface ParsedOperation {
   /** The description as printed; may name a person. */
   raw_merchant: string;
 }
-
-export type StatementTotal = 'out' | 'in' | 'fee';
-
-/** What the user has to know before trusting the operations. */
-export type StatementWarning =
-  /** A line left out of the operations; the text may name a person. */
-  | { kind: 'unread_row'; page: number; text: string }
-  /** The operations do not add up to the total the bank printed. */
-  | {
-      kind: 'total_mismatch';
-      total: StatementTotal;
-      expected: string;
-      actual: string;
-    }
-  | { kind: 'total_missing'; total: StatementTotal };
 
 export interface ParsedStatement {
   bank: BankCode;

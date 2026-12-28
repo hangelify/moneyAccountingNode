@@ -19,8 +19,13 @@ export class BankImportDto {
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
-  @ApiProperty({ enum: BankCode })
-  bank!: BankCode;
+  @ApiProperty({
+    enum: BankCode,
+    nullable: true,
+    description:
+      'Null while the file is being read and when it is not a statement of a known bank',
+  })
+  bank!: BankCode | null;
 
   @ApiProperty({ enum: BankStatementFormat })
   format!: BankStatementFormat;

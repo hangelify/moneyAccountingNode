@@ -17,6 +17,7 @@ import { BankCode } from '../types/bank-code.enum';
 import { BankImportErrorCode } from '../types/bank-import-error.enum';
 import { BankImportStatus } from '../types/bank-import-status.enum';
 import { BankStatementFormat } from '../types/bank-statement-format.enum';
+import type { StatementWarning } from '../types/bank-statement-warning';
 
 /** Refuses the file of an import that is under way or confirmed (HAN-68). */
 export const BANK_IMPORTS_FILE_UNIQUE = 'bank_imports_household_file_unique';
@@ -57,6 +58,10 @@ export const BANK_IMPORTS_FILE_UNIQUE = 'bank_imports_household_file_unique';
   name: 'bank_imports_confirmed_at_check',
   expression: `(status::text = 'confirmed') = (confirmed_at is not null)`,
 })
+@Check({
+  name: 'bank_imports_bank_check',
+  expression: `bank is not null or status::text not in ('pending', 'confirmed')`,
+})
 export class BankImport extends BaseEntity {
   @ManyToOne(() => Household, {
     nullable: false,
@@ -66,13 +71,14 @@ export class BankImport extends BaseEntity {
   })
   household!: Rel<Household>;
 
+  /** Null until the file is read, and when no bank was recognized (HAN-78). */
   @Enum({
     items: () => BankCode,
     type: 'enum',
     nativeEnumName: 'bank_code',
-    nullable: false,
+    nullable: true,
   })
-  bank!: BankCode;
+  bank?: BankCode | null;
 
   @Enum({
     items: () => BankStatementFormat,
@@ -103,6 +109,10 @@ export class BankImport extends BaseEntity {
     nullable: true,
   })
   error_code?: BankImportErrorCode | null;
+
+  /** Set with the rows. `clearedWarnings` erases what may name a person. */
+  @Property({ type: 'jsonb', nullable: false, defaultRaw: `'[]'` })
+  warnings: StatementWarning[] = [];
 
   @ManyToOne(() => User, {
     nullable: true,

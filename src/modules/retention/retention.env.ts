@@ -10,7 +10,7 @@ export interface RetentionConfig {
   aiAuditRawDays: number;
   /** Bank imports nobody confirmed are cancelled this long after the upload. */
   unconfirmedImportDays: number;
-  /** Personal data of bank transactions is cleared this long after confirming. */
+  /** Personal data of bank statements is cleared this long after confirming. */
   bankTextDays: number;
 }
 

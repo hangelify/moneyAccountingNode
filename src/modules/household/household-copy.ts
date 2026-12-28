@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/core';
 import type { Currency } from '../../types/currency.enum';
-import { clearedBankText } from '../bank-import';
+import { clearedBankText, clearedWarnings } from '../bank-import';
 import { COPIED_COLUMNS, type CopiedTable } from './household-copy-columns';
 
 /** Tables whose old id → new id map other tables join through. */
@@ -169,7 +169,12 @@ const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
   },
   bank_imports: {
     from: `bank_imports s join map_bank_imports m on m.old_id = s.id`,
-    remap: { id: 'm.new_id', household_id: '@new' },
+    remap: {
+      id: 'm.new_id',
+      household_id: '@new',
+      // Personal data the copy has no use for.
+      warnings: clearedWarnings('s'),
+    },
   },
   bank_transactions: {
     from: `bank_transactions s

@@ -1,3 +1,4 @@
+import { cutText } from './cut-text';
 import { MERCHANT_NETWORKS, type MerchantNetwork } from './merchant-networks';
 
 export interface MerchantName {
@@ -105,6 +106,14 @@ const GENERIC_WORDS = new Set([
   'гостиница',
 ]);
 
+/**
+ * Names are cleaned while a request waits, and the text may come from an
+ * uploaded file. No real name comes near these limits: a longer text is cut,
+ * and what is left after the last pass is the name.
+ */
+const MAX_LENGTH = 1_000;
+const MAX_PASSES = 8;
+
 const NUMBER = /^\p{L}{0,3}\d+\p{L}{0,3}$/u;
 
 /**
@@ -118,17 +127,17 @@ export function normalizeMerchant(raw: string): MerchantName | null {
 
   const printed = dropStars(stripPrefixes(words));
   let name = words;
-  let before: Word[];
   // Repeated, as what one pass uncovers may itself be a prefix, a site or a
   // network: "S.R.L. MOLDRETAIL GROUP", "PETKIT.MD 12".
-  do {
-    before = name;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    const before = name;
     const merchant = stripSite(dropStars(stripPrefixes(trimForms(before))));
     const network = findNetwork(merchant);
     if (network) return { key: network.key, display: network.display };
 
     name = trimForms(cutAtNumber(merchant));
-  } while (toKey(name) !== toKey(before));
+    if (toKey(name) === toKey(before)) break;
+  }
   return toName(isDistinctive(name) ? name : printed);
 }
 
@@ -139,11 +148,13 @@ function toWord(text: string): Word {
 
 /** A star stays on its word: `BKG*` is a prefix, `LIDL*` is not. */
 function splitWords(raw: string): Word[] {
+  const text = cutText(raw, MAX_LENGTH)
+    // Before NFKC, which turns the numero sign into the word "No".
+    .replace(/[#№]\s*(?=\d)/g, ' ')
+    .normalize('NFKC');
   return (
-    raw
-      // Before NFKC, which turns the numero sign into the word "No".
-      .replace(/[#№]\s*(?=\d)/g, ' ')
-      .normalize('NFKC')
+    // Again, as one character may have become eighteen.
+    cutText(text, MAX_LENGTH)
       .replace(/["'`„“”«»‘’ʼ]/g, '')
       .replace(/(?<!\p{L})(?:\p{L}\.)+\p{L}\.?(?!\p{L})/gu, (initials) =>
         initials.replaceAll('.', ''),
@@ -160,42 +171,48 @@ function splitWords(raw: string): Word[] {
 
 function dropStars(words: Word[]): Word[] {
   return words
-    .map(({ text }) => toWord(text.replaceAll('*', '')))
+    .map((word) =>
+      word.text.includes('*') ? toWord(word.text.replaceAll('*', '')) : word,
+    )
     .filter(({ text }) => text !== '');
 }
 
-function startsWith(words: Word[], keys: string[]): boolean {
-  return keys.every((key, i) => words[i]?.key === key);
+function startsWith(words: Word[], keys: string[], start = 0): boolean {
+  return keys.every((key, i) => words[start + i]?.key === key);
 }
 
 function stripPrefixes(words: Word[]): Word[] {
-  let rest = words;
-  while (!startsWith(rest, MAIB_P2P)) {
-    const current = rest;
-    const prefix = PREFIXES.find(
-      (keys) => keys.length < current.length && startsWith(current, keys),
+  let start = 0;
+  const prefixAt = (at: number): string[] | undefined =>
+    PREFIXES.find(
+      (keys) => keys.length < words.length - at && startsWith(words, keys, at),
     );
+  while (!startsWith(words, MAIB_P2P, start)) {
+    const prefix = prefixAt(start);
     if (!prefix) break;
-    rest = rest.slice(prefix.length);
+    start += prefix.length;
   }
-  return rest;
+  return words.slice(start);
 }
 
 /** `www` and `.md`, `.ro`, `.com`, whether printed with dots or spaces. */
 function stripSite(words: Word[]): Word[] {
-  const texts = words.map(({ text }) => text);
-  if (texts.length > 1 && /^www$/i.test(texts[0] ?? '')) texts.shift();
-  if (texts.length > 1 && /^(?:md|ro|com)$/i.test(texts.at(-1) ?? '')) {
-    texts.pop();
+  const rest = [...words];
+  if (rest.length > 1 && /^www$/i.test(rest[0]?.text ?? '')) rest.shift();
+  if (rest.length > 1 && /^(?:md|ro|com)$/i.test(rest.at(-1)?.text ?? '')) {
+    rest.pop();
   }
-  return texts
-    .map((text, i) => {
-      const start = i === 0 ? text.replace(/^www\.(?=.)/i, '') : text;
-      return i === texts.length - 1
-        ? start.replace(/(?<=.)\.(?:md|ro|com)$/i, '')
-        : start;
-    })
-    .map(toWord);
+  replaceIn(rest, 0, /^www\.(?=.)/i);
+  replaceIn(rest, rest.length - 1, /(?<=.)\.(?:md|ro|com)$/i);
+  return rest;
+}
+
+/** Removes a part of one word. */
+function replaceIn(words: Word[], index: number, part: RegExp): void {
+  const word = words[index];
+  if (word && part.test(word.text)) {
+    words[index] = toWord(word.text.replace(part, ''));
+  }
 }
 
 function findNetwork(words: Word[]): MerchantNetwork | undefined {
@@ -223,9 +240,10 @@ function cutAtNumber(words: Word[]): Word[] {
   const first = words.findIndex(({ key }) => !NUMBER.test(key));
   if (first < 0) return [];
   // "CHISINAU12": a long word with digits glued on is still a word.
-  const rest = words
-    .slice(first)
-    .map(({ text }) => toWord(text.replace(/^(\p{L}{4,})\d+$/u, '$1')));
+  const rest = words.slice(first).map((word) => {
+    const letters = /^(\p{L}{4,})\d+$/u.exec(word.text)?.[1];
+    return letters === undefined ? word : toWord(letters);
+  });
   const number = rest.findIndex(({ key }) => NUMBER.test(key));
   if (number < 0) return rest;
   const introduced =

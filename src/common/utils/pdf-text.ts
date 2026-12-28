@@ -31,6 +31,8 @@ export interface PdfText {
 export interface PdfTextLimits {
   pages: number;
   items: number;
+  /** In all items together. */
+  characters: number;
 }
 
 /** Not a PDF, damaged, password-protected or over a limit. */
@@ -38,7 +40,11 @@ export class PdfReadError extends Error {
   override readonly name = 'PdfReadError';
 }
 
-const NO_LIMITS: PdfTextLimits = { pages: Infinity, items: Infinity };
+const NO_LIMITS: PdfTextLimits = {
+  pages: Infinity,
+  items: Infinity,
+  characters: Infinity,
+};
 
 const round = (n: number): number => Math.round(n * 100) / 100;
 
@@ -94,10 +100,12 @@ async function readPages(
   const fonts = new FontTable();
   const pages: PdfTextPage[] = [];
   let items = 0;
+  let characters = 0;
   for (let p = 1; p <= doc.numPages; p++) {
     const page = await readPage(await doc.getPage(p), fonts);
     items += page.items.length;
-    if (items > limits.items) {
+    for (const { s } of page.items) characters += s.length;
+    if (items > limits.items || characters > limits.characters) {
       throw new PdfReadError('The PDF has too much text');
     }
     pages.push(page);

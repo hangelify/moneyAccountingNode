@@ -26,6 +26,7 @@ import { User } from '../../entities/user.entity';
 import { Household } from '../../entities/household.entity';
 import { AiRequest } from '../../entities/ai-request.entity';
 import { isCalendarDate, todayIsoDate } from '../../common/utils/calendar-date';
+import { MarketCategorySource } from '../../types/market-category-source.enum';
 import { MarketNameSource } from '../../types/market-name-source.enum';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import { BillStatus } from '../../types/bill-status.enum';
@@ -570,6 +571,9 @@ export class BillCrudService {
         centsBefore,
       });
       await em.flush();
+      if (dto.remember_category) {
+        await this.rememberCategory(em, householdId, bill, lines);
+      }
       await em.populate(lines, [...LINE_REFS]);
       return { bill, dto: this.toDetailDto(bill, lines) };
     });
@@ -606,6 +610,33 @@ export class BillCrudService {
     if (hasLineShortcut(dto))
       return this.findLineCategories(householdId, [dto]);
     return undefined;
+  }
+
+  /**
+   * Makes the category of a bank bill's only line the one of its market's
+   * future bank expenses (HAN-73); a 400 undoes the whole edit.
+   */
+  private async rememberCategory(
+    em: EntityManager,
+    householdId: string,
+    bill: Bill,
+    lines: BillSubCategory[],
+  ): Promise<void> {
+    const refuse = (why: string): BadRequestException =>
+      new BadRequestException(`remember_category: ${why}`);
+    if (bill.source !== BillSource.BANK) throw refuse('not a bank bill');
+    const [line] = lines;
+    if (!line || lines.length !== 1) throw refuse('the bill needs one line');
+    if (!bill.market) throw refuse('the bill has no market');
+    if (!line.category) throw refuse('the line has no category');
+    const written = await this.markets.rememberCategory(em, {
+      householdId,
+      marketId: bill.market.id,
+      category_id: line.category.id,
+      sub_category_id: line.sub_category?.id ?? null,
+      source: MarketCategorySource.USER,
+    });
+    if (!written) throw refuse('the market or the category is deleted');
   }
 
   /** The bill's lines, with the shortcut fields applied to its only one. */

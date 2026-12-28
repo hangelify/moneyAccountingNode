@@ -14,9 +14,10 @@ import { UpdateBillDto } from './dto/update-bill.dto';
 
 /**
  * Rules of a manual bill edit (HAN-49). A manual bill is typed in as one
- * amount: its only line follows the total, the shortcut fields of
- * `UpdateBillDto` edit that line, and an edit never leaves the total apart
- * from its lines. Bills read from a photo or a bank keep the plain update.
+ * amount: its only line follows the total, and an edit never leaves the total
+ * apart from its lines. The shortcut fields of `UpdateBillDto` edit the only
+ * line of a manual or a bank bill (HAN-73). Otherwise bills read from a photo
+ * or a bank keep the plain update.
  */
 
 const toCents = (v: number | string): number => Math.round(Number(v) * 100);
@@ -38,9 +39,9 @@ export function hasLineShortcut(dto: UpdateBillDto): boolean {
 
 /** Throws 400 unless the shortcut fields can edit this bill's only line. */
 export function checkLineShortcut(bill: Bill, lines: BillSubCategory[]): void {
-  if (bill.source !== BillSource.MANUAL) {
+  if (bill.source === BillSource.PHOTO) {
     throw new BadRequestException(
-      'category_id, sub_category_id, group_id and note edit a manual bill only; send items',
+      'category_id, sub_category_id, group_id and note edit a manual or bank bill only; send items',
     );
   }
   if (lines.length !== 1) {

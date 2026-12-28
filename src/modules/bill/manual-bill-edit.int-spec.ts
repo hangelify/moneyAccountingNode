@@ -76,6 +76,7 @@ describe('manual bill edit (PostgreSQL)', () => {
       [householdId],
     );
     await sql('delete from bills where household_id = ?', [householdId]);
+    await sql('delete from markets where household_id = ?', [householdId]);
     await sql(
       'delete from sub_categories where category_id in (select id from categories where household_id = ?)',
       [householdId],
@@ -108,12 +109,13 @@ describe('manual bill edit (PostgreSQL)', () => {
   async function makeBill(
     amounts: number[] = [10],
     source: BillSource = BillSource.MANUAL,
+    marketId: string | null = null,
   ): Promise<{ id: string; lineId: string }> {
     const id = randomUUID();
     await sql(
-      `insert into bills (id, household_id, bill_date, amount, status, currency, source)
-       values (?, ?, '2026-11-10', 10, ?, 'EUR', ?)`,
-      [id, householdId, BillStatus.CONFIRMED, source],
+      `insert into bills (id, household_id, bill_date, amount, status, currency, source, market_id)
+       values (?, ?, '2026-11-10', 10, ?, 'EUR', ?, ?)`,
+      [id, householdId, BillStatus.CONFIRMED, source, marketId],
     );
     const lineIds = amounts.map(() => randomUUID());
     for (const [i, amount] of amounts.entries()) {
@@ -333,5 +335,252 @@ describe('manual bill edit (PostgreSQL)', () => {
 
     expect(result.total_amount).toBe(20);
     expect(result.amount_mismatch).toBe(true);
+  });
+
+  // The bank gives one amount, as a manual bill has (HAN-73).
+  describe('bank bill', () => {
+    it('edits the only line', async () => {
+      const { id } = await makeBill([10], BillSource.BANK);
+
+      await crud().updateBill(id, householdId, { category_id: transport });
+
+      const { line } = await load(id);
+      expect(line.category?.id).toBe(transport);
+      expect(line.sub_category).toBeNull();
+      expect(line.category_confidence).toBeNull();
+    });
+
+    it('rejects shortcut fields with two lines', async () => {
+      const { id } = await makeBill([4, 6], BillSource.BANK);
+
+      await expect(
+        crud().updateBill(id, householdId, { category_id: transport }),
+      ).rejects.toThrow(BadRequestException);
+
+      const { lines } = await load(id);
+      expect(lines.map((l) => l.category?.id)).toEqual([food, food]);
+    });
+
+    it('leaves the line when the total changes', async () => {
+      const { id } = await makeBill([10], BillSource.BANK);
+
+      await crud().updateBill(id, householdId, { total_amount: 12 });
+
+      const { bill, line } = await load(id);
+      expect(money(bill.amount)).toBe(12);
+      expect(money(line.amount)).toBe(10);
+    });
+  });
+
+  // remember_category: the market's future bank expenses (HAN-73).
+  describe('remember_category', () => {
+    let linella = '';
+
+    beforeEach(async () => {
+      await sql(
+        'update markets set deleted_at = now() where household_id = ? and deleted_at is null',
+        [householdId],
+      );
+      linella = randomUUID();
+      await sql(
+        `insert into markets (id, name, household_id) values (?, 'Linella', ?)`,
+        [linella, householdId],
+      );
+    });
+
+    const ruleOf = async (market: string): Promise<unknown[]> => {
+      const [row] = (await sql(
+        'select category_id, sub_category_id, category_source from markets where id = ?',
+        [market],
+      )) as Record<string, unknown>[];
+      return Object.values(row ?? {});
+    };
+    const none = [null, null, null];
+
+    /** A category of this test alone, with one sub-category. */
+    const addCategory = async (): Promise<{ id: string; sub: string }> => {
+      const [id, sub] = [randomUUID(), randomUUID()];
+      await sql(
+        `insert into categories (id, name, household_id) values (?, ?, ?)`,
+        [id, `Own ${id}`, householdId],
+      );
+      await sql(
+        `insert into sub_categories (id, name, category_id) values (?, 'Own', ?)`,
+        [sub, id],
+      );
+      return { id, sub };
+    };
+    const setLine = (
+      lineId: string,
+      category: string | null,
+      sub: string | null,
+    ): Promise<unknown> =>
+      sql(
+        'update bill_sub_categories set category_id = ?, sub_category_id = ? where id = ?',
+        [category, sub, lineId],
+      );
+    const bankBill = (): Promise<{ id: string; lineId: string }> =>
+      makeBill([10], BillSource.BANK, linella);
+
+    it('remembers the new category', async () => {
+      const { id } = await bankBill();
+
+      await crud().updateBill(id, householdId, {
+        category_id: transport,
+        remember_category: true,
+      });
+
+      expect(await ruleOf(linella)).toEqual([transport, null, 'user']);
+    });
+
+    it('remembers the category as it is', async () => {
+      const { id } = await bankBill();
+
+      await crud().updateBill(id, householdId, { remember_category: true });
+
+      expect(await ruleOf(linella)).toEqual([food, foodSub0, 'user']);
+    });
+
+    it('remembers a category sent in items', async () => {
+      const { id, lineId } = await bankBill();
+
+      await crud().updateBill(id, householdId, {
+        items: [
+          {
+            id: lineId,
+            raw_name: 'Milk',
+            product_count: 1,
+            amount: 10,
+            sub_category_id: foodSub1,
+          },
+        ],
+        remember_category: true,
+      });
+
+      expect(await ruleOf(linella)).toEqual([food, foodSub1, 'user']);
+    });
+
+    it.each([undefined, false])('remembers nothing on %s', async (flag) => {
+      const { id } = await bankBill();
+
+      await crud().updateBill(id, householdId, {
+        category_id: transport,
+        ...(flag === undefined ? {} : { remember_category: flag }),
+      });
+
+      expect((await load(id)).line.category?.id).toBe(transport);
+      expect(await ruleOf(linella)).toEqual(none);
+    });
+
+    it('remembers for the market the bill gets', async () => {
+      const { id } = await bankBill();
+
+      const updated = await crud().updateBill(id, householdId, {
+        new_market: { name: 'Bemol' },
+        remember_category: true,
+      });
+
+      expect(await ruleOf(defined(updated.market?.id))).toEqual([
+        food,
+        foodSub0,
+        'user',
+      ]);
+      expect(updated.market?.name).toBe('Bemol');
+      expect(await ruleOf(linella)).toEqual(none);
+    });
+
+    it('remembers the category without a deleted sub-category', async () => {
+      const own = await addCategory();
+      const { id, lineId } = await bankBill();
+      await setLine(lineId, own.id, own.sub);
+      await sql('update sub_categories set deleted_at = now() where id = ?', [
+        own.sub,
+      ]);
+
+      await crud().updateBill(id, householdId, { remember_category: true });
+
+      expect(await ruleOf(linella)).toEqual([own.id, null, 'user']);
+    });
+
+    it.each<[string, () => Promise<{ id: string }>, string]>([
+      [
+        'a photo bill',
+        () => makeBill([10], BillSource.PHOTO, linella),
+        'bank bill',
+      ],
+      [
+        'a manual bill',
+        () => makeBill([10], BillSource.MANUAL, linella),
+        'bank bill',
+      ],
+      [
+        'two lines',
+        () => makeBill([4, 6], BillSource.BANK, linella),
+        'one line',
+      ],
+      ['no market', () => makeBill([10], BillSource.BANK), 'market'],
+      [
+        'a deleted market',
+        async () => {
+          const bill = await bankBill();
+          await sql('update markets set deleted_at = now() where id = ?', [
+            linella,
+          ]);
+          return bill;
+        },
+        'is deleted',
+      ],
+      [
+        'a line without a category',
+        async () => {
+          const bill = await bankBill();
+          await setLine(bill.lineId, null, null);
+          return bill;
+        },
+        'category',
+      ],
+      [
+        'a line with a deleted category',
+        async () => {
+          const own = await addCategory();
+          const bill = await bankBill();
+          await setLine(bill.lineId, own.id, own.sub);
+          await sql('update categories set deleted_at = now() where id = ?', [
+            own.id,
+          ]);
+          return bill;
+        },
+        'is deleted',
+      ],
+    ])('refuses to remember with %s', async (_name, make, message) => {
+      const { id } = await make();
+
+      const edit = crud().updateBill(id, householdId, {
+        remember_category: true,
+      });
+
+      await expect(edit).rejects.toThrow(BadRequestException);
+      await expect(edit).rejects.toThrow(message);
+      expect(await ruleOf(linella)).toEqual(none);
+    });
+
+    it('keeps the bill when it refuses to remember', async () => {
+      const { id } = await bankBill();
+
+      await expect(
+        crud().updateBill(id, householdId, {
+          total_amount: 99,
+          market_id: null,
+          category_id: transport,
+          remember_category: true,
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      const { bill, line } = await load(id);
+      expect(money(bill.amount)).toBe(10);
+      expect(bill.market?.id).toBe(linella);
+      expect(line.category?.id).toBe(food);
+      expect(await ruleOf(linella)).toEqual(none);
+    });
   });
 });

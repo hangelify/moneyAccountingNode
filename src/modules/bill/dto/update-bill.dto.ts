@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsUUID,
   IsEnum,
   IsNumber,
@@ -29,7 +30,7 @@ import { MAX_BILL_DESCRIPTION_LENGTH, MAX_BILL_ITEMS } from './create-bill.dto';
 import { ConfirmBillItemDto, NewMarketDto } from './confirm-bill.dto';
 
 const LINE_SHORTCUT =
-  'Manual bill with one line only; edits that line. Not together with items.';
+  'Manual or bank bill with one line only; edits that line. Not together with items.';
 
 export class UpdateBillDto {
   @ApiPropertyOptional({
@@ -150,4 +151,12 @@ export class UpdateBillDto {
   @IsUUID()
   @IsOptional()
   group_id?: string | null;
+
+  @ApiPropertyOptional({
+    description:
+      "Bank bill with one line and a market only: the line's category after this edit becomes the category of the market's future bank expenses.",
+  })
+  @IsBoolean()
+  @IsOptional()
+  remember_category?: boolean;
 }

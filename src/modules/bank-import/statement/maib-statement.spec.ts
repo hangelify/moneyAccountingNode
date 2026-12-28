@@ -557,6 +557,23 @@ describe('parseMaibStatement: values the database cannot hold', () => {
     expect(byMerchant(parse(text), SHOP)?.amount).toBe('-12345678901234567.00');
   });
 
+  it('reads a description of 500 characters', () => {
+    const text = load(DECEMBER);
+    find(text, SHOP).s = 'x'.repeat(500);
+    expect(parse(text)).toMatchObject({ warnings: [] });
+    expect(byMerchant(parse(text), 'xxx')?.raw_merchant).toHaveLength(500);
+  });
+
+  it('reports a longer one, with a part of its text', () => {
+    const text = load(DECEMBER);
+    find(text, SHOP).s = `${SHOP} ${'www '.repeat(8_000)}`;
+    expect(parse(text).operations).toHaveLength(32);
+    const [unread, ...others] = unreadOf(text);
+    expect(others).toEqual([]);
+    expect(unread).toContain(SHOP);
+    expect(unread?.length).toBeLessThanOrEqual(501);
+  });
+
   it('strips NUL and broken Unicode from a description', () => {
     const text = load(DECEMBER);
     find(text, SHOP).s = 'LIN\0EL\ud800LA \u{1F600}';

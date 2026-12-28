@@ -137,6 +137,39 @@ describe('normalizeMerchant', () => {
   });
 });
 
+// An uploaded file may hold any text, and names are cleaned while a request
+// waits (HAN-78). Each took seconds, or would with a longer text.
+describe('normalizeMerchant: hostile text', () => {
+  const LONG: [name: string, raw: string][] = [
+    ['www', `${'www '.repeat(4_000)}x`],
+    ['com', `x${' com'.repeat(4_000)}`],
+    ['www.', `${'www.'.repeat(4_000)}x`],
+    ['.com', `x${'.com'.repeat(4_000)}`],
+    ['pos', `${'pos '.repeat(4_000)}x`],
+    ['srl www', `${'srl www '.repeat(2_000)}x`],
+    ['wide ligatures', '\u{FDFA}'.repeat(16_000)],
+    ['combining marks', `a${'\u0301\u0316'.repeat(8_000)}`],
+  ];
+
+  it.each(LONG)('cleans a long run of %s quickly', (_name, raw) => {
+    const started = performance.now();
+    normalizeMerchant(raw);
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  it.each(LONG)('cleans many lines of %s quickly', (_name, raw) => {
+    const line = raw.slice(-500);
+    const started = performance.now();
+    for (let i = 0; i < 1_000; i++) normalizeMerchant(line);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it('does not cut a character in two', () => {
+    const name = normalizeMerchant('\u{1F600}'.repeat(4_001));
+    expect(name?.display).not.toMatch(/\p{Cs}/u);
+  });
+});
+
 describe('MERCHANT_NETWORKS', () => {
   const names = MERCHANT_NETWORKS.flatMap((network) =>
     network.names.map((name) => ({ name, network })),

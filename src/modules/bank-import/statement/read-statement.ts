@@ -5,9 +5,13 @@ import { BankImportErrorCode } from '../../../types/bank-import-error.enum';
 import { isMaibStatement, parseMaibStatement } from './maib-statement';
 import type { ParsedStatement } from './parsed-statement';
 
-/** Half a year of maib is 0.1 MB, 12 pages and 3 300 items. */
+/** Half a year of maib is 0.1 MB, 12 pages, 3 300 items, 28 000 characters. */
 export const MAX_STATEMENT_BYTES = 5 * 1024 * 1024;
-const TEXT_LIMITS: PdfTextLimits = { pages: 150, items: 100_000 };
+const TEXT_LIMITS: PdfTextLimits = {
+  pages: 150,
+  items: 100_000,
+  characters: 500_000,
+};
 
 /** Why a file gave no statement; the message never quotes the file. */
 export class StatementReadError extends Error {

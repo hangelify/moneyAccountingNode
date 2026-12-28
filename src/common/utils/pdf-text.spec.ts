@@ -65,18 +65,26 @@ describe('extractPdfText', () => {
     await expect(extractPdfText(data)).rejects.toBeInstanceOf(PdfReadError);
   });
 
+  const LIMITS = { pages: 12, items: 100_000, characters: 100_000 };
+
   it('refuses more pages than allowed', async () => {
     const data = pdf(JUNE);
     await expect(
-      extractPdfText(data, { pages: 11, items: 100_000 }),
+      extractPdfText(data, { ...LIMITS, pages: 11 }),
     ).rejects.toBeInstanceOf(PdfReadError);
-    const { pages } = await extractPdfText(data, { pages: 12, items: 100_000 });
+    const { pages } = await extractPdfText(data, LIMITS);
     expect(pages).toHaveLength(12);
   });
 
   it('refuses more items than allowed', async () => {
     await expect(
-      extractPdfText(pdf(DECEMBER), { pages: 2, items: 100 }),
+      extractPdfText(pdf(DECEMBER), { ...LIMITS, items: 100 }),
+    ).rejects.toBeInstanceOf(PdfReadError);
+  });
+
+  it('refuses more characters than allowed', async () => {
+    await expect(
+      extractPdfText(pdf(DECEMBER), { ...LIMITS, characters: 3_000 }),
     ).rejects.toBeInstanceOf(PdfReadError);
   });
 });

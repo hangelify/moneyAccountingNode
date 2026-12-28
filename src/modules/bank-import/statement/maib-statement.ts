@@ -17,10 +17,12 @@ import type { Column, Entry, Line } from './maib-table';
 import {
   fromCents,
   isDate,
+  isDescription,
   toAmount,
   toCents,
   toCurrency,
   toUnsigned,
+  toWarningText,
 } from './maib-values';
 import type { ParsedOperation, ParsedStatement } from './parsed-statement';
 
@@ -75,7 +77,7 @@ function toOperation(entry: Entry, currency: Currency): ParsedOperation | null {
   const description = cells.get('description');
   const balance = toAmount(cells.get('balance'));
   if (!isDate(operationDate) || !isDate(bookingDate)) return null;
-  if (!description || !balance) return null;
+  if (!isDescription(description) || !balance) return null;
   const money = toMoney(cells, currency);
   if (!money) return null;
   return {
@@ -160,6 +162,6 @@ function toWarning({ page, items }: Entry): StatementWarning {
   return {
     kind: 'unread_row',
     page,
-    text: items.map(({ s }) => s).join(' '),
+    text: toWarningText(items.map(({ s }) => s).join(' ')),
   };
 }

@@ -1,3 +1,4 @@
+import { cutText } from '../../../common/utils/cut-text';
 import { Currency } from '../../../types/currency.enum';
 
 // How maib prints dates and money. Money stays text or whole cents. What the
@@ -29,6 +30,18 @@ export function toAmount(text: string | undefined): string | null {
 
 export function toUnsigned(text: string | undefined): string | null {
   return text?.startsWith('-') ? null : toAmount(text);
+}
+
+/** The longest seen is 86; a longer one is cleaned and shown at a cost. */
+const MAX_TEXT = 500;
+
+export const isDescription = (text: string | undefined): text is string =>
+  !!text && text.length <= MAX_TEXT;
+
+/** The text of a line that was not read; it may be of any length. */
+export function toWarningText(text: string): string {
+  const cut = cutText(text, MAX_TEXT);
+  return cut === text ? text : `${cut}…`;
 }
 
 export const toCents = (amount: string): bigint =>

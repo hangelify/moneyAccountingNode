@@ -3,13 +3,15 @@ import { ConflictException } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { Market } from '../../entities/market.entity';
+import { MarketNameSource } from '../../types/market-name-source.enum';
 import { MarketService } from './market.service';
 
 jest.setTimeout(30_000);
 
 // Market names against the real schema: findOrCreate matches the name
 // exactly, ignoring case, and the unique index keeps a household to one live
-// market per name. Also the market list with its bill counts.
+// market per name. Also the market list with its bill counts, and the many
+// names of one market (HAN-74).
 describe('market names (PostgreSQL)', () => {
   let orm: MikroORM;
   let userId: string;
@@ -70,13 +72,39 @@ describe('market names (PostgreSQL)', () => {
     return id;
   };
 
-  const findOrCreate = (name: string, extra: Partial<Market> = {}) => {
+  const findOrCreate = (
+    name: string,
+    extra: Partial<Market> = {},
+    source?: MarketNameSource,
+    hid = householdId,
+  ) => {
     const fork = orm.em.fork();
     const service = new MarketService(fork.getRepository(Market), fork);
     return fork.transactional((em) =>
-      service.findOrCreate(em, householdId, { name, ...extra }),
+      service.findOrCreate(em, hid, { name, ...extra }, source),
     );
   };
+
+  /** [name, key, source] of a market's names, oldest first. */
+  const namesOf = async (marketId: string): Promise<unknown[][]> =>
+    (
+      (await sql(
+        `select name, key, source from market_names where market_id = ?
+         order by created_at, name`,
+        [marketId],
+      )) as { name: string; key: string | null; source: string }[]
+    ).map((row) => [row.name, row.key, row.source]);
+
+  const insertName = (
+    marketId: string,
+    name: string,
+    key: string | null,
+  ): Promise<unknown> =>
+    sql(
+      `insert into market_names (household_id, market_id, name, key, source)
+       values (?, ?, ?, ?, 'manual')`,
+      [householdId, marketId, name, key],
+    );
 
   const marketsNamed = async (name: string) =>
     (await sql(
@@ -132,9 +160,14 @@ describe('market names (PostgreSQL)', () => {
     expect([deleted, foreign]).not.toContain(market.id);
   });
 
-  it('gives concurrent calls one market', async () => {
-    // A creates the market and holds its transaction open while B, which
-    // cannot see A's row yet, finds or creates the same name.
+  /**
+   * Calls findOrCreate for both names at once: the first one holds its
+   * transaction open while the second, which cannot see its row, runs.
+   */
+  const together = async (
+    first: string,
+    second: string,
+  ): Promise<[Market, Market]> => {
     let created!: () => void;
     let release!: () => void;
     const aCreated = new Promise<void>((r) => (created = r));
@@ -143,21 +176,31 @@ describe('market names (PostgreSQL)', () => {
     const service = new MarketService(fork.getRepository(Market), fork);
     const a = fork.transactional(async (em) => {
       const market = await service.findOrCreate(em, householdId, {
-        name: 'Metro',
+        name: first,
       });
       created();
       await aReleased;
       return market;
     });
     await aCreated;
-    const b = findOrCreate('METRO');
+    const b = findOrCreate(second);
     await new Promise((r) => setTimeout(r, 200));
     release();
+    return Promise.all([a, b]);
+  };
 
-    const [ma, mb] = await Promise.all([a, b]);
+  it('gives concurrent calls one market', async () => {
+    const [ma, mb] = await together('Metro', 'METRO');
 
     expect(mb.id).toBe(ma.id);
     expect(await marketsNamed('metro')).toHaveLength(1);
+  });
+
+  it('gives concurrent branches one market', async () => {
+    const [ma, mb] = await together('Linella 222', 'Linella 35');
+
+    expect(mb.id).toBe(ma.id);
+    expect(await namesOf(ma.id)).toHaveLength(2);
   });
 
   const service = () => {
@@ -198,6 +241,204 @@ describe('market names (PostgreSQL)', () => {
     });
 
     expect(market.name).toBe('Lidl');
+  });
+
+  describe('many names of one market (HAN-74)', () => {
+    it("finds the receipt's market for a bank name", async () => {
+      const lidl = await findOrCreate('Lidl', {}, MarketNameSource.RECEIPT);
+
+      const bank = await findOrCreate(
+        'LIDL 1234 CHISINAU',
+        {},
+        MarketNameSource.BANK,
+      );
+
+      expect(bank.id).toBe(lidl.id);
+      expect(await namesOf(lidl.id)).toEqual([
+        ['Lidl', 'lidl', 'receipt'],
+        ['LIDL 1234 CHISINAU', 'lidl', 'bank'],
+      ]);
+    });
+
+    it('makes one group of two branches', async () => {
+      const first = await findOrCreate('Linella 222');
+      const second = await findOrCreate('Linella 35');
+
+      expect(second.id).toBe(first.id);
+      expect(first.name).toBe('Linella');
+      expect(await namesOf(first.id)).toEqual([
+        ['Linella 222', 'linella', 'manual'],
+        ['Linella 35', 'linella', 'manual'],
+      ]);
+    });
+
+    it('finds a market by a name with another key', async () => {
+      const linella = await findOrCreate('Linella');
+      await insertName(linella.id, 'MOLDRETAIL GROUP', 'moldretail');
+
+      const market = await findOrCreate('MOLDRETAIL L-01/7');
+
+      expect(market.id).toBe(linella.id);
+    });
+
+    it("prefers the market's own name", async () => {
+      await findOrCreate('Linella');
+      const branch = await service().createMarket(householdId, {
+        name: 'Linella 222',
+      });
+
+      const market = await findOrCreate('linella 222');
+
+      expect(market.id).toBe(branch.id);
+    });
+
+    it('finds a market that has no names yet', async () => {
+      const id = await insertMarket('Linella');
+
+      const market = await findOrCreate('Linella 222');
+
+      expect(market.id).toBe(id);
+      expect(await namesOf(id)).toEqual([['Linella 222', 'linella', 'manual']]);
+    });
+
+    it('records a name once', async () => {
+      const market = await findOrCreate('Linella 222');
+      await findOrCreate('LINELLA 222', {}, MarketNameSource.BANK);
+
+      expect(await namesOf(market.id)).toEqual([
+        ['Linella 222', 'linella', 'manual'],
+      ]);
+    });
+
+    it('takes over a name of a deleted market', async () => {
+      // The previous version, still running during a deploy, deletes a
+      // market without its names.
+      const deleted = await insertMarket('Linella', householdId, true);
+      await insertName(deleted, 'Linella 222', 'linella');
+
+      const market = await findOrCreate('Linella 222');
+
+      expect(market.id).not.toBe(deleted);
+      expect(await namesOf(deleted)).toEqual([]);
+      expect(await namesOf(market.id)).toEqual([
+        ['Linella 222', 'linella', 'manual'],
+      ]);
+    });
+
+    it('keeps households apart', async () => {
+      const mine = await findOrCreate('Linella 222');
+      const other = await findOrCreate(
+        'Linella 222',
+        {},
+        undefined,
+        otherHouseholdId,
+      );
+
+      expect(other.id).not.toBe(mine.id);
+      expect(await namesOf(mine.id)).toHaveLength(1);
+      expect(await namesOf(other.id)).toHaveLength(1);
+    });
+
+    it('cuts a long name', async () => {
+      const market = await findOrCreate(`Zigzag${'g'.repeat(300)}`);
+
+      const [row] = await namesOf(market.id);
+      expect(row?.[0]).toHaveLength(255);
+      expect(market.name).toHaveLength(255);
+    });
+
+    it('creates a market next to a taken key', async () => {
+      const linella = await findOrCreate('Linella');
+
+      const branch = await service().createMarket(householdId, {
+        name: 'Linella 222',
+      });
+
+      expect(branch.name).toBe('Linella 222');
+      expect(await namesOf(branch.id)).toEqual([
+        ['Linella 222', null, 'manual'],
+      ]);
+      expect((await findOrCreate('Linella 35')).id).toBe(linella.id);
+    });
+
+    it.each([true, false])(
+      'keeps the old name after a rename (named before: %s)',
+      async (named) => {
+        const id = named
+          ? (await findOrCreate('Moldretail')).id
+          : await insertMarket('Moldretail');
+
+        await service().updateMarket(id, householdId, { name: 'Linella' });
+
+        expect((await findOrCreate('MOLDRETAIL GROUP F104')).id).toBe(id);
+        expect((await findOrCreate('Linella 222')).id).toBe(id);
+      },
+    );
+
+    it('does not take a key by a rename', async () => {
+      const linella = await findOrCreate('Linella');
+      const metro = await findOrCreate('Metro');
+
+      await service().updateMarket(metro.id, householdId, {
+        name: 'Linella 222',
+      });
+
+      expect(await namesOf(metro.id)).toEqual([
+        ['Metro', 'metro', 'manual'],
+        ['Linella 222', null, 'manual'],
+      ]);
+      expect((await findOrCreate('Linella 35')).id).toBe(linella.id);
+    });
+
+    it('releases names on delete', async () => {
+      const old = await findOrCreate('Linella 222');
+
+      await service().softDeleteMarket(old.id, householdId);
+
+      expect(await namesOf(old.id)).toEqual([]);
+      expect((await findOrCreate('Linella 222')).id).not.toBe(old.id);
+    });
+
+    it('finds many names at once and writes nothing', async () => {
+      const linella = await findOrCreate('Linella');
+      const lidl = await insertMarket('Lidl');
+      const rows = (): Promise<unknown> =>
+        sql(
+          `select (select count(*)::int from markets) as markets,
+                  (select count(*)::int from market_names) as names`,
+        );
+      const before = await rows();
+
+      const found = await service().findByNames(householdId, [
+        'LINELLA 222',
+        'LIDL 1234 CHISINAU',
+        'Unknown shop',
+        '  ',
+      ]);
+
+      expect(found).toEqual(
+        new Map([
+          ['LINELLA 222', linella.id],
+          ['LIDL 1234 CHISINAU', lidl],
+        ]),
+      );
+      expect(await rows()).toEqual(before);
+    });
+
+    it('finds any number of names with one query', async () => {
+      const market = service();
+      const conn = orm.em.getConnection();
+      const execute = jest.spyOn(conn, 'execute');
+      try {
+        await market.findByNames(
+          householdId,
+          Array.from({ length: 20 }, (_, i) => `Shop number ${String(i)}`),
+        );
+        expect(execute).toHaveBeenCalledTimes(1);
+      } finally {
+        execute.mockRestore();
+      }
+    });
   });
 
   it('lists live markets with their confirmed bill counts, most used first', async () => {

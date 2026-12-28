@@ -185,6 +185,22 @@ describe('rebuildMarketNames (PostgreSQL)', () => {
     ]);
   });
 
+  it('keeps the older of equal branches', async () => {
+    const newer = await addMarket('Linella 222');
+    const older = await addMarket('Linella 35');
+    await sql(`update markets set created_at = ? where id = ?`, [
+      '2026-01-02T03:04:05Z',
+      older,
+    ]);
+
+    const [result] = await run();
+
+    expect(result?.error).toBeUndefined();
+    expect(result?.plan.merges).toMatchObject([
+      { keeper: { id: older }, losers: [{ id: newer }] },
+    ]);
+  });
+
   it('merges duplicates used before the first run', async () => {
     await addMarket('Linella');
     await addMarket('Linella 222');

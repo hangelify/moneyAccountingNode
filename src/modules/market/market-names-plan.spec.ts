@@ -8,7 +8,7 @@ const market = (id: string, name: string, bills = 0, day = 1): MarketRow => ({
   id,
   name,
   bills,
-  created_at: new Date(2026, 0, day),
+  created_at: day,
 });
 const row = (
   market_id: string,

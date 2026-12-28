@@ -4,7 +4,8 @@ import { toStoredName } from './market-names';
 export interface MarketRow {
   id: string;
   name: string;
-  created_at: Date;
+  /** Milliseconds since the epoch. */
+  created_at: number;
   bills: number;
 }
 
@@ -32,7 +33,7 @@ function keeperOrder(a: MarketRow, b: MarketRow): number {
   return (
     Number(isCalledLikeItsGroup(b)) - Number(isCalledLikeItsGroup(a)) ||
     b.bills - a.bills ||
-    a.created_at.getTime() - b.created_at.getTime() ||
+    a.created_at - b.created_at ||
     (a.id < b.id ? -1 : 1)
   );
 }

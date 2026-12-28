@@ -100,7 +100,8 @@ async function rebuildHousehold(
   }
   const markets = await execRows<MarketRow>(
     tx,
-    `select m.id, m.name, m.created_at,
+    `select m.id, m.name,
+            (extract(epoch from m.created_at) * 1000)::float8 as created_at,
             (select count(*)::int from bills b
              where b.market_id = m.id and b.deleted_at is null) as bills
      from   markets m

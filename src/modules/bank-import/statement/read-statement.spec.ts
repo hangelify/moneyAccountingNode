@@ -57,8 +57,9 @@ describe('readStatement', () => {
     ['an empty file', () => new Uint8Array()],
     ['a PDF that is not a statement', () => pdfWith('Invoice 42')],
   ])('does not support %s', async (_name, make) => {
-    const { code } = await failureOf(await make());
+    const { code, bank } = await failureOf(await make());
     expect(code).toBe(BankImportErrorCode.UNSUPPORTED_FILE);
+    expect(bank).toBeNull();
   });
 
   it('refuses a file over the size limit before opening it', async () => {
@@ -70,10 +71,11 @@ describe('readStatement', () => {
   });
 
   it('fails to parse a maib statement without its table', async () => {
-    const { code } = await failureOf(
+    const { code, bank } = await failureOf(
       await pdfWith('AGRNMD2X', 'EXTRAS DE CONT'),
     );
     expect(code).toBe(BankImportErrorCode.PARSE_FAILED);
+    expect(bank).toBe('maib');
   });
 
   it('says nothing about the content', async () => {

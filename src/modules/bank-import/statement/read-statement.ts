@@ -1,5 +1,6 @@
 import { extractPdfText, PdfReadError } from '../../../common/utils/pdf-text';
 import type { PdfText, PdfTextLimits } from '../../../common/utils/pdf-text';
+import { BankCode } from '../../../types/bank-code.enum';
 import { BankImportErrorCode } from '../../../types/bank-import-error.enum';
 import { isMaibStatement, parseMaibStatement } from './maib-statement';
 import type { ParsedStatement } from './parsed-statement';
@@ -17,6 +18,8 @@ export class StatementReadError extends Error {
       | BankImportErrorCode.UNSUPPORTED_FILE
       | BankImportErrorCode.PARSE_FAILED,
     message: string,
+    /** Null when the bank was not recognized. */
+    readonly bank: BankCode | null,
     options?: ErrorOptions,
   ) {
     super(message, options);
@@ -24,6 +27,7 @@ export class StatementReadError extends Error {
 }
 
 interface StatementReader {
+  bank: BankCode;
   matches: (text: PdfText) => boolean;
   /** Null when the statement has nothing that can be read. */
   parse: (text: PdfText) => ParsedStatement | null;
@@ -31,7 +35,11 @@ interface StatementReader {
 
 /** One per bank; the first that matches reads the file. */
 const PDF_READERS: StatementReader[] = [
-  { matches: isMaibStatement, parse: parseMaibStatement },
+  {
+    bank: BankCode.MAIB,
+    matches: isMaibStatement,
+    parse: parseMaibStatement,
+  },
 ];
 
 /**
@@ -39,10 +47,8 @@ const PDF_READERS: StatementReader[] = [
  * Look at the warnings: rows that were not read are only there. Throws
  * StatementReadError when the file gives nothing at all.
  *
- * Do not call it from a request with an uploaded file as is: the limits are
- * checked page by page, so one crafted page can block the process for
- * seconds and take gigabytes. Run it in a worker with a timeout and a memory
- * limit.
+ * Its limits are checked page by page, so one crafted page can block the
+ * process: read an uploaded file through StatementParser.
  */
 export async function readStatement(
   file: Uint8Array,
@@ -58,6 +64,7 @@ export async function readStatement(
     throw new StatementReadError(
       BankImportErrorCode.PARSE_FAILED,
       'No operations could be read from the statement',
+      reader.bank,
     );
   }
   return statement;
@@ -79,6 +86,7 @@ function unsupported(
   return new StatementReadError(
     BankImportErrorCode.UNSUPPORTED_FILE,
     message,
+    null,
     options,
   );
 }

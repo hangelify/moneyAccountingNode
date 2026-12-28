@@ -1,0 +1,32 @@
+import { Currency } from '../../../types/currency.enum';
+
+// How maib prints dates and money. Money stays text or whole cents.
+
+export function isDate(text: string | undefined): text is string {
+  if (!text || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const date = new Date(`${text}T00:00:00Z`);
+  // An impossible day is invalid or rolls over to the next month.
+  return !isNaN(date.getTime()) && date.toISOString().startsWith(text);
+}
+
+export function toCurrency(text: string | undefined): Currency | null {
+  return Object.values(Currency).find((code) => code === text) ?? null;
+}
+
+/** "-1 216.86" → "-1216.86" */
+export function toAmount(text: string | undefined): string | null {
+  if (!text || !/^-?\d{1,3}(?: \d{3})*\.\d{2}$/.test(text)) return null;
+  return text.replaceAll(' ', '');
+}
+
+export function toUnsigned(text: string | undefined): string | null {
+  return text?.startsWith('-') ? null : toAmount(text);
+}
+
+export const toCents = (amount: string): bigint =>
+  BigInt(amount.replace('.', ''));
+
+export function fromCents(cents: bigint): string {
+  const digits = cents.toString().padStart(3, '0');
+  return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
+}

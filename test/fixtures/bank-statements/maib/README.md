@@ -55,7 +55,7 @@ edge for right-aligned numbers):
   the account-currency columns are unsigned, exactly one of ieșiri / intrări
   is filled.
 - Description: cut at ≈26 characters per line and wrapped onto following
-  lines (same x = 150, lower y, no other items on the row): 109 rows wrap.
+  lines (same x = 150, lower y, no other items on the row): 110 rows wrap.
   A wrapped row can cross a page break (continuation on the next page under
   the repeated header).
 - No transaction id and no MCC.

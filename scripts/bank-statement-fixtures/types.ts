@@ -1,27 +1,12 @@
-/** One text run of a statement page, in PDF points (origin bottom-left). */
-export interface FixtureItem {
-  /** Text as the PDF holds it. */
-  s: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  /** Index into `StatementFixture.fonts`. */
-  f: number;
-}
+import type {
+  PdfText,
+  PdfTextItem,
+  PdfTextPage,
+} from '../../src/common/utils/pdf-text';
 
-export interface FixturePage {
-  width: number;
-  height: number;
-  items: FixtureItem[];
-}
+export type FixtureItem = PdfTextItem;
+export type FixturePage = PdfTextPage;
 
-export interface FixtureFont {
-  bold: boolean;
-}
-
-export interface StatementFixture {
+export interface StatementFixture extends PdfText {
   source: { bank: 'maib'; format: 'pdf'; period: string };
-  fonts: FixtureFont[];
-  pages: FixturePage[];
 }

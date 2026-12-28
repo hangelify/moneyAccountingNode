@@ -3,6 +3,7 @@ export type CopiedTable =
   | 'categories'
   | 'sub_categories'
   | 'markets'
+  | 'market_names'
   | 'bills'
   | 'bill_sub_categories'
   | 'bill_duplicate_dismissals'
@@ -57,6 +58,15 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'updated_at',
       'deleted_at',
       'household_id',
+    ],
+    market_names: [
+      'id',
+      'household_id',
+      'market_id',
+      'name',
+      'key',
+      'source',
+      'created_at',
     ],
     bills: [
       'id',

@@ -85,6 +85,14 @@ const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
     from: `markets s join map_markets m on m.old_id = s.id`,
     remap: { id: 'm.new_id', household_id: '@new' },
   },
+  market_names: {
+    from: `market_names s join map_markets m on m.old_id = s.market_id`,
+    remap: {
+      id: 'gen_random_uuid()',
+      household_id: '@new',
+      market_id: 'm.new_id',
+    },
+  },
   bills: {
     from: `bills s
       join map_bills m on m.old_id = s.id
@@ -180,6 +188,7 @@ const COPY_ORDER: readonly CopiedTable[] = [
   'categories',
   'sub_categories',
   'markets',
+  'market_names',
   'bills',
   'bill_sub_categories',
   'bill_duplicate_dismissals',

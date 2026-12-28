@@ -18,11 +18,14 @@ import { JwtAuthGuard } from '../auth';
 import { CurrentHousehold, HouseholdMemberGuard } from '../household';
 import type { HouseholdContext } from '../household';
 import { BankImportService } from './bank-import.service';
+import { BankImportPreviewService } from './bank-import-preview.service';
 import {
   ApiCancelBankImportResponses,
   ApiGetBankImportResponses,
+  ApiGetBankImportPreviewResponses,
   ApiListBankImportsResponses,
 } from './decorators/api-responses.decorator';
+import { BankImportPreviewDto } from './dto/bank-import-preview.dto';
 import {
   BankImportDetailDto,
   BankImportDto,
@@ -39,7 +42,10 @@ const IMPORT_ID_PARAM = {
 @UseGuards(JwtAuthGuard, HouseholdMemberGuard)
 @ApiBearerAuth('JWT-auth')
 export class BankImportController {
-  constructor(private readonly imports: BankImportService) {}
+  constructor(
+    private readonly imports: BankImportService,
+    private readonly previews: BankImportPreviewService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List bank statement imports' })
@@ -57,6 +63,17 @@ export class BankImportController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<BankImportDetailDto> {
     return this.imports.get(ctx.householdId, id);
+  }
+
+  @Get(':id/preview')
+  @ApiOperation({ summary: 'Preview an import that waits for confirming' })
+  @ApiParam(IMPORT_ID_PARAM)
+  @ApiGetBankImportPreviewResponses()
+  preview(
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<BankImportPreviewDto> {
+    return this.previews.get(ctx.householdId, id);
   }
 
   @Delete(':id')

@@ -1,8 +1,4 @@
-import {
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import {
   EntityManager,
   LockMode,
@@ -22,7 +18,9 @@ import { BankImportStatus } from '../../types/bank-import-status.enum';
 import type { BankStatementFormat } from '../../types/bank-statement-format.enum';
 import type { StatementWarning } from '../../types/bank-statement-warning';
 import type { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
+import { importNotFound } from './bank-import.errors';
 import {
+  countByStatus,
   noRows,
   type RowCounts,
   toImportDto,
@@ -175,9 +173,7 @@ export class BankImportService {
       { import: importId },
       { orderBy: { row_index: 'asc' } },
     );
-    const counts = noRows();
-    for (const row of rows) counts[row.status]++;
-    return Object.assign(toImportDto(found, counts), {
+    return Object.assign(toImportDto(found, countByStatus(rows)), {
       transactions: rows.map(toTransactionDto),
     });
   }
@@ -254,8 +250,4 @@ function isRepeatedFile(err: unknown): boolean {
     err instanceof UniqueConstraintViolationException &&
     (err as { constraint?: string }).constraint === BANK_IMPORTS_FILE_UNIQUE
   );
-}
-
-function importNotFound(importId: string): NotFoundException {
-  return new NotFoundException(`Bank import with ID ${importId} not found`);
 }

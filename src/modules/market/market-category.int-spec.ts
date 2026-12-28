@@ -144,9 +144,15 @@ describe('market category (PostgreSQL)', () => {
 
     expect(found).toEqual(
       new Map([
-        ['LINELLA 222', { market_id: linella, category: foodShop() }],
-        ['MAIB LINELLA NR35', { market_id: linella, category: foodShop() }],
-        ['LIDL 1', { market_id: lidl, category: null }],
+        [
+          'LINELLA 222',
+          { market_id: linella, name: 'Linella', category: foodShop() },
+        ],
+        [
+          'MAIB LINELLA NR35',
+          { market_id: linella, name: 'Linella', category: foodShop() },
+        ],
+        ['LIDL 1', { market_id: lidl, name: 'Lidl', category: null }],
       ]),
     );
   });

@@ -1,6 +1,10 @@
 import { applyDecorators } from '@nestjs/common';
 import { ApiResponse } from '@nestjs/swagger';
 import {
+  BankImportPreviewDto,
+  ImportNotPendingDto,
+} from '../dto/bank-import-preview.dto';
+import {
   BankImportDetailDto,
   BankImportDto,
   ImportNotCancellableDto,
@@ -39,6 +43,21 @@ export const ApiGetBankImportResponses = (): Decorator =>
       type: BankImportDetailDto,
     }),
     importErrors(),
+  );
+
+export const ApiGetBankImportPreviewResponses = (): Decorator =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      description: 'The rows in groups, with sums and warnings',
+      type: BankImportPreviewDto,
+    }),
+    importErrors(),
+    ApiResponse({
+      status: 409,
+      description: 'The import is not pending',
+      type: ImportNotPendingDto,
+    }),
   );
 
 export const ApiCancelBankImportResponses = (): Decorator =>

@@ -418,8 +418,14 @@ describe('market names (PostgreSQL)', () => {
 
       expect(found).toEqual(
         new Map([
-          ['LINELLA 222', { market_id: linella.id, category: null }],
-          ['LIDL 1234 CHISINAU', { market_id: lidl, category: null }],
+          [
+            'LINELLA 222',
+            { market_id: linella.id, name: 'Linella', category: null },
+          ],
+          [
+            'LIDL 1234 CHISINAU',
+            { market_id: lidl, name: 'Lidl', category: null },
+          ],
         ]),
       );
       expect(await rows()).toEqual(before);

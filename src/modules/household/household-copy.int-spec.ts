@@ -645,6 +645,47 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     expect(await namesIn(s.h)).toEqual(source);
   });
 
+  it('copies the category of a market (HAN-73)', async () => {
+    const s = await seedRichHousehold();
+    const food = await category(s.h, 'Remembered');
+    const shop = await subCategory(food, 'Shop');
+    const gone = await category(s.h, 'Forgotten', true);
+    await sql(
+      `insert into markets (household_id, name, category_id, sub_category_id,
+                            category_source, category_set_at)
+       values (?, 'Linella', ?, ?, 'user', '2026-01-02T03:04:05Z'),
+              (?, 'Lidl', ?, null, 'ai', '2026-01-03T03:04:05Z')`,
+      [s.h, food, shop, s.h, gone],
+    );
+    const rulesIn = (h: string): Promise<unknown[]> =>
+      sql(
+        `select m.name, c.name as category, sc.name as sub_category,
+                m.category_source, m.category_set_at::text,
+                c.household_id = m.household_id as inside,
+                sc.category_id = c.id as sub_inside
+           from markets m
+           join categories c on c.id = m.category_id
+           left join sub_categories sc on sc.id = m.sub_category_id
+          where m.household_id = ? order by m.name`,
+        [h],
+      );
+    const source = await rulesIn(s.h);
+
+    const c = await copy(s.h, s.b, 'Mine');
+
+    expect(source).toEqual([
+      expect.objectContaining({ name: 'Lidl', category: 'Forgotten' }),
+      expect.objectContaining({
+        category: 'Remembered',
+        sub_category: 'Shop',
+        inside: true,
+        sub_inside: true,
+      }),
+    ]);
+    expect(await rulesIn(c)).toEqual(source);
+    expect(await rulesIn(s.h)).toEqual(source);
+  });
+
   it('copies limits and marks of groups', async () => {
     const s = await seedRichHousehold();
 

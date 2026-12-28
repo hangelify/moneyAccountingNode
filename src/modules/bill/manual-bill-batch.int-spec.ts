@@ -321,6 +321,33 @@ describe('manual expense batch (PostgreSQL)', () => {
     expect(totals).toEqual({ [a.fun]: 4, [a.food]: 6 });
   });
 
+  it('puts two branches in one market (HAN-74)', async () => {
+    const dto = batch([
+      row({ market_name: 'Linella 222' }),
+      row({ market_name: 'Linella 35' }),
+      row({ market_id: a.market }),
+    ]);
+
+    const { body } = await save(dto);
+
+    expect(body.bills.map((x) => x.market?.name)).toEqual([
+      'Linella',
+      'Linella',
+      'Corner shop',
+    ]);
+    expect(body.bills[1]?.market?.id).toBe(body.bills[0]?.market?.id);
+    const saved = await sql(
+      `select market_name_raw from bills where client_batch_id = ?
+       order by client_batch_index`,
+      [dto.client_batch_id],
+    );
+    expect(saved).toEqual([
+      { market_name_raw: 'Linella 222' },
+      { market_name_raw: 'Linella 35' },
+      { market_name_raw: null },
+    ]);
+  });
+
   it('rejects the batch on a bad row and saves nothing', async () => {
     const dto = batch([
       row({ market_name: 'Brand new shop' }),

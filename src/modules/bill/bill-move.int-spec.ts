@@ -447,6 +447,38 @@ describe('bill move (PostgreSQL)', () => {
     expect((await billRow(id)).market_id).toBe(bLidl);
   });
 
+  it("finds the target's market by its key (HAN-74)", async () => {
+    const branch = randomUUID();
+    const target = randomUUID();
+    await sql(
+      `insert into markets (id, name, household_id) values
+         (?, 'Linella 222', ?), (?, 'Linella', ?)`,
+      [branch, a, target, b],
+    );
+    const plain = await makeBill([], { market: branch });
+    const printed = await makeBill([], { market: branch });
+    const same = await makeBill([], { market: aLidl });
+    await sql(`update bills set market_name_raw = 'LINELLA SRL' where id = ?`, [
+      printed,
+    ]);
+
+    await move([plain, printed, same]);
+
+    const rawName = async (id: string): Promise<unknown> =>
+      (
+        await sql<{ market_name_raw: string | null }[]>(
+          'select market_name_raw from bills where id = ?',
+          [id],
+        )
+      )[0]?.market_name_raw;
+    expect((await billRow(plain)).market_id).toBe(target);
+    expect((await billRow(printed)).market_id).toBe(target);
+    expect(await rawName(plain)).toBe('Linella 222');
+    expect(await rawName(printed)).toBe('LINELLA SRL');
+    // "Lidl" became "LIDL": the same name, nothing to remember.
+    expect(await rawName(same)).toBeNull();
+  });
+
   it('creates a missing market with its details', async () => {
     const id = await makeBill([], { market: aKaufland });
 

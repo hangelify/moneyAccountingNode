@@ -227,6 +227,8 @@ export class ManualBillBatchService {
           ? byName.get(row.market_name.toLowerCase())
           : undefined;
       if (market) bill.market = market;
+      // The name as typed: "Linella 222" of the market "Linella" (HAN-74).
+      if (!row.market_id) bill.market_name_raw = row.market_name;
 
       addRowLines(bill, row, index, { refs, groups });
       em.persist(bill);

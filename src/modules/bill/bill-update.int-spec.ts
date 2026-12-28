@@ -125,6 +125,7 @@ describe('update bill (PostgreSQL)', () => {
   async function makeBill(
     status: BillStatus,
     hid: string = householdId,
+    over: Partial<Bill> = {},
   ): Promise<{ id: string; lineId: string }> {
     const fork = orm.em.fork();
     const bill = fork.create(Bill, {
@@ -135,6 +136,7 @@ describe('update bill (PostgreSQL)', () => {
       source: BillSource.PHOTO,
       bill_date: '2026-05-19',
       amount: 10,
+      ...over,
     } as never);
     const line = fork.create(BillSubCategory, {
       bill,
@@ -246,7 +248,7 @@ describe('update bill (PostgreSQL)', () => {
     const { id } = await makeBill(BillStatus.CONFIRMED);
 
     const result = await crud().updateBill(id, householdId, {
-      new_market: { name: `Lidl ${randomUUID()}`, city: 'Bucharest' },
+      new_market: { name: 'Corner bazaar', city: 'Bucharest' },
     });
 
     const { bill } = await load(id);
@@ -257,7 +259,7 @@ describe('update bill (PostgreSQL)', () => {
   it('unlinks the market when market_id is null', async () => {
     const { id } = await makeBill(BillStatus.CONFIRMED);
     const linked = await crud().updateBill(id, householdId, {
-      new_market: { name: `Lidl ${randomUUID()}` },
+      new_market: { name: 'Harbour deli' },
     });
     expect(linked.market).toBeDefined();
 
@@ -273,13 +275,74 @@ describe('update bill (PostgreSQL)', () => {
   it('keeps the market when market_id is omitted', async () => {
     const { id } = await makeBill(BillStatus.CONFIRMED);
     const linked = await crud().updateBill(id, householdId, {
-      new_market: { name: `Lidl ${randomUUID()}` },
+      new_market: { name: 'Village grocer' },
     });
 
     await crud().updateBill(id, householdId, { description: 'edited' });
 
     const { bill } = await load(id);
     expect(bill.market?.id).toBe(linked.market!.id);
+  });
+
+  describe('the printed name of the market (HAN-74)', () => {
+    const branch = { new_market: { name: 'Linella 222' } };
+    const manualBill = (): Promise<{ id: string }> =>
+      makeBill(BillStatus.CONFIRMED, householdId, {
+        source: BillSource.MANUAL,
+      });
+    const rawName = async (id: string): Promise<string | null | undefined> =>
+      (await load(id)).bill.market_name_raw;
+
+    it('keeps the typed branch of a manual bill', async () => {
+      const { id } = await manualBill();
+
+      const result = await crud().updateBill(id, householdId, branch);
+
+      expect(result.market?.name).toBe('Linella');
+      expect(await rawName(id)).toBe('Linella 222');
+    });
+
+    it('forgets the branch with the market', async () => {
+      const { id } = await manualBill();
+      await crud().updateBill(id, householdId, branch);
+
+      await crud().updateBill(id, householdId, { market_id: null });
+
+      expect(await rawName(id)).toBeNull();
+    });
+
+    it('forgets the branch when another market is picked', async () => {
+      const { id } = await manualBill();
+      const other = await crud().updateBill(id, householdId, {
+        new_market: { name: 'Riverside kiosk' },
+      });
+      await crud().updateBill(id, householdId, branch);
+
+      await crud().updateBill(id, householdId, { market_id: other.market?.id });
+
+      expect(await rawName(id)).toBeNull();
+    });
+
+    it('leaves the branch when the market is not sent', async () => {
+      const { id } = await manualBill();
+      await crud().updateBill(id, householdId, branch);
+
+      await crud().updateBill(id, householdId, { description: 'edited' });
+
+      expect(await rawName(id)).toBe('Linella 222');
+    });
+
+    it('keeps what the receipt said', async () => {
+      const { id } = await makeBill(BillStatus.CONFIRMED, householdId, {
+        market_name_raw: 'LINELLA SRL',
+      });
+
+      await crud().updateBill(id, householdId, {
+        new_market: { name: 'Lidl' },
+      });
+
+      expect(await rawName(id)).toBe('LINELLA SRL');
+    });
   });
 
   it('rejects market_id null together with new_market', async () => {

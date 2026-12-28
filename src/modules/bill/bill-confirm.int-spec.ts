@@ -347,13 +347,36 @@ describe('confirm and create bill (PostgreSQL)', () => {
 
       const result = await crud().confirmBill(id, householdId, userId, {
         ...required,
-        new_market: { name: `P08 market ${randomUUID()}` },
+        new_market: { name: 'Confirm bazaar' },
         items: items(defined(subIds[0])),
       });
 
       const { bill } = await load(id);
       expect(bill.market?.id).toBe(result.market?.id);
       expect(result.market?.id).toBeDefined();
+    });
+
+    it("records a receipt's market name (HAN-74)", async () => {
+      const id = await makeDraft();
+      await fork0Identity(id, {
+        source: BillSource.PHOTO,
+        market_name_raw: 'LINELLA SRL',
+      });
+
+      const result = await crud().confirmBill(id, householdId, userId, {
+        ...required,
+        new_market: { name: 'Linella 222' },
+        items: items(defined(subIds[0])),
+      });
+
+      expect(result.market?.name).toBe('Linella');
+      expect((await load(id)).bill.market_name_raw).toBe('LINELLA SRL');
+      const names: unknown = await orm.em
+        .getConnection()
+        .execute('select name, source from market_names where market_id = ?', [
+          result.market?.id,
+        ]);
+      expect(names).toEqual([{ name: 'Linella 222', source: 'receipt' }]);
     });
 
     it('runs the same number of SQL queries for 1 and 5 items', async () => {

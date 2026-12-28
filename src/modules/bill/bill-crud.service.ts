@@ -26,6 +26,7 @@ import { User } from '../../entities/user.entity';
 import { Household } from '../../entities/household.entity';
 import { AiRequest } from '../../entities/ai-request.entity';
 import { isCalendarDate, todayIsoDate } from '../../common/utils/calendar-date';
+import { MarketNameSource } from '../../types/market-name-source.enum';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import { BillStatus } from '../../types/bill-status.enum';
 import { BillSource } from '../../types/bill-source.enum';
@@ -541,11 +542,8 @@ export class BillCrudService {
       // Not joined above: FOR UPDATE cannot lock the nullable side of a join.
       await em.populate(bill, ['market']);
 
-      if (dto.market_id === null) {
-        bill.market = null;
-      } else {
-        const market = await this.resolveMarket(em, householdId, dto);
-        if (market) bill.market = market;
+      if (dto.market_id !== undefined || dto.new_market) {
+        await this.setMarket(em, householdId, bill, dto);
       }
       if (dto.bill_date !== undefined) {
         bill.bill_date = dto.bill_date;
@@ -921,7 +919,7 @@ export class BillCrudService {
       bill.confirmed_by = em.getReference(User, userId);
       bill.confirmed_at = new Date();
 
-      bill.market = (await this.resolveMarket(em, householdId, dto)) ?? null;
+      await this.setMarket(em, householdId, bill, dto);
 
       // Apply overrides
       bill.bill_date = dto.bill_date;
@@ -1161,14 +1159,37 @@ export class BillCrudService {
   }
 
   /**
-   * The market named by `market_id` (400 when it is not the household's) or
-   * found or created from `new_market`; undefined when neither is given.
+   * Gives the bill the market named by `market_id` (400 when it is not the
+   * household's) or found or created from `new_market`, and none when neither
+   * is given. A receipt keeps the name printed on it; any other bill keeps
+   * the name typed for this market (HAN-74): "Linella 222" of "Linella".
    */
+  private async setMarket(
+    em: EntityManager,
+    householdId: string,
+    bill: Bill,
+    dto: { market_id?: string | null; new_market?: NewMarketDto },
+  ): Promise<void> {
+    const isReceipt = bill.source === BillSource.PHOTO;
+    bill.market = await this.resolveMarket(
+      em,
+      householdId,
+      dto,
+      isReceipt ? MarketNameSource.RECEIPT : MarketNameSource.MANUAL,
+    );
+    if (!isReceipt) {
+      bill.market_name_raw = dto.market_id
+        ? null
+        : (dto.new_market?.name ?? null);
+    }
+  }
+
   private async resolveMarket(
     em: EntityManager,
     householdId: string,
     dto: { market_id?: string | null; new_market?: NewMarketDto },
-  ): Promise<Market | undefined> {
+    source: MarketNameSource,
+  ): Promise<Market | null> {
     if (dto.market_id) {
       const market = await em.findOne(Market, {
         id: dto.market_id,
@@ -1183,9 +1204,9 @@ export class BillCrudService {
       return market;
     }
     if (dto.new_market) {
-      return this.markets.findOrCreate(em, householdId, dto.new_market);
+      return this.markets.findOrCreate(em, householdId, dto.new_market, source);
     }
-    return undefined;
+    return null;
   }
 
   /**

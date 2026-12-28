@@ -166,7 +166,12 @@ export class BillMoveService {
     await execRows(
       em,
       `UPDATE bills b
-       SET    household_id = ?, market_id = v.market_id, updated_at = now()
+       SET    household_id = ?, market_id = v.market_id, updated_at = now(),
+              -- The target may call the market otherwise (HAN-74).
+              market_name_raw = coalesce(b.market_name_raw, (
+                SELECT old.name FROM markets old, markets new
+                WHERE  old.id = b.market_id AND new.id = v.market_id
+                  AND  lower(old.name) <> lower(new.name)))
        FROM   unnest(?::uuid[], ?::uuid[]) AS v(id, market_id)
        WHERE  b.id = v.id`,
       [target, uuids(ids), uuids(ids.map((id) => marketOf.get(id) ?? null))],
@@ -202,7 +207,7 @@ export class BillMoveService {
 
   /**
    * The target market of each moved bill whose market is live: the target's
-   * market of that name, ignoring case, created with the same details when
+   * market of that name or its key, created with the same details when
    * missing. A bill without a live market gets none.
    */
   private async targetMarkets(

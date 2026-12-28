@@ -60,7 +60,9 @@ function makeService() {
   const subCategoryRepo = {
     find: jest.fn().mockResolvedValue([]),
   } as unknown as EntityRepository<SubCategory>;
-  const mockExecute = jest.fn<Promise<unknown>, [string, unknown[]]>();
+  const mockExecute = jest
+    .fn<Promise<unknown>, [string, unknown[]]>()
+    .mockResolvedValue([]);
   const em = {
     persist: jest.fn().mockReturnThis(),
     flush: jest.fn().mockResolvedValue(undefined),

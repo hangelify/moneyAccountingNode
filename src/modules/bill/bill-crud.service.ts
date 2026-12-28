@@ -120,6 +120,7 @@ import {
   targetLines,
 } from './bill-slice.queries';
 import { BillsByCategoryQueryDto } from './dto/bills-by-category-query.dto';
+import { readBillBankTransaction } from './bill-bank-transaction';
 import { readCategoryRef, readGroupRef } from './bill-slice-refs';
 import { BillsByGroupQueryDto } from './dto/bills-by-group-query.dto';
 import { BillsByGroupResponseDto } from './dto/bills-by-group-response.dto';
@@ -254,6 +255,7 @@ export class BillCrudService {
       ...this.toDetailDto(bill, bscEntities),
       ...(await this.conversion.forBills(householdId, [bill.id])).get(bill.id),
       ...(await this.duplicateInfo(householdId, bill)),
+      bank_transaction: await this.bankTransactionOf(householdId, bill.id),
     };
   }
 
@@ -523,6 +525,7 @@ export class BillCrudService {
       ...this.toDetailDto(bill, bill.billSubCategories.getItems()),
       ...conversion.get(id),
       ...(await this.duplicateInfo(householdId, bill)),
+      bank_transaction: await this.bankTransactionOf(householdId, id),
     };
   }
 
@@ -582,6 +585,7 @@ export class BillCrudService {
       ...updated.dto,
       ...(await this.conversion.forBills(householdId, [id])).get(id),
       ...(await this.duplicateInfo(householdId, updated.bill)),
+      bank_transaction: await this.bankTransactionOf(householdId, id),
     };
   }
 
@@ -987,7 +991,20 @@ export class BillCrudService {
       ...confirmed.dto,
       ...(await this.conversion.forBills(householdId, [id])).get(id),
       ...(await this.duplicateInfo(householdId, confirmed.bill)),
+      bank_transaction: await this.bankTransactionOf(householdId, id),
     };
+  }
+
+  /** The statement row behind a bill of the household; runs after the write. */
+  private bankTransactionOf(
+    householdId: string,
+    billId: string,
+  ): Promise<BillDetailResponseDto['bank_transaction']> {
+    return readBillBankTransaction(
+      this.em.getConnection(),
+      householdId,
+      billId,
+    );
   }
 
   /**

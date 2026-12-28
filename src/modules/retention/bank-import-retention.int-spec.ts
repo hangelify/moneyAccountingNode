@@ -16,6 +16,15 @@ const DAY_MS = 86_400_000;
 const BATCH_SIZE = 2;
 const MERCHANT = 'P2P de IVAN POPESCU';
 
+const DIRTY = [
+  { kind: 'unread_row', page: 3, text: MERCHANT },
+  { kind: 'total_missing', total: 'in' },
+];
+const CLEAN = [
+  { kind: 'unread_row', page: 3 },
+  { kind: 'total_missing', total: 'in' },
+];
+
 const newHash = (): string =>
   createHash('sha256').update(randomUUID()).digest('hex');
 
@@ -120,6 +129,11 @@ describe('Bank import retention (PostgreSQL)', () => {
       )
     )[0];
 
+  const warningsOf = async (id: string): Promise<unknown> =>
+    (await sql('select warnings from bank_imports where id = ?', [id]))[0]?.[
+      'warnings'
+    ];
+
   const CANCELLED = { status: 'cancelled', rows: 0 };
 
   /** Fails when the job waits for a lock the caller holds. */
@@ -211,8 +225,9 @@ describe('Bank import retention (PostgreSQL)', () => {
     });
 
     it('ends like BankImportService.cancel', async () => {
-      const byUser = await importOf(BankImportStatus.PENDING, 8);
-      const byJob = await importOf(BankImportStatus.PENDING, 8);
+      const warnings = JSON.stringify(DIRTY);
+      const byUser = await importOf(BankImportStatus.PENDING, 8, { warnings });
+      const byJob = await importOf(BankImportStatus.PENDING, 8, { warnings });
       const columns = async (id: string): Promise<Row[]> =>
         sql(
           `select to_jsonb(i) - 'id' - 'file_sha256' as row from bank_imports i where i.id = ?`,
@@ -223,6 +238,7 @@ describe('Bank import retention (PostgreSQL)', () => {
       await retention.cancelAbandonedImports();
 
       expect(await columns(byJob)).toEqual(await columns(byUser));
+      expect(await warningsOf(byJob)).toEqual(CLEAN);
       expect(await state(byUser)).toEqual(CANCELLED);
       expect(await state(byJob)).toEqual(CANCELLED);
     });
@@ -289,15 +305,15 @@ describe('Bank import retention (PostgreSQL)', () => {
     });
   });
 
+  /** An import uploaded 60 days ago and confirmed `age` days ago. */
+  const confirmed = (age: number, fields: Row = {}): Promise<string> =>
+    emptyImport(BankImportStatus.CONFIRMED, 60, {
+      confirmed_at: daysAgo(age),
+      ...fields,
+    });
+
   describe('scrubBankText', () => {
     const { EXPENSE, TRANSFER } = BankTransactionType;
-
-    /** An import uploaded 60 days ago and confirmed `age` days ago. */
-    const confirmed = (age: number, fields: Row = {}): Promise<string> =>
-      emptyImport(BankImportStatus.CONFIRMED, 60, {
-        confirmed_at: daysAgo(age),
-        ...fields,
-      });
 
     const text = async (id: string): Promise<Row | undefined> =>
       (
@@ -439,14 +455,89 @@ describe('Bank import retention (PostgreSQL)', () => {
     });
   });
 
+  describe('scrubBankWarnings', () => {
+    const withWarnings = (age: number, fields: Row = {}): Promise<string> =>
+      confirmed(age, { warnings: JSON.stringify(DIRTY), ...fields });
+
+    const otherColumns = (id: string): Promise<Row[]> =>
+      sql(
+        `select to_jsonb(i) - 'warnings' as row from bank_imports i where i.id = ?`,
+        [id],
+      );
+
+    it('erases the text of warnings confirmed 31 days ago', async () => {
+      const id = await withWarnings(31);
+      await addRow(id);
+      const before = await otherColumns(id);
+      await retention.scrubBankWarnings();
+      expect(await warningsOf(id)).toEqual(CLEAN);
+      expect(await otherColumns(id)).toEqual(before);
+    });
+
+    it('leaves those confirmed 29 days ago', async () => {
+      const id = await withWarnings(29);
+      await retention.scrubBankWarnings();
+      expect(await warningsOf(id)).toEqual(DIRTY);
+    });
+
+    it('erases it in an import without rows', async () => {
+      const id = await withWarnings(31);
+      await retention.scrubBankWarnings();
+      expect(await warningsOf(id)).toEqual(CLEAN);
+    });
+
+    it('cleans a deleted budget', async () => {
+      const id = await withWarnings(31, { household_id: deletedHouseholdId });
+      await retention.scrubBankWarnings();
+      expect(await warningsOf(id)).toEqual(CLEAN);
+    });
+
+    it('does not rewrite cleared warnings', async () => {
+      const id = await withWarnings(31);
+      const version = (): Promise<Row[]> =>
+        sql('select xmin::text from bank_imports where id = ?', [id]);
+      await retention.scrubBankWarnings();
+      const before = await version();
+
+      expect(await retention.scrubBankWarnings()).toBe(0);
+      expect(await version()).toEqual(before);
+    });
+
+    it('works through more imports than one batch', async () => {
+      const ids: string[] = [];
+      for (const age of [31, 32, 33]) ids.push(await withWarnings(age));
+      expect(await retention.scrubBankWarnings()).toBe(ids.length);
+      for (const id of ids) expect(await warningsOf(id)).toEqual(CLEAN);
+    });
+
+    it('skips an import another transaction holds', async () => {
+      const id = await withWarnings(31);
+      await orm.em.fork().transactional(async (tx) => {
+        await sql(
+          'select id from bank_imports where id = ? for update',
+          [id],
+          tx,
+        );
+        await withoutWaiting(retention.scrubBankWarnings());
+      });
+      expect(await warningsOf(id)).toEqual(DIRTY);
+
+      await retention.scrubBankWarnings();
+      expect(await warningsOf(id)).toEqual(CLEAN);
+    });
+  });
+
   describe('runScheduled', () => {
     afterEach(() => jest.restoreAllMocks());
 
     it('logs counts only', async () => {
       const log = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
       const error = jest.spyOn(Logger.prototype, 'error').mockReturnValue();
-      const abandoned = await importOf(BankImportStatus.PENDING, 8);
-      const old = await importOf(BankImportStatus.CONFIRMED, 31);
+      const warnings = JSON.stringify(DIRTY);
+      const abandoned = await importOf(BankImportStatus.PENDING, 8, {
+        warnings,
+      });
+      const old = await importOf(BankImportStatus.CONFIRMED, 31, { warnings });
 
       await retention.runScheduled();
 
@@ -457,9 +548,11 @@ describe('Bank import retention (PostgreSQL)', () => {
           [old],
         ),
       ).toEqual([{ raw_merchant: '' }]);
+      expect(await warningsOf(old)).toEqual(CLEAN);
       const logged = JSON.stringify(log.mock.calls);
       expect(logged).toContain('abandoned bank import(s)');
       expect(logged).toContain('bank transaction text(s)');
+      expect(logged).toContain('bank import warning(s)');
       expect(logged).not.toMatch(/POPESCU|IBAN/);
       expect(error).not.toHaveBeenCalled();
     });

@@ -28,12 +28,18 @@ import {
   toImportDto,
   toTransactionDto,
 } from './bank-import.mapper';
+import { clearedWarnings } from './cleared-bank-text';
 import type {
   BankImportDetailDto,
   BankImportDto,
 } from './dto/bank-import-response.dto';
 
 const CANCELLABLE = [BankImportStatus.PROCESSING, BankImportStatus.PENDING];
+
+const CANCEL = `
+  update bank_imports i
+  set status = 'cancelled', warnings = ${clearedWarnings('i')}
+  where i.id = ?`;
 
 interface NewImport {
   householdId: string;
@@ -108,8 +114,8 @@ export class BankImportService {
   }
 
   /**
-   * Cancels an import nobody confirmed and deletes its rows at once: they
-   * hold personal data. Cancelling it again changes nothing.
+   * Cancels an import nobody confirmed and deletes its rows and the text of
+   * its warnings at once: they hold personal data. Cancelling it again changes nothing.
    */
   async cancel(householdId: string, importId: string): Promise<void> {
     await this.em.fork().transactional(async (tx) => {
@@ -128,7 +134,9 @@ export class BankImportService {
           status: found.status,
         });
       }
-      found.status = BankImportStatus.CANCELLED;
+      await tx
+        .getConnection()
+        .execute(CANCEL, [importId], 'run', tx.getTransactionContext());
       await tx.nativeDelete(BankTransaction, { import: importId });
     });
   }

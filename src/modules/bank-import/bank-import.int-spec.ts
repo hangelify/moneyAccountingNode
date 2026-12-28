@@ -283,6 +283,21 @@ describe('BankImportService (PostgreSQL)', () => {
       },
     );
 
+    it('erases the text of warnings', async () => {
+      const { id } = await create();
+      await finish(id);
+      expect(await state(id)).toMatchObject({ warnings: WARNINGS });
+      await service.cancel(householdId, id);
+      expect(await state(id)).toEqual({
+        status: 'cancelled',
+        error_code: null,
+        bank: 'maib',
+        warnings: [{ kind: 'unread_row', page: 3 }],
+        type: 'array',
+        rows: 0,
+      });
+    });
+
     it.each([BankImportStatus.CONFIRMED, BankImportStatus.FAILED])(
       'refuses a %s import',
       async (status) => {

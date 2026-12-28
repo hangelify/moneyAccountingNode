@@ -628,8 +628,8 @@ instances only one does the work and the others skip.
 | `refresh_tokens` | deleted N days after `expires_at` | `REFRESH_TOKEN_RETENTION_DAYS` | 7 |
 | `sessions` | deleted N days after `absolute_expires_at`, or once revoked and unused for N days (their refresh tokens go with them) | `SESSION_RETENTION_DAYS` | 30 |
 | `ai_requests.prompt`, `ai_requests.final_output`, `ai_request_attempts.raw_response_text`, `ai_request_attempts.parsed_json` | set to `NULL` N days after the request (PENDING requests are left to the stale-request sweeper) | `AI_AUDIT_RAW_RETENTION_DAYS` | 30 |
-| `bank_imports` not confirmed (`processing`, `pending`) | cancelled N days after the upload and their `bank_transactions` deleted; the same file can be uploaded again | `UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS` | 7 |
-| `bank_transactions.raw_description`, `bank_transactions.balance_after`, and `bank_transactions.raw_merchant` of anything but spending | set to `NULL` (`raw_merchant` emptied) N days after the import is confirmed | `BANK_TRANSACTION_RAW_RETENTION_DAYS` | 30 |
+| `bank_imports` not confirmed (`processing`, `pending`) | cancelled N days after the upload and their `bank_transactions` and the text of unread rows in `bank_imports.warnings` deleted, as when a user cancels; the same file can be uploaded again | `UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS` | 7 |
+| `bank_transactions.raw_description`, `bank_transactions.balance_after`, and `bank_transactions.raw_merchant` of anything but spending; the text of unread rows in `bank_imports.warnings` | set to `NULL` (`raw_merchant` emptied, `text` of a warning removed) N days after the import is confirmed | `BANK_TRANSACTION_RAW_RETENTION_DAYS` | 30 |
 | Unconfirmed AI draft bills | soft-deleted N days after creation (03:00 UTC job) | `DRAFT_RETENTION_DAYS` | 30 |
 | Receipt images in S3 | expired by a bucket lifecycle rule (below) | — | 31 days |
 

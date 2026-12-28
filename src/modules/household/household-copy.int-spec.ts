@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { Currency } from '../../types/currency.enum';
+import { BankTransactionDedupService } from '../bank-import';
 import { COPIED_COLUMNS, type CopiedTable } from './household-copy-columns';
 import { buildCopyMaps, copyHouseholdForMember } from './household-copy';
 
@@ -126,6 +127,62 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
       [billId, amount, categoryId, subId],
     );
 
+  const randomSha = (): string =>
+    createHash('sha256').update(randomUUID()).digest('hex');
+
+  /** An imported bank statement; `bankRow` adds its rows. */
+  const bankImport = (
+    h: string,
+    status: string,
+    by: string | null = null,
+  ): Promise<string> =>
+    insertId(
+      `insert into bank_imports (household_id, bank, format, file_sha256, status, error_code,
+         created_by_user_id, created_at, confirmed_at)
+       values (?, 'maib', 'pdf', ?, ?, ?, ?, '2026-12-01T09:00:00Z', ?)`,
+      [
+        h,
+        randomSha(),
+        status,
+        status === 'failed' ? 'parse_failed' : null,
+        by,
+        status === 'confirmed' ? '2026-12-01T10:00:00Z' : null,
+      ],
+    );
+
+  interface BankRow {
+    status?: string;
+    type?: string;
+    merchant?: string;
+    bill?: string;
+    duplicateOf?: string;
+    fingerprint?: string;
+  }
+
+  const bankRow = (
+    importId: string,
+    h: string,
+    rowIndex: number,
+    r: BankRow = {},
+  ): Promise<string> =>
+    insertId(
+      `insert into bank_transactions (import_id, household_id, row_index, status, type,
+         raw_merchant, bill_id, duplicate_of_id, fingerprint, amount, currency,
+         operation_date, account_mask, raw_description, balance_after)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, -10, 'MDL', '2026-11-20', '1234', 'private text', 99)`,
+      [
+        importId,
+        h,
+        rowIndex,
+        r.status ?? 'new',
+        r.type ?? 'expense',
+        r.merchant ?? 'LINELLA 222',
+        r.bill ?? null,
+        r.duplicateOf ?? null,
+        r.fingerprint ?? randomSha(),
+      ],
+    );
+
   interface Rich {
     h: string;
     a: string;
@@ -144,6 +201,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     dr: string;
     f1: string;
     x: string;
+    statement: string;
   }
 
   async function seedRichHousehold(): Promise<Rich> {
@@ -220,6 +278,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
        values (?, ?, 'MONTHLY', '2026-09-01', ?)`,
       [h, kitchen, a],
     );
+    const statement = await seedStatements(h, a, { c1, c2, x });
     return {
       h,
       a,
@@ -238,7 +297,50 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
       dr,
       f1,
       x,
+      statement,
     };
+  }
+
+  /**
+   * Two confirmed statements and one in each other status; returns the first.
+   * Its rows 2 and 3 hold bills that no copy has: one was moved to another
+   * budget, one is deleted.
+   */
+  async function seedStatements(
+    h: string,
+    by: string,
+    bills: { c1: string; c2: string; x: string },
+  ): Promise<string> {
+    const moved = await bill(await household(by, 'Other'));
+    const first = await bankImport(h, 'confirmed', by);
+    const original = await bankRow(first, h, 0, {
+      status: 'created',
+      bill: bills.c1,
+    });
+    await bankRow(first, h, 1, { status: 'linked', bill: bills.c2 });
+    await bankRow(first, h, 2, { status: 'created', bill: moved });
+    await bankRow(first, h, 3, { status: 'linked', bill: bills.x });
+    await bankRow(first, h, 4, {
+      status: 'skipped',
+      type: 'transfer',
+      merchant: 'A2A ION POPESCU',
+    });
+    await bankRow(first, h, 5, { status: 'skipped_by_user' });
+
+    for (const status of ['processing', 'cancelled', 'failed']) {
+      await bankRow(await bankImport(h, status), h, 0);
+    }
+    const pending = await bankRow(await bankImport(h, 'pending'), h, 0);
+    const second = await bankImport(h, 'confirmed');
+    await bankRow(second, h, 0, {
+      status: 'already_imported',
+      duplicateOf: original,
+    });
+    await bankRow(second, h, 1, {
+      status: 'already_imported',
+      duplicateOf: pending,
+    });
+    return first;
   }
 
   function copy(
@@ -274,8 +376,10 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
            where b.household_id = ?) as bill_sub_categories,
          (select count(*)::int from bill_duplicate_dismissals where household_id = ?) as bill_duplicate_dismissals,
          (select count(*)::int from category_limits where household_id = ?) as category_limits,
-         (select count(*)::int from category_limit_carry_stops where household_id = ?) as category_limit_carry_stops`,
-      [h, h, h, h, h, h, h, h, h],
+         (select count(*)::int from category_limit_carry_stops where household_id = ?) as category_limit_carry_stops,
+         (select count(*)::int from bank_imports where household_id = ?) as bank_imports,
+         (select count(*)::int from bank_transactions where household_id = ?) as bank_transactions`,
+      [h, h, h, h, h, h, h, h, h, h, h],
     );
     return r;
   }
@@ -291,8 +395,10 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
        union all select l.id from bill_sub_categories l join bills b on b.id = l.bill_id where b.household_id = ?
        union all select id from bill_duplicate_dismissals where household_id = ?
        union all select id from category_limits where household_id = ?
-       union all select id from category_limit_carry_stops where household_id = ?`,
-      [h, h, h, h, h, h, h, h, h],
+       union all select id from category_limit_carry_stops where household_id = ?
+       union all select id from bank_imports where household_id = ?
+       union all select id from bank_transactions where household_id = ?`,
+      [h, h, h, h, h, h, h, h, h, h, h],
     );
     return rows.map((r) => r.id);
   }
@@ -311,6 +417,8 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     bill_duplicate_dismissals: 1,
     category_limits: 5,
     category_limit_carry_stops: 2,
+    bank_imports: 2,
+    bank_transactions: 8,
   };
 
   beforeAll(async () => {
@@ -710,6 +818,150 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     ).toEqual({ category_id: food, period_start: '2026-10-01' });
   });
 
+  /** The copy of an import: the file is the same. */
+  const copiedImport = (importId: string, c: string): Promise<string> =>
+    idBy(
+      `select i.id from bank_imports i join bank_imports s on s.file_sha256 = i.file_sha256
+        where s.id = ? and i.household_id = ?`,
+      [importId, c],
+    );
+
+  // HAN-277: a statement uploaded again adds nothing to the copy either.
+  it('copies confirmed imports', async () => {
+    const s = await seedRichHousehold();
+
+    const c = await copy(s.h, s.b, 'Mine');
+
+    const confirmed = (h: string): Promise<unknown[]> =>
+      sql(
+        `select bank, format, file_sha256, status, error_code, created_by_user_id, created_at, confirmed_at
+           from bank_imports where household_id = ? and status = 'confirmed' order by file_sha256`,
+        [h],
+      );
+    const copied = await confirmed(c);
+    expect(copied).toHaveLength(2);
+    expect(copied).toEqual(await confirmed(s.h));
+    expect((await counts(c)).bank_imports).toBe(2);
+  });
+
+  it('remaps statement rows inside the copy', async () => {
+    const s = await seedRichHousehold();
+
+    const c = await copy(s.h, s.b, 'Mine');
+
+    const billAt = (marketName: string): Promise<string> =>
+      idBy(
+        `select b.id from bills b join markets m on m.id = b.market_id
+          where b.household_id = ? and m.name = ?`,
+        [c, marketName],
+      );
+    const statement = await copiedImport(s.statement, c);
+    const kept = { raw_merchant: 'LINELLA 222' };
+    const gone = { status: 'skipped_by_user', bill_id: null, ...kept };
+    expect(
+      await sql(
+        `select status, bill_id, raw_merchant from bank_transactions
+          where import_id = ? order by row_index`,
+        [statement],
+      ),
+    ).toEqual([
+      { status: 'created', bill_id: await billAt('Shop'), ...kept },
+      { status: 'linked', bill_id: await billAt('Closed'), ...kept },
+      gone,
+      gone,
+      { status: 'skipped', bill_id: null, raw_merchant: '' },
+      gone,
+    ]);
+
+    const sameInBoth = (importId: string): Promise<unknown[]> =>
+      sql(
+        `select row_index, fingerprint, account_mask, amount, currency, operation_date, type
+           from bank_transactions where import_id = ? order by row_index`,
+        [importId],
+      );
+    expect(await sameInBoth(statement)).toEqual(await sameInBoth(s.statement));
+
+    const original = await idBy(
+      `select id from bank_transactions where import_id = ? and row_index = 0`,
+      [statement],
+    );
+    expect(
+      await sql(
+        `select status, duplicate_of_id from bank_transactions
+          where household_id = ? and import_id <> ? order by row_index`,
+        [c, statement],
+      ),
+    ).toEqual([
+      { status: 'already_imported', duplicate_of_id: original },
+      { status: 'already_imported', duplicate_of_id: null },
+    ]);
+  });
+
+  it('leaves private text and balances out of the copy', async () => {
+    const s = await seedRichHousehold();
+
+    const c = await copy(s.h, s.b, 'Mine');
+
+    const rows = await sql<{ text: string }[]>(
+      `select row_to_json(t)::text as text from bank_transactions t where household_id = ?`,
+      [c],
+    );
+    expect(rows).toHaveLength(8);
+    for (const { text } of rows) {
+      expect(text).not.toMatch(/POPESCU|private text/);
+      expect(text).toContain('"raw_description":null');
+      expect(text).toContain('"balance_after":null');
+    }
+    expect(
+      await one(
+        `select count(raw_description)::int as descriptions, count(balance_after)::int as balances,
+                count(*) filter (where raw_merchant <> '')::int as merchants
+           from bank_transactions where import_id = ?`,
+        [s.statement],
+      ),
+    ).toEqual({ descriptions: 6, balances: 6, merchants: 6 });
+  });
+
+  it('recognizes a copied transaction in the next statement', async () => {
+    const s = await seedRichHousehold();
+    const c = await copy(s.h, s.b, 'Mine');
+    const next = await bankImport(c, 'pending');
+    // Row 0 has its bill in the copy, the bill of row 2 was moved.
+    const repeated = await sql<{ fingerprint: string }[]>(
+      `select fingerprint from bank_transactions
+        where import_id = ? and row_index in (0, 2) order by row_index`,
+      [s.statement],
+    );
+    for (const [index, { fingerprint }] of repeated.entries()) {
+      await bankRow(next, c, index, { fingerprint });
+    }
+
+    const marked = await orm.em
+      .fork()
+      .transactional((tx) =>
+        new BankTransactionDedupService().markAlreadyImported(tx, next),
+      );
+
+    expect(marked).toBe(2);
+    const originals = await sql<{ id: string }[]>(
+      `select id from bank_transactions
+        where import_id = ? and row_index in (0, 2) order by row_index`,
+      [await copiedImport(s.statement, c)],
+    );
+    expect(
+      await sql(
+        `select status, duplicate_of_id from bank_transactions
+          where import_id = ? order by row_index`,
+        [next],
+      ),
+    ).toEqual(
+      originals.map(({ id }) => ({
+        status: 'already_imported',
+        duplicate_of_id: id,
+      })),
+    );
+  });
+
   it('names the copy by the main name when display_name is blank', async () => {
     const a = await user();
     const h = await household(a, 'Family');
@@ -741,6 +993,8 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
       bill_duplicate_dismissals: 0,
       category_limits: 0,
       category_limit_carry_stops: 0,
+      bank_imports: 0,
+      bank_transactions: 0,
     });
   });
 

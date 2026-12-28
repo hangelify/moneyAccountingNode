@@ -201,7 +201,7 @@ Household
 | `category_confidence` | AI confidence score 0–1 |
 | `category_reasoning` | Free-text explanation from the AI |
 
-**`BankImport`** is one uploaded bank statement (the file itself is never stored) and **`BankTransaction`** is one of its rows. A transaction that a confirmed import of the household already holds gets the status `already_imported` and points at the original (`duplicate_of`), so overlapping statements add nothing twice. It is recognized by the bank's own id or, without one, by a fingerprint of the account mask, dates, amount, currency and its number among identical rows. Unique indexes also keep one transaction from becoming two bills.
+**`BankImport`** is one uploaded bank statement (the file itself is never stored) and **`BankTransaction`** is one of its rows. A transaction that a confirmed import of the household already holds gets the status `already_imported` and points at the original (`duplicate_of`), so overlapping statements add nothing twice. It is recognized by the bank's own id or, without one, by a fingerprint of the account mask, dates, amount, currency and its number among identical rows. Unique indexes also keep one transaction from becoming two bills. When a shared budget is deleted, each member's copy takes its confirmed imports, so a statement uploaded again adds nothing there either; descriptions, balances and the text of anything but spending are left out.
 
 An import goes `processing` → `pending` or `failed`, and a `pending` one is confirmed by the user. Until then any member can cancel it, which deletes its rows. A file is imported once per household: a repeated one is refused with 409 (`reason: file_already_imported`, `import_id`, `status`) unless its import was cancelled or failed.
 

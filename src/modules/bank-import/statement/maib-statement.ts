@@ -1,11 +1,23 @@
-import type {
-  PdfText,
-  PdfTextItem,
-  PdfTextPage,
-} from '../../../common/utils/pdf-text';
+import type { PdfText, PdfTextItem } from '../../../common/utils/pdf-text';
 import { BankCode } from '../../../types/bank-code.enum';
 import { BankStatementFormat } from '../../../types/bank-statement-format.enum';
-import { Currency } from '../../../types/currency.enum';
+import type { Currency } from '../../../types/currency.enum';
+import {
+  columnOf,
+  readTable,
+  tableStart,
+  toLines,
+  valueOf,
+} from './maib-table';
+import type { Column, Entry, Line } from './maib-table';
+import {
+  fromCents,
+  isDate,
+  toAmount,
+  toCents,
+  toCurrency,
+  toUnsigned,
+} from './maib-values';
 import type {
   ParsedOperation,
   ParsedStatement,
@@ -13,57 +25,12 @@ import type {
   StatementWarning,
 } from './parsed-statement';
 
-// The layout is described in test/fixtures/bank-statements/maib/README.md.
-
-const LINE_TOLERANCE_PT = 1;
-const EDGE_TOLERANCE_PT = 1.5;
-/** The page number is printed below it. */
-const FOOTER_Y = 50;
-
-type Column =
-  | 'operation_date'
-  | 'booking_date'
-  | 'description'
-  | 'original_amount'
-  | 'original_currency'
-  | StatementTotal
-  | 'balance';
-
-/** Text is aligned left, numbers right. */
-const COLUMNS: { column: Column; edge: 'left' | 'right'; x: number }[] = [
-  { column: 'operation_date', edge: 'left', x: 40 },
-  { column: 'booking_date', edge: 'left', x: 95 },
-  { column: 'description', edge: 'left', x: 150 },
-  { column: 'original_currency', edge: 'left', x: 305 },
-  { column: 'original_amount', edge: 'right', x: 300 },
-  { column: 'out', edge: 'right', x: 380 },
-  { column: 'in', edge: 'right', x: 435 },
-  { column: 'fee', edge: 'right', x: 485 },
-  { column: 'balance', edge: 'right', x: 555 },
-];
-
 /** Not "Sold final": maib subtracts the fee from it twice. */
 const TOTAL_LABELS: Record<StatementTotal, string> = {
   out: 'Total ieșiri:',
   in: 'Total intrări:',
   fee: 'Total comision:',
 };
-
-interface Line {
-  y: number;
-  /** Left to right. */
-  items: PdfTextItem[];
-  bold: boolean;
-}
-
-/** A line of the table that becomes an operation or a warning. */
-interface Entry {
-  page: number;
-  mask: string | null;
-  items: PdfTextItem[];
-  /** False for an unknown heading and on a page with unknown columns. */
-  readable: boolean;
-}
 
 export function isMaibStatement({ pages }: PdfText): boolean {
   const items = pages[0]?.items ?? [];
@@ -86,7 +53,7 @@ export function parseMaibStatement(text: PdfText): ParsedStatement | null {
 
   const operations: ParsedOperation[] = [];
   const unread: StatementWarning[] = [];
-  for (const entry of new TableReader().read(pages)) {
+  for (const entry of readTable(pages)) {
     const operation = entry.readable ? toOperation(entry, currency) : null;
     if (operation) operations.push(operation);
     else unread.push(toWarning(entry));
@@ -98,68 +65,6 @@ export function parseMaibStatement(text: PdfText): ParsedStatement | null {
     operations,
     warnings: [...unread, ...checkTotals(header, operations)],
   };
-}
-
-/** Walks the pages and collects the entries of the operations table. */
-class TableReader {
-  private readonly entries: Entry[] = [];
-  private mask: string | null = null;
-  /** Inside the block of operations the bank has not processed yet. */
-  private processing = false;
-  /** The row a wrapped description belongs to. */
-  private current: Entry | null = null;
-
-  read(pages: Line[][]): Entry[] {
-    for (const [index, lines] of pages.entries()) {
-      const start = tableStart(lines);
-      for (const line of lines.slice(start)) {
-        if (textOf(line).startsWith('Sfârșitul extrasului')) {
-          return this.entries;
-        }
-        if (isPageNumber(line)) continue;
-        if (line.bold) this.readHeading(line, index + 1, start > 0);
-        else this.readRow(line, index + 1, start > 0);
-      }
-    }
-    return this.entries;
-  }
-
-  private readHeading(line: Line, page: number, inTable: boolean): void {
-    const [title, number] = line.items;
-    this.current = null;
-    this.processing = title?.s.startsWith('Tranzacții în procesare') ?? false;
-    if (this.processing) return;
-    if (/^#(?:Cont|Cardul)$/.test(title?.s ?? '') && number) {
-      this.mask = number.s.slice(-4);
-      return;
-    }
-    // Without a table header above it, it may be a changed table header.
-    if (!inTable) return;
-    this.mask = null;
-    // Only the title: an account number and a name may follow it.
-    this.entries.push({
-      page,
-      mask: null,
-      items: line.items.slice(0, 1),
-      readable: false,
-    });
-  }
-
-  private readRow(line: Line, page: number, inTable: boolean): void {
-    if (this.processing) return;
-    if (this.current && isWrappedDescription(line)) {
-      this.current.items.push(...line.items);
-      return;
-    }
-    if (!inTable && !isDate(line.items[0]?.s)) return;
-    this.current = {
-      page,
-      mask: this.mask,
-      items: [...line.items],
-      readable: inTable,
-    };
-    this.entries.push(this.current);
-  }
 }
 
 /** Null when anything about the row is missing, unexpected or contradictory. */
@@ -229,12 +134,6 @@ function toCells(items: PdfTextItem[]): Map<Column, string> | null {
   return cells;
 }
 
-function columnOf({ x, w }: PdfTextItem): Column | undefined {
-  return COLUMNS.find((column) =>
-    isNear(column.edge === 'left' ? x : x + w, column.x, EDGE_TOLERANCE_PT),
-  )?.column;
-}
-
 function checkTotals(
   header: Line[],
   operations: ParsedOperation[],
@@ -265,83 +164,3 @@ function toWarning({ page, items }: Entry): StatementWarning {
     text: items.map(({ s }) => s).join(' '),
   };
 }
-
-/** The lines of a page, top to bottom. */
-function toLines(page: PdfTextPage, fonts: PdfText['fonts']): Line[] {
-  const lines: Line[] = [];
-  for (const item of [...page.items].sort((a, b) => b.y - a.y)) {
-    const line = lines.at(-1);
-    if (line && isNear(line.y, item.y, LINE_TOLERANCE_PT)) {
-      line.items.push(item);
-    } else {
-      lines.push({ y: item.y, items: [item], bold: false });
-    }
-  }
-  for (const line of lines) {
-    line.items.sort((a, b) => a.x - b.x);
-    line.bold = line.items.every(({ f }) => fonts[f]?.bold);
-  }
-  return lines;
-}
-
-/** Index of the first line below the table header; 0 without a header. */
-function tableStart(lines: Line[]): number {
-  return (
-    lines.findIndex((line) => line.bold && textOf(line) === 'tranzacție') + 1
-  );
-}
-
-/** The item right of a label in the statement header. */
-function valueOf(header: Line[], label: string): string | undefined {
-  for (const { items } of header) {
-    const index = items.findIndex(({ s }) => s === label);
-    if (index >= 0) return items[index + 1]?.s;
-  }
-  return undefined;
-}
-
-function isWrappedDescription({ items }: Line): boolean {
-  const [item, ...others] = items;
-  return (
-    item !== undefined &&
-    others.length === 0 &&
-    columnOf(item) === 'description'
-  );
-}
-
-function isPageNumber(line: Line): boolean {
-  return line.y < FOOTER_Y && /^\d+ din \d+$/.test(textOf(line));
-}
-
-function isDate(text: string | undefined): text is string {
-  if (!text || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
-  const date = new Date(`${text}T00:00:00Z`);
-  // An impossible day is invalid or rolls over to the next month.
-  return !isNaN(date.getTime()) && date.toISOString().startsWith(text);
-}
-
-function toCurrency(text: string | undefined): Currency | null {
-  return Object.values(Currency).find((code) => code === text) ?? null;
-}
-
-/** "-1 216.86" → "-1216.86" */
-function toAmount(text: string | undefined): string | null {
-  if (!text || !/^-?\d{1,3}(?: \d{3})*\.\d{2}$/.test(text)) return null;
-  return text.replaceAll(' ', '');
-}
-
-function toUnsigned(text: string | undefined): string | null {
-  return text?.startsWith('-') ? null : toAmount(text);
-}
-
-const toCents = (amount: string): bigint => BigInt(amount.replace('.', ''));
-
-function fromCents(cents: bigint): string {
-  const digits = cents.toString().padStart(3, '0');
-  return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
-}
-
-const textOf = ({ items }: Line): string => items.map(({ s }) => s).join(' ');
-
-const isNear = (a: number, b: number, tolerance: number): boolean =>
-  Math.abs(a - b) <= tolerance;

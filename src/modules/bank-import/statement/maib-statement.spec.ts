@@ -215,6 +215,25 @@ describe('parseMaibStatement: damaged statements', () => {
       },
     ],
     [
+      'a minus in a column without signs',
+      (text) => {
+        cell(text, SHOP, 380).s = '-2 510.03';
+      },
+    ],
+    [
+      'two charges',
+      (text) => {
+        text.pages[1]?.items.push({ ...cell(text, SHOP, 380) });
+      },
+    ],
+    [
+      'an unreadable fee',
+      (text) => {
+        const { y } = find(text, SHOP);
+        text.pages[1]?.items.push({ s: 'x', x: 480, y, w: 5, h: 8, f: 0 });
+      },
+    ],
+    [
       'no balance',
       (text) => {
         remove(text, cell(text, SHOP, 555));
@@ -314,6 +333,138 @@ describe('parseMaibStatement: damaged statements', () => {
       kind: 'unread_row',
       page: 2,
       text: '2026-12-10 2026-12-11 CENTRU RECOLTARE -500.00 MDL 500.00 9 497.34 BUCUR',
+    });
+  });
+
+  describe('section headings', () => {
+    /** The line of the first `title`, left to right. */
+    function heading(text: PdfText, title: string): PdfTextItem[] {
+      const { y } = find(text, title);
+      return (text.pages[0]?.items ?? [])
+        .filter((item) => item.y === y)
+        .sort((a, b) => a.x - b.x);
+    }
+    const regular = (text: PdfText): number =>
+      text.fonts.findIndex(({ bold }) => !bold);
+
+    it.each(['#Cont', '#Cardul'])('knows %s in any font', (title) => {
+      const text = load(DECEMBER);
+      for (const item of heading(text, title)) item.f = regular(text);
+      expect(parse(text)).toEqual(parse(load(DECEMBER)));
+    });
+
+    it('knows a heading printed as one run', () => {
+      const text = load(DECEMBER);
+      const [title, ...rest] = heading(text, '#Cont');
+      if (!title) throw new Error('no heading');
+      title.s = [title, ...rest].map(({ s }) => s).join(' ');
+      keep(text, (item) => !rest.includes(item));
+      expect(parse(text)).toEqual(parse(load(DECEMBER)));
+    });
+
+    it('does not take the name for a mask', () => {
+      const text = load(DECEMBER);
+      const [, number] = heading(text, '#Cont');
+      keep(text, (item) => item !== number);
+      const { operations, warnings } = parse(text);
+
+      expect(operations).toHaveLength(33);
+      expect(operations[0]?.account_mask).toBeNull();
+      expect(warnings).toEqual([
+        { kind: 'unread_row', page: 1, text: '#Cont' },
+      ]);
+    });
+
+    it('keeps a name printed without a number out', () => {
+      const text = load(DECEMBER);
+      const [title, ...rest] = heading(text, '#Cont');
+      if (!title) throw new Error('no heading');
+      title.s = '#Cont ION P.';
+      keep(text, (item) => !rest.includes(item));
+      expect(parse(text).warnings).toEqual([
+        { kind: 'unread_row', page: 1, text: '#Cont' },
+      ]);
+    });
+
+    it('keeps the number and the name of an unknown heading out', () => {
+      const text = load(DECEMBER);
+      const [title, ...rest] = heading(text, '#Cont');
+      if (!title) throw new Error('no heading');
+      title.s = '#Depozit 10000000001 ION P.';
+      title.f = regular(text);
+      keep(text, (item) => !rest.includes(item));
+      expect(parse(text).warnings).toEqual([
+        { kind: 'unread_row', page: 1, text: '#Depozit' },
+      ]);
+    });
+  });
+
+  it('reads a row printed in bold', () => {
+    const text = load(DECEMBER);
+    const { y } = find(text, SHOP);
+    const bold = text.fonts.findIndex((font) => font.bold);
+    for (const item of text.pages[1]?.items ?? []) {
+      if (item.y === y) item.f = bold;
+    }
+    expect(parse(text)).toEqual(parse(load(DECEMBER)));
+  });
+
+  it('knows the table header in any font', () => {
+    const text = load(DECEMBER);
+    for (const item of text.pages[1]?.items ?? []) {
+      if (item.y > 760) {
+        item.f = text.fonts.findIndex(({ bold }) => !bold);
+      }
+    }
+    expect(parse(text)).toEqual(parse(load(DECEMBER)));
+  });
+
+  describe('a page without its table header', () => {
+    /** Page 2 keeps the other header lines, now in a regular font. */
+    function headless(): PdfText {
+      const text = load(DECEMBER);
+      const page = text.pages[1];
+      if (!page) throw new Error('two pages expected');
+      page.items = page.items.filter(({ s }) => s !== 'tranzacție');
+      for (const item of page.items) {
+        if (item.y > 760) {
+          item.f = text.fonts.findIndex(({ bold }) => !bold);
+        }
+      }
+      return text;
+    }
+
+    it('leaves the last operation of the page before as it was', () => {
+      const whole = parse(load(DECEMBER)).operations;
+      const { operations } = parse(headless());
+      expect(operations).toEqual(whole.slice(0, operations.length));
+    });
+
+    it('reports a row whose date is damaged, with its wrapped line', () => {
+      const text = headless();
+      cell(text, 'CENTRU RECOLTARE', 40).s = '10 dec';
+      expect(parse(text).warnings).toContainEqual({
+        kind: 'unread_row',
+        page: 2,
+        text: '10 dec 2026-12-11 CENTRU RECOLTARE -500.00 MDL 500.00 9 497.34 BUCUR',
+      });
+    });
+
+    it('reports a description wrapped onto it', () => {
+      const text = headless();
+      text.pages[1]?.items.push({
+        s: 'TAIL',
+        x: 150,
+        y: 758,
+        w: 20,
+        h: 8,
+        f: text.fonts.findIndex(({ bold }) => !bold),
+      });
+      expect(parse(text).warnings).toContainEqual({
+        kind: 'unread_row',
+        page: 2,
+        text: 'TAIL',
+      });
     });
   });
 

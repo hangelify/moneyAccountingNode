@@ -38,6 +38,11 @@ const PDF_READERS: StatementReader[] = [
  * Recognizes the bank by the content of the file and reads its operations.
  * Look at the warnings: rows that were not read are only there. Throws
  * StatementReadError when the file gives nothing at all.
+ *
+ * Do not call it from a request with an uploaded file as is: the limits are
+ * checked page by page, so one crafted page can block the process for
+ * seconds and take gigabytes. Run it in a worker with a timeout and a memory
+ * limit.
  */
 export async function readStatement(
   file: Uint8Array,

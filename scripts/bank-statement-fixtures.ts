@@ -1,12 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
+import { extractPdfText } from '../src/common/utils/pdf-text';
 import {
   anonymize,
   findLeaks,
   findSecrets,
 } from './bank-statement-fixtures/anonymize';
 import type { Secrets } from './bank-statement-fixtures/anonymize';
-import { extractPdf, periodOf } from './bank-statement-fixtures/extract';
+import { periodOf } from './bank-statement-fixtures/extract';
 import { compareRoundTrip, renderPdf } from './bank-statement-fixtures/render';
 import type { StatementFixture } from './bank-statement-fixtures/types';
 
@@ -26,7 +27,7 @@ async function main(): Promise<void> {
     );
     process.exit(2);
   }
-  const { fonts, pages } = await extractPdf(
+  const { fonts, pages } = await extractPdfText(
     new Uint8Array(readFileSync(pdfPath)),
   );
   const items = pages.reduce((n, p) => n + p.items.length, 0);
@@ -51,7 +52,7 @@ async function main(): Promise<void> {
     pages: clean,
   };
   const pdf = await renderPdf(fixture, FONTS_DIR);
-  const reread = await extractPdf(pdf);
+  const reread = await extractPdfText(pdf);
   const drift = compareRoundTrip(clean, reread.pages, ROUND_TRIP_TOLERANCE_PT);
   if (drift.length > 0) fail(drift);
 

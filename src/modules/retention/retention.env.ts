@@ -8,6 +8,10 @@ export interface RetentionConfig {
   sessionDays: number;
   /** AI prompts and answers are nulled this long after the request. */
   aiAuditRawDays: number;
+  /** Bank imports nobody confirmed are cancelled this long after the upload. */
+  unconfirmedImportDays: number;
+  /** Personal data of bank transactions is cleared this long after confirming. */
+  bankTextDays: number;
 }
 
 function readDays(name: string, fallback: number): number {
@@ -27,5 +31,10 @@ export function readRetentionConfig(): RetentionConfig {
     refreshTokenDays: readDays('REFRESH_TOKEN_RETENTION_DAYS', 7),
     sessionDays: readDays('SESSION_RETENTION_DAYS', 30),
     aiAuditRawDays: readDays('AI_AUDIT_RAW_RETENTION_DAYS', 30),
+    unconfirmedImportDays: readDays(
+      'UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS',
+      7,
+    ),
+    bankTextDays: readDays('BANK_TRANSACTION_RAW_RETENTION_DAYS', 30),
   };
 }

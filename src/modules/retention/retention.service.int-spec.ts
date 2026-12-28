@@ -45,7 +45,13 @@ describe('RetentionService (PostgreSQL)', () => {
     orm = mod.get(MikroORM);
     svc = new RetentionService(
       orm.em,
-      { refreshTokenDays: 7, sessionDays: 30, aiAuditRawDays: 30 },
+      {
+        refreshTokenDays: 7,
+        sessionDays: 30,
+        aiAuditRawDays: 30,
+        unconfirmedImportDays: 7,
+        bankTextDays: 30,
+      },
       2,
     );
 

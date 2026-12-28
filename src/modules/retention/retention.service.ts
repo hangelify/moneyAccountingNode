@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { EntityManager } from '@mikro-orm/core';
 import { Cron } from '@nestjs/schedule';
+import { uuids } from '../../common/utils/uuid-array';
+import { clearedBankText } from '../bank-import';
 import { RETENTION_CONFIG } from './retention.env';
 import type { RetentionConfig } from './retention.env';
 import { runExclusive } from './retention-lock';
@@ -35,11 +37,48 @@ const SCRUB_AI_AUDIT = `
   UPDATE ai_requests SET prompt = NULL, final_output = NULL, updated_at = NOW()
    WHERE id IN (SELECT id FROM batch)`;
 
+// The states and the result are those of BankImportService.cancel. An import
+// that is being saved, cancelled or confirmed is left to the next run.
+const CANCEL_ABANDONED_IMPORTS = `
+  WITH batch AS (
+    SELECT id FROM bank_imports
+     WHERE status IN ('processing', 'pending') AND created_at < ?
+     LIMIT ?
+     FOR UPDATE SKIP LOCKED
+  )
+  UPDATE bank_imports SET status = 'cancelled'
+   WHERE id IN (SELECT id FROM batch)
+  RETURNING id`;
+
+const DELETE_IMPORT_ROWS = `
+  DELETE FROM bank_transactions WHERE import_id = ANY(?::uuid[])`;
+
+const cleared = clearedBankText('t');
+
+// Rows already cleared are not distinct, so no night rewrites them. The lock
+// leaves the foreign keys to a row usable; a row in use waits for the next run.
+const SCRUB_BANK_TEXT = `
+  WITH batch AS (
+    SELECT t.id FROM bank_transactions t
+      JOIN bank_imports i ON i.id = t.import_id
+     WHERE i.status = 'confirmed' AND i.confirmed_at < ?
+       AND (t.raw_merchant, t.raw_description, t.balance_after) IS DISTINCT FROM
+           (${cleared.raw_merchant}, ${cleared.raw_description}, ${cleared.balance_after})
+     LIMIT ?
+     FOR NO KEY UPDATE OF t SKIP LOCKED
+  )
+  UPDATE bank_transactions t
+     SET raw_merchant = ${cleared.raw_merchant},
+         raw_description = ${cleared.raw_description},
+         balance_after = ${cleared.balance_after}
+   WHERE t.id IN (SELECT id FROM batch)`;
+
 /**
  * Daily data retention: deletes expired auth rows and nulls the raw prompts
- * and answers of old AI requests (their metadata and cost are kept). Each
- * batch runs under an advisory lock, so with several app instances only one
- * does the work.
+ * and answers of old AI requests (their metadata and cost are kept), and
+ * cancels bank imports nobody confirmed and clears the personal data of the
+ * confirmed ones (the transactions are kept). Each batch runs under an
+ * advisory lock, so with several app instances only one does the work.
  */
 @Injectable()
 export class RetentionService {
@@ -59,12 +98,20 @@ export class RetentionService {
     );
     await this.report('expired session(s)', () => this.purgeSessions(now));
     await this.report('AI request payload(s)', () => this.scrubAiAudit(now));
+    await this.report('abandoned bank import(s)', () =>
+      this.cancelAbandonedImports(now),
+    );
+    await this.report('bank transaction text(s)', () =>
+      this.scrubBankText(now),
+    );
   }
 
   /** Deletes refresh tokens that expired more than the retention period ago. */
   purgeRefreshTokens(now = new Date()): Promise<number> {
     const cutoff = this.cutoff(now, this.config.refreshTokenDays);
-    return this.inBatches('refresh-tokens', PURGE_REFRESH_TOKENS, [cutoff]);
+    return this.inBatches('refresh-tokens', (tx) =>
+      this.runBatch(tx, PURGE_REFRESH_TOKENS, [cutoff]),
+    );
   }
 
   /**
@@ -73,13 +120,57 @@ export class RetentionService {
    */
   purgeSessions(now = new Date()): Promise<number> {
     const cutoff = this.cutoff(now, this.config.sessionDays);
-    return this.inBatches('sessions', PURGE_SESSIONS, [cutoff, cutoff]);
+    return this.inBatches('sessions', (tx) =>
+      this.runBatch(tx, PURGE_SESSIONS, [cutoff, cutoff]),
+    );
   }
 
   /** Nulls prompts and answers of AI requests older than the retention period. */
   scrubAiAudit(now = new Date()): Promise<number> {
     const cutoff = this.cutoff(now, this.config.aiAuditRawDays);
-    return this.inBatches('ai-audit', SCRUB_AI_AUDIT, [cutoff]);
+    return this.inBatches('ai-audit', (tx) =>
+      this.runBatch(tx, SCRUB_AI_AUDIT, [cutoff]),
+    );
+  }
+
+  /**
+   * Cancels bank imports nobody confirmed within the retention period and
+   * deletes their rows; returns the number of imports.
+   */
+  cancelAbandonedImports(now = new Date()): Promise<number> {
+    const cutoff = this.cutoff(now, this.config.unconfirmedImportDays);
+    return this.inBatches('bank-imports', async (tx) => {
+      const cancelled = (await tx
+        .getConnection()
+        .execute(
+          CANCEL_ABANDONED_IMPORTS,
+          [cutoff, this.batchSize],
+          'all',
+          tx.getTransactionContext(),
+        )) as { id: string }[];
+      // A statement of its own: one statement would miss the rows an upload
+      // committed between its snapshot and the lock on the import.
+      await tx
+        .getConnection()
+        .execute(
+          DELETE_IMPORT_ROWS,
+          [uuids(cancelled.map(({ id }) => id))],
+          'run',
+          tx.getTransactionContext(),
+        );
+      return cancelled.length;
+    });
+  }
+
+  /**
+   * Clears the personal data of bank transactions whose import was confirmed
+   * longer than the retention period ago; returns the number of rows.
+   */
+  scrubBankText(now = new Date()): Promise<number> {
+    const cutoff = this.cutoff(now, this.config.bankTextDays);
+    return this.inBatches('bank-text', (tx) =>
+      this.runBatch(tx, SCRUB_BANK_TEXT, [cutoff]),
+    );
   }
 
   private cutoff(now: Date, days: number): Date {
@@ -90,26 +181,32 @@ export class RetentionService {
   // take the lock ends the run, as another instance is doing the work.
   private async inBatches(
     name: string,
-    sql: string,
-    params: unknown[],
+    work: (tx: EntityManager) => Promise<number>,
   ): Promise<number> {
     let total = 0;
     for (;;) {
-      const batch = await runExclusive(this.em, name, async (tx) => {
-        const res = (await tx
-          .getConnection()
-          .execute(
-            sql,
-            [...params, this.batchSize],
-            'run',
-            tx.getTransactionContext(),
-          )) as { affectedRows: number };
-        return res.affectedRows;
-      });
+      const batch = await runExclusive(this.em, name, work);
       if (!batch.ran) return total;
       total += batch.result;
       if (batch.result < this.batchSize) return total;
     }
+  }
+
+  /** A batch of one statement, whose last parameter is the batch size. */
+  private async runBatch(
+    tx: EntityManager,
+    sql: string,
+    params: unknown[],
+  ): Promise<number> {
+    const res = (await tx
+      .getConnection()
+      .execute(
+        sql,
+        [...params, this.batchSize],
+        'run',
+        tx.getTransactionContext(),
+      )) as { affectedRows: number };
+    return res.affectedRows;
   }
 
   private async report(what: string, job: () => Promise<number>) {

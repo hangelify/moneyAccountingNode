@@ -174,7 +174,10 @@ export class BankTransaction extends BaseEntity {
   })
   fee?: string | null;
 
-  /** Account balance after the transaction; shows gaps between statements. */
+  /**
+   * Account balance after the transaction; shows gaps between statements.
+   * RetentionService clears it some time after the import is confirmed.
+   */
   @Property({
     type: 'decimal',
     runtimeType: 'string',
@@ -184,11 +187,17 @@ export class BankTransaction extends BaseEntity {
   })
   balance_after?: string | null;
 
-  /** As printed by the bank; may name a person. */
+  /**
+   * As printed by the bank; may name a person, so RetentionService empties it
+   * for anything but an expense some time after the import is confirmed.
+   */
   @Property({ type: 'text', nullable: false })
   raw_merchant!: string;
 
-  /** As printed by the bank; may name a person, so it can be cleared. */
+  /**
+   * As printed by the bank; may name a person, so RetentionService clears it
+   * some time after the import is confirmed.
+   */
   @Property({ type: 'text', nullable: true })
   raw_description?: string | null;
 

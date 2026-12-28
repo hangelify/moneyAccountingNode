@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/core';
 import type { Currency } from '../../types/currency.enum';
+import { clearedBankText } from '../bank-import';
 import { COPIED_COLUMNS, type CopiedTable } from './household-copy-columns';
 
 /** Tables whose old id → new id map other tables join through. */
@@ -187,11 +188,8 @@ const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
       // so the transaction could never be brought back.
       status: `case when s.status in ('created', 'linked') and b.new_id is null
         then 'skipped_by_user' else s.status end`,
-      // Personal data the copy has no use for: the bank's text of anything
-      // but spending may name a person.
-      raw_merchant: `case when s.type = 'expense' then s.raw_merchant else '' end`,
-      raw_description: 'null',
-      balance_after: 'null',
+      // Personal data the copy has no use for.
+      ...clearedBankText('s'),
     },
   },
 };

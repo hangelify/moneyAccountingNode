@@ -89,8 +89,14 @@ const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
     remap: {
       id: 'm.new_id',
       household_id: '@new',
+      // All or nothing (markets_category_check): a category added after the
+      // maps were built is in no copy.
       category_id: 'c.new_id',
-      sub_category_id: 'sc.new_id',
+      sub_category_id: 'case when c.new_id is not null then sc.new_id end',
+      category_source:
+        'case when c.new_id is not null then s.category_source end',
+      category_set_at:
+        'case when c.new_id is not null then s.category_set_at end',
     },
   },
   market_names: {

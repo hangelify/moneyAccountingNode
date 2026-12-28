@@ -686,6 +686,48 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     expect(await rulesIn(s.h)).toEqual(source);
   });
 
+  it('drops the category of a market that came after the maps (HAN-73)', async () => {
+    const s = await seedRichHousehold();
+    const linella = randomUUID();
+    await sql(
+      `insert into markets (id, household_id, name) values (?, ?, 'Linella')`,
+      [linella, s.h],
+    );
+
+    const c = await orm.em.fork().transactional(async (tx) => {
+      const maps = await buildCopyMaps(tx, {
+        id: s.h,
+        name: 'Shared',
+        currency: Currency.EUR,
+      });
+      const late = await category(s.h, 'Late');
+      await sql(
+        `update markets set category_id = ?, category_source = 'user',
+                            category_set_at = now() where id = ?`,
+        [late, linella],
+      );
+      return copyHouseholdForMember(tx, maps, {
+        user_id: s.b,
+        display_name: 'Mine',
+      });
+    });
+
+    expect(
+      await sql(
+        `select category_id, sub_category_id, category_source, category_set_at
+           from markets where household_id = ? and name = 'Linella'`,
+        [c],
+      ),
+    ).toEqual([
+      {
+        category_id: null,
+        sub_category_id: null,
+        category_source: null,
+        category_set_at: null,
+      },
+    ]);
+  });
+
   it('copies limits and marks of groups', async () => {
     const s = await seedRichHousehold();
 

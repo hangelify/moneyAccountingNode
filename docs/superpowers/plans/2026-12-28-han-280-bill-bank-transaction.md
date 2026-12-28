@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Source: the bill's own operations, else those of its live (`deleted_at is null`) duplicates with `source = 'bank'`; status `created` or `linked` only.
+- Source: the bill's own operations, else those of its live (`deleted_at is null`) duplicates of any `source`; status `created` or `linked` only. Never the other way: a duplicate gets nothing from its original.
 - Order: own first, then the statement of the requested household, then the earliest `operation_date`, then `row_index`, then `id`.
 - `account_mask` is null when the operation's household is not the requested one. `raw_merchant` is null then too, and for every type but `expense`.
 - `raw_description`, `balance_after`, `fingerprint` and `bank_tx_id` are never selected.
@@ -20,7 +20,6 @@
 - The field is absent (not null) in the drafts list and in every bills list.
 - No migration, no entity change, no new endpoint. The `bill` module does not import `bank-import`.
 - No `eslint-disable`, `@ts-ignore`, `as any`; no change to lint, arch, jscpd, knip or tsconfig settings or baselines.
-- The spec's «Открытые вопросы» are not for the implementer to decide: build the behaviour above.
 - Commits carry the configured git identity and no mention of Claude or AI, no `Co-Authored-By`. Do not push.
 
 ## Test Environment
@@ -89,12 +88,11 @@ export async function readBillBankTransaction(
 | `reads the operation of a bank bill` | `toEqual({ operation_date: '2026-06-05', booking_date: '2026-06-07', account_mask: '1234', amount: '-55.69', currency: 'MDL', original_amount: '-2.80', original_currency: 'EUR', raw_merchant: 'LINELLA 222' })`: exact, so no other column leaks |
 | `reads a %s bill with a linked operation` (`photo`, `manual`, `bank`) | status `linked`, the object is returned |
 | `keeps missing values null` | row without booking date, mask and original amount: these four fields are `null` |
-| `shows a duplicate bank bill's operation on both bills` | the photo and its duplicate return equal objects |
+| `shows the operation of a %s duplicate on both bills` (`bank`, `photo`, `manual`) | the original and its duplicate return equal, non-null objects |
 | `answers null without an operation` | `null`, while another bill of the household has one |
 | `ignores a %s row` (`new`, `already_imported`, `skipped`, `skipped_by_user`) | `null` |
 | `ignores a deleted duplicate` | duplicate with `deleted_at`: `null` on the photo |
-| `ignores a duplicate that is not a bank bill` | duplicate with `source: 'photo'` and a `linked` row: `null` on the original |
-| `gives a duplicate nothing from its original` | photo is the duplicate, the bank bill the original: `null` on the photo |
+| `gives a duplicate nothing from its original` | photo is the duplicate, the bank bill with the row the original: `null` on the photo, the object on the bank bill |
 | `hides the account and the text from another budget` | bill in `b`, statement in `a`: `account_mask` and `raw_merchant` `null`, the other six fields as in the first test |
 | `hides them on the original of a moved bank bill too` | photo and its duplicate in `b`, statement in `a`: the same object as above on the photo |
 | `gives the text of a %s row` (each `BankTransactionType`) | `'LINELLA 222'` for `expense`, `null` for the other four; `account_mask` is `'1234'` for all |
@@ -125,7 +123,7 @@ with source as (
   union all
   select b.id, 1 from bills b
    where b.duplicate_of_id = ? and b.status = 'duplicate'
-     and b.source = 'bank' and b.deleted_at is null
+     and b.deleted_at is null
 )
 select t.operation_date::text as operation_date,
        t.booking_date::text as booking_date,
@@ -143,7 +141,7 @@ select t.operation_date::text as operation_date,
  limit 1
 ```
 
-Parameters: bill, bill, household, household, household. Return `rows[0] ?? null`. Comment why duplicates are read (HAN-75 leaves the operation on the bank bill) and why the hiding is in SQL.
+Parameters: bill, bill, household, household, household. Return `rows[0] ?? null`. Comment why duplicates are read (the operation stays on the bill it was linked to, HAN-75) and why the hiding is in SQL.
 
 - [ ] **Step 7: Run the command of step 4 again.** Expected: PASS.
 
@@ -192,7 +190,7 @@ All places that build or return a `BillDetailResponseDto`:
 Run: `E2E bill-bank-transaction`
 Expected: the new spec FAILS, `bank_transaction` is undefined. `the lists have no such field` and the 404 test already pass: they guard the next step.
 
-- [ ] **Step 4: Add the DTO field** after `duplicate_of`: `@ApiPropertyOptional`, `type: BillBankTransactionDto`, `nullable: true`. The description says: the bank statement row behind the bill, its own or that of a bank bill marked as its duplicate; null when there is none; set on get, create, confirm, update, mark and unmark of one bill; absent in lists.
+- [ ] **Step 4: Add the DTO field** after `duplicate_of`: `@ApiPropertyOptional`, `type: BillBankTransactionDto`, `nullable: true`. The description says: the bank statement row behind the bill, its own or that of a bill marked as its duplicate; null when there is none; set on get, create, confirm, update, mark and unmark of one bill; absent in lists.
 
 - [ ] **Step 5: Add the field in the four methods,** in the returned object after `duplicateInfo`, so it runs once the write has committed:
 
@@ -206,7 +204,7 @@ bank_transaction: await readBillBankTransaction(
 
 Leave `toDetailDto` alone. In `bill-crud.service.spec.ts` give `mockExecute` a default of `mockResolvedValue([])`: it now returns undefined, and the reader takes the first row.
 
-- [ ] **Step 6: Document.** In `README.md`, to the paragraph on **`BankImport`** and **`BankTransaction`**, add: a single-bill response shows the row behind the bill as `bank_transaction`, also on a bill whose bank copy is marked as its duplicate; another household sees no account mask or bank text, and the bank text is shown only for expenses.
+- [ ] **Step 6: Document.** In `README.md`, to the paragraph on **`BankImport`** and **`BankTransaction`**, add: a single-bill response shows the row behind the bill as `bank_transaction`, also when the row belongs to a bill marked as its duplicate; another household sees no account mask or bank text, and the bank text is shown only for expenses.
 
 - [ ] **Step 7: Run the tests**
 

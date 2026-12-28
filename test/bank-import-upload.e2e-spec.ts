@@ -31,7 +31,7 @@ async function foreignPdf(): Promise<Buffer> {
   return Buffer.from(await doc.save());
 }
 
-// Real files, read by the real worker (HAN-78).
+// Real files, read in a real process (HAN-78).
 describe('Bank statement upload (e2e)', () => {
   let app: NestExpressApplication;
   let imports: BankImportsClient;

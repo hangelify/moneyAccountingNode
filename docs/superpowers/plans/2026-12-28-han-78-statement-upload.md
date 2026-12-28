@@ -4,16 +4,17 @@
 
 **Goal:** A member uploads a maib PDF and gets its preview in the same answer; a hostile PDF cannot stop the server.
 
-**Architecture:** `POST` creates a `processing` import, reads the file in a limited worker thread, saves rows and warnings in one transaction and answers with the preview that `GET …/preview` also gives. Worker limits are a generic helper in `src/common`; grouping and sums are a pure function. The lifecycle stays in `BankImportService`.
+**Architecture:** `POST` creates a `processing` import, reads the file in a limited child process, saves rows and warnings in one transaction and answers with the preview that `GET …/preview` also gives. Process limits are a generic helper in `src/common`; grouping and sums are a pure function. The lifecycle stays in `BankImportService`.
 
-**Tech Stack:** NestJS 12, MikroORM 7, PostgreSQL 16, `node:worker_threads`, pdfjs-dist, Jest.
+**Tech Stack:** NestJS 12, MikroORM 7, PostgreSQL 16, `node:child_process`, pdfjs-dist, Jest.
 
 **Spec:** `docs/superpowers/specs/2026-12-28-han-78-statement-upload-design.md`
 
 ## Global Constraints
 
 - One PDF in the field `file`, at most 5 MB (`MAX_STATEMENT_BYTES`), maib only. 10 uploads a minute (`@Throttle`), never `UserThrottlerGuard`.
-- Worker: 10 000 ms, 256 MB of heap, 600 MB of process growth checked every 50 ms, 1 parse at a time.
+- Child process: 10 000 ms, 256 MB of heap, 600 MB of its own memory checked every 50 ms, no environment, no output, 1 parse at a time.
+- Text: a description of at most 500 characters, 500 000 characters in a file.
 - Statuses and `reason` values are those of the spec's table. No outcome of a request leaves an import in `processing`.
 - `GET :id` keeps its shape apart from a nullable `bank`; warnings are only in the preview.
 - `candidate_bill` is always null; `linked` and `maybe_linked` are always empty.
@@ -78,24 +79,28 @@ When finished: `docker stop han78_postgres`, and no other container.
 
 ---
 
-### Task 2: Read a statement in a limited worker
+### Task 2: Read a statement in a limited process
 
 **Files:**
-- Create: `src/common/utils/limited-worker.ts`, `src/modules/bank-import/statement/statement.worker.ts`, `src/modules/bank-import/statement/statement-parser.ts`
+- Create: `src/common/utils/limited-process.ts`, `src/common/utils/limited-process-child.ts`, `src/modules/bank-import/statement/statement.child.ts`, `src/modules/bank-import/statement/statement-parser.ts`
 - Modify: `src/modules/bank-import/statement/read-statement.ts`
-- Test: `src/common/utils/limited-worker.spec.ts`, `src/modules/bank-import/statement/statement-parser.spec.ts`, `src/modules/bank-import/statement/read-statement.spec.ts`
+- Test: `src/common/utils/limited-process.spec.ts`, `src/modules/bank-import/statement/statement-parser.spec.ts`, `src/modules/bank-import/statement/read-statement.spec.ts`
 
 **Interfaces:**
 - Produces:
 
 ```ts
-// limited-worker.ts
-export interface WorkerLimits { timeoutMs: number; heapMb: number; growthMb: number }
-export class WorkerLimitError extends Error { constructor(readonly limit: 'time' | 'memory') }
-/** The first message of the script. Settles once the thread has stopped. */
-export function runInWorker<T>(script: string | URL, workerData: unknown, limits: WorkerLimits): Promise<T>
+// limited-process.ts
+export interface ProcessLimits { timeoutMs: number; heapMb: number; memoryMb: number }
+export class ProcessLimitError extends Error { constructor(readonly limit: 'time' | 'memory') }
+export class ProcessCrashError extends Error { constructor(readonly code: string) }
+/** The first message of the script. Settles once the process has ended. */
+export function runInProcess<T>(script: string, input: unknown, limits: ProcessLimits): Promise<T>
 
-// statement.worker.ts
+// limited-process-child.ts: the script's side
+export function answerParent(answer: (input: unknown) => Promise<unknown>): void
+
+// statement.child.ts
 export type StatementReply =
   | { ok: true; statement: ParsedStatement }
   | { ok: false; code: StatementReadError['code']; bank: BankCode | null; message: string };
@@ -111,25 +116,26 @@ export class StatementParser {
 readonly bank: BankCode | null; // set when the bank was recognized
 ```
 
-- [ ] **Step 1: Write the failing helper tests.** Scripts are `new URL('data:text/javascript,' + encodeURIComponent(code))`; limits 5 000 ms, 64 MB, 200 MB unless given. All of these were tried under jest on Node 24 and behave as listed:
+- [ ] **Step 1: Write the failing helper tests.** Scripts are `.cjs` files in a temporary directory; limits 10 000 ms, 128 MB, 400 MB unless given:
 
 | Test | Script | Assertion |
 |---|---|---|
-| `returns the first message` | posts `workerData * 2` via `import { parentPort, workerData } from 'node:worker_threads'` | `42` for `21` |
-| `stops a thread that keeps running after its message` | posts, then `setInterval(() => {}, 1e3)` | resolves in under 2 s |
-| `stops an endless loop` | `for(;;);`, 300 ms | `WorkerLimitError`, `limit: 'time'` |
-| `stops a full heap` | `const a=[];for(;;)a.push(new Array(1000).fill(Math.random()))` | `limit: 'memory'` |
-| `stops growing buffers` | `const a=[];for(;;)a.push(new Uint8Array(1e6).fill(1))` | `limit: 'memory'` |
-| `passes on an error` | `throw new Error('boom')` | rejects with `boom`, not a `WorkerLimitError` |
-| `rejects an exit without a message` | `process.exit(3)` | rejects, not a `WorkerLimitError` |
-| `runs again after a stopped thread` | the loop, then the first script | `42` |
+| `returns the answer` | sends `input * 2` | `42` for `21` |
+| `passes bytes on` | sends the type and length of its input | a `Uint8Array` |
+| `stops a process that keeps running after its answer` | sends its pid, then `setInterval` | the pid is gone when the promise settles |
+| `gives it nothing of our environment, flags or output` | sends `process.env`, `process.execArgv` and what its output is | empty, the heap flag only, `/dev/null` |
+| `stops an endless loop` | `for(;;);`, 500 ms | `ProcessLimitError`, `limit: 'time'` |
+| `takes for a memory limit` | small objects, one large array, buffers, SIGKILL from outside | `limit: 'memory'` |
+| `reports a crash without its text` | a thrown error, `process.exit(3)`, SIGSEGV | `ProcessCrashError` without the error's text |
+| `runs again after a stopped process` | the loop, then the first script | `42` |
+| `a … child dies with its parent` | busy or waiting, its parent killed | the pid is gone |
 
-- [ ] **Step 2: Write the failing parser tests.** Both fixture PDFs: `parse(file)` equals `await readStatement(file)`, with 420 and 33 operations. `new Uint8Array([1, 2, 3])`: `StatementReadError`, `unsupported_file`, `bank: null`. With `runInWorker` mocked (`jest.mock`, the real one by default) to reject once with `new WorkerLimitError('time')`, then `('memory')`: `StatementReadError`, `unsupported_file`, `bank: null`; with `new Error('x')`: the same error comes out. In `read-statement.spec.ts`: the maib file without its table has `bank: 'maib'`, the foreign PDF `bank: null`.
-- [ ] **Step 3: Run them.** `npm test -- limited-worker statement`. Expected: FAIL, the modules do not exist.
-- [ ] **Step 4: Implement the helper.** `resourceLimits: { maxOldGenerationSizeMb: heapMb }`; `ERR_WORKER_OUT_OF_MEMORY` is the memory limit. Growth is `process.memoryUsage.rss()` minus its value before the start, in a 50 ms interval: comment that the heap limit does not count buffers. Keep the first outcome (message, error, limit), call `terminate()`, and settle in `exit`; clear both timers there. For a script path ending in `.ts` pass `execArgv: ['-r', 'ts-node/register/transpile-only']`, otherwise `[]`.
-- [ ] **Step 5: Implement the worker and the parser.** The worker calls `readStatement(workerData)` and posts a `StatementReply`; an error that is not a `StatementReadError` is rethrown. The parser starts ``join(__dirname, `statement.worker${extname(__filename)}`)``. It imports `StatementReply` from the worker file as a type: that is also what tells knip the file is used. Give each entry of `PDF_READERS` its `bank`, and replace the warning in the comment of `readStatement` with a pointer to `StatementParser`.
+- [ ] **Step 2: Write the failing parser tests.** Both fixture PDFs: `parse(file)` equals `await readStatement(file)`, with 420 and 33 operations. `new Uint8Array([1, 2, 3])`: `StatementReadError`, `unsupported_file`, `bank: null`. With `runInProcess` mocked (`jest.mock`, the real one by default) to reject once with `new ProcessLimitError('time')`, then `('memory')`: `StatementReadError`, `unsupported_file`, `bank: null`; with `new Error('x')`: the same error comes out. In `read-statement.spec.ts`: the maib file without its table has `bank: 'maib'`, the foreign PDF `bank: null`.
+- [ ] **Step 3: Run them.** `npm test -- limited-process statement`. Expected: FAIL, the modules do not exist.
+- [ ] **Step 4: Implement the helper.** `fork` with `serialization: 'advanced'`, `env: {}`, ignored output and only our own `execArgv` (`--max-old-space-size`, and `-r ts-node/register/transpile-only` for a `.ts` script). Memory is `VmRSS` of `/proc/<pid>/status` in a 50 ms interval; without `/proc` only the heap and the time are limited. Keep the first outcome (message, error, limit), send SIGKILL, and settle in `exit`; clear both timers there. An end by SIGABRT (V8 with a full heap) or SIGKILL (the kernel) without an answer is the memory limit, any other a `ProcessCrashError`. The parent raises the child's `oom_score_adj`. The child ends itself when its parent is gone: a watchdog thread sees it even while the main one is busy.
+- [ ] **Step 5: Implement the script and the parser.** The script calls `readStatement` through `answerParent` and answers with a `StatementReply`; an error that is not a `StatementReadError` is rethrown. The parser starts ``join(__dirname, `statement.child${extname(__filename)}`)``. It imports `StatementReply` from the script as a type: that is also what tells knip the file is used. Give each entry of `PDF_READERS` its `bank`, and replace the warning in the comment of `readStatement` with a pointer to `StatementParser`.
 - [ ] **Step 6: Run the command of step 3 again.** Expected: PASS, and jest exits by itself.
-- [ ] **Step 7: Check the compiled worker** under Node 24:
+- [ ] **Step 7: Check the compiled script** under Node 24:
 
 ```bash
 npm run build && node -e "
@@ -139,7 +145,7 @@ new StatementParser().parse(require('fs').readFileSync('test/fixtures/bank-state
 ```
 
 Expected: `420`. Then `npm run arch && npm run knip`: clean.
-- [ ] **Step 8: Commit** `feat(bank-import): read statements in a limited worker (HAN-78)`
+- [ ] **Step 8: Commit** `feat(bank-import): read statements in a limited process (HAN-78)`
 
 ---
 
@@ -315,13 +321,13 @@ upload(args: { householdId: string; userId: string; file: Buffer }): Promise<Ban
 | Test | Fake parser | Assertion |
 |---|---|---|
 | `saves rows and warnings` | two operations, one warning | rows with `row_index` 0 and 1, `type`, `status`, `fingerprint`, the bank, the warning |
-| `fails the import when the worker dies` | rejects with `Error('P2P IVAN')` | 500; `failed`, `internal_error`, null bank, 0 rows; neither the body nor any `Logger` call contains `IVAN` |
+| `fails the import when the reading process dies` | rejects with `Error('P2P IVAN')` | 500; `failed`, `internal_error`, null bank, 0 rows; neither the body nor any `Logger` call contains `IVAN` |
 | `fails it when the rows cannot be saved` | an operation with `amount: '0.00'` and `raw_merchant: 'P2P IVAN'` | the same, and `warnings` is `[]` |
 | `keeps the bank of a statement it could not parse` | `StatementReadError` `parse_failed`, `maib` | 422 `{ statusCode: 422, message, reason: 'parse_failed', import_id }`; `failed`, `maib` |
 | `drops the result of a cancelled import` | cancels the import, then returns operations and a warning | 409 `not_pending`; `cancelled`, 0 rows, `[]` |
 | `reads one file at a time` | waits for a signal | the second upload is 503 `reason: 'busy'` and creates no import; after the first ends, whether read or failed, a third works |
 
-- [ ] **Step 2: Write the failing e2e tests** with the real worker and `.attach('file', …)`; `resetThrottling` before each. `JUNE` is the PDF of June to November.
+- [ ] **Step 2: Write the failing e2e tests** with the real process and `.attach('file', …)`; `resetThrottling` before each. `JUNE` is the PDF of June to November.
 
 | Test | Assertion |
 |---|---|

@@ -33,7 +33,7 @@ interface Upload {
 @Injectable()
 export class BankImportUploadService {
   private readonly log = new Logger(BankImportUploadService.name);
-  /** Whether a file is being read: StatementParser takes one at a time. */
+  /** Whether a file is being read: each takes a process and up to 600 MB. */
   private busy = false;
 
   constructor(

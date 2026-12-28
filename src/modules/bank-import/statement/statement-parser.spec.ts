@@ -1,16 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PDFDocument, PDFName } from 'pdf-lib';
-import * as limitedWorker from '../../../common/utils/limited-worker';
+import * as limitedProcess from '../../../common/utils/limited-process';
 import { BankImportErrorCode } from '../../../types/bank-import-error.enum';
 import { readStatement, StatementReadError } from './read-statement';
 import { StatementParser } from './statement-parser';
 
-jest.mock('../../../common/utils/limited-worker', () => {
-  const actual = jest.requireActual<typeof limitedWorker>(
-    '../../../common/utils/limited-worker',
+jest.mock('../../../common/utils/limited-process', () => {
+  const actual = jest.requireActual<typeof limitedProcess>(
+    '../../../common/utils/limited-process',
   );
-  return { ...actual, runInWorker: jest.fn(actual.runInWorker) };
+  return { ...actual, runInProcess: jest.fn(actual.runInProcess) };
 });
 
 const FIXTURES = join(
@@ -34,12 +34,12 @@ const failureOf = (file: Uint8Array): Promise<unknown> =>
     (err: unknown) => err,
   );
 
-// The threads are real, except where a test rejects one.
+// The processes are real, except where a test rejects one.
 describe('StatementParser', () => {
   it.each([
     ['2026-06-01_2026-11-30', 420],
     ['2026-12-01_2026-12-13', 33],
-  ])('reads %s in a worker', async (name, count) => {
+  ])('reads %s in a process of its own', async (name, count) => {
     const file = readFileSync(join(FIXTURES, `${name}.pdf`));
     const statement = await new StatementParser().parse(file);
     expect(statement.operations).toHaveLength(count);
@@ -59,8 +59,8 @@ describe('StatementParser', () => {
     'blames a file that takes too much %s',
     async (limit) => {
       jest
-        .mocked(limitedWorker.runInWorker)
-        .mockRejectedValueOnce(new limitedWorker.WorkerLimitError(limit));
+        .mocked(limitedProcess.runInProcess)
+        .mockRejectedValueOnce(new limitedProcess.ProcessLimitError(limit));
       const err = await failureOf(new Uint8Array());
       expect(err).toBeInstanceOf(StatementReadError);
       expect(err).toMatchObject({
@@ -70,15 +70,15 @@ describe('StatementParser', () => {
     },
   );
 
-  // One large piece of a full V8 heap aborts the process, not the thread.
+  // V8 aborts the process in which one large string does not fit in the heap.
   it('survives a file that unpacks into one huge string', async () => {
     const err = await failureOf(await pdfWithLongName(14_000_000));
     expect(err).toMatchObject({ code: BankImportErrorCode.UNSUPPORTED_FILE });
   }, 20_000);
 
-  it('does not blame the file for a worker that died', async () => {
+  it('does not blame the file for a process that died', async () => {
     const died = new Error('x');
-    jest.mocked(limitedWorker.runInWorker).mockRejectedValueOnce(died);
+    jest.mocked(limitedProcess.runInProcess).mockRejectedValueOnce(died);
     expect(await failureOf(new Uint8Array())).toBe(died);
   });
 });

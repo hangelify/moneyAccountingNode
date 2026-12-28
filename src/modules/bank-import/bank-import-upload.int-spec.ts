@@ -213,7 +213,7 @@ describe('BankImportUploadService (PostgreSQL)', () => {
   });
 
   it.each<[string, () => Promise<ParsedStatement>]>([
-    ['the worker dies', () => Promise.reject(new Error('P2P IVAN'))],
+    ['the reading process dies', () => Promise.reject(new Error('P2P IVAN'))],
     [
       'the rows cannot be saved',
       () =>

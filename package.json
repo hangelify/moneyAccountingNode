@@ -39,6 +39,7 @@
     "migration:drift": "ts-node -r tsconfig-paths/register scripts/check-schema-drift.ts",
     "migrations:lint": "ts-node -r tsconfig-paths/register scripts/lint-migrations.ts",
     "migration:fresh": "mikro-orm migration:fresh",
+    "markets:names": "node dist/cli/market-names.js",
     "seed": "mikro-orm seeder:run",
     "seed:create": "mikro-orm seeder:create",
     "prepare": "husky",

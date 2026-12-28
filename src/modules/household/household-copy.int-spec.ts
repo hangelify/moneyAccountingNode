@@ -371,6 +371,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
          (select count(*)::int from sub_categories s join categories c on c.id = s.category_id
            where c.household_id = ?) as sub_categories,
          (select count(*)::int from markets where household_id = ?) as markets,
+         (select count(*)::int from market_names where household_id = ?) as market_names,
          (select count(*)::int from bills where household_id = ?) as bills,
          (select count(*)::int from bill_sub_categories l join bills b on b.id = l.bill_id
            where b.household_id = ?) as bill_sub_categories,
@@ -379,7 +380,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
          (select count(*)::int from category_limit_carry_stops where household_id = ?) as category_limit_carry_stops,
          (select count(*)::int from bank_imports where household_id = ?) as bank_imports,
          (select count(*)::int from bank_transactions where household_id = ?) as bank_transactions`,
-      [h, h, h, h, h, h, h, h, h, h, h],
+      [h, h, h, h, h, h, h, h, h, h, h, h],
     );
     return r;
   }
@@ -391,6 +392,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
        union all select id from categories where household_id = ?
        union all select s.id from sub_categories s join categories c on c.id = s.category_id where c.household_id = ?
        union all select id from markets where household_id = ?
+       union all select id from market_names where household_id = ?
        union all select id from bills where household_id = ?
        union all select l.id from bill_sub_categories l join bills b on b.id = l.bill_id where b.household_id = ?
        union all select id from bill_duplicate_dismissals where household_id = ?
@@ -398,7 +400,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
        union all select id from category_limit_carry_stops where household_id = ?
        union all select id from bank_imports where household_id = ?
        union all select id from bank_transactions where household_id = ?`,
-      [h, h, h, h, h, h, h, h, h, h, h],
+      [h, h, h, h, h, h, h, h, h, h, h, h],
     );
     return rows.map((r) => r.id);
   }
@@ -412,6 +414,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     categories: 3,
     sub_categories: 2,
     markets: 2,
+    market_names: 0,
     bills: 5,
     bill_sub_categories: 4,
     bill_duplicate_dismissals: 1,
@@ -587,6 +590,59 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
       { raw_name: 'A', position: 1 },
       { raw_name: 'B', position: 2 },
     ]);
+  });
+
+  it('copies the names of markets (HAN-74)', async () => {
+    const s = await seedRichHousehold();
+    const other = await member(s.h, 'Theirs');
+    const linella = await insertId(
+      `insert into markets (household_id, name) values (?, 'Linella')`,
+      [s.h],
+    );
+    await sql(
+      `insert into market_names (household_id, market_id, name, key, source, created_at)
+       values (?, ?, 'Linella 222', 'linella', 'bank', '2026-01-02T03:04:05Z'),
+              (?, ?, 'Linella 35', null, 'manual', '2026-01-03T03:04:05Z')`,
+      [s.h, linella, s.h, linella],
+    );
+    const namesIn = (h: string): Promise<unknown[]> =>
+      sql(
+        `select n.id, n.name, n.key, n.source, n.created_at::text, m.name as market,
+                m.household_id = n.household_id as inside
+           from market_names n join markets m on m.id = n.market_id
+          where n.household_id = ? order by n.name`,
+        [h],
+      );
+    const source = await namesIn(s.h);
+
+    const [first, second] = await orm.em.fork().transactional(async (tx) => {
+      const maps = await buildCopyMaps(tx, {
+        id: s.h,
+        name: 'Shared',
+        currency: Currency.EUR,
+      });
+      return [
+        await copyHouseholdForMember(tx, maps, {
+          user_id: s.b,
+          display_name: 'Mine',
+        }),
+        await copyHouseholdForMember(tx, maps, {
+          user_id: other,
+          display_name: 'Theirs',
+        }),
+      ];
+    });
+
+    const withoutIds = (rows: unknown[]): unknown[] =>
+      rows.map((row) => ({ ...(row as object), id: null }));
+    expect(source).toHaveLength(2);
+    expect(source).toEqual([
+      expect.objectContaining({ market: 'Linella', inside: true }),
+      expect.objectContaining({ market: 'Linella', inside: true }),
+    ]);
+    expect(withoutIds(await namesIn(first))).toEqual(withoutIds(source));
+    expect(withoutIds(await namesIn(second))).toEqual(withoutIds(source));
+    expect(await namesIn(s.h)).toEqual(source);
   });
 
   it('copies limits and marks of groups', async () => {
@@ -988,6 +1044,7 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
       categories: 1,
       sub_categories: 0,
       markets: 0,
+      market_names: 0,
       bills: 0,
       bill_sub_categories: 0,
       bill_duplicate_dismissals: 0,

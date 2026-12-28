@@ -9,15 +9,23 @@ const M1 = '3f2b8c1e-7a4d-4e5f-9b6a-1c2d3e4f5a6b';
 const M2 = '9d1e7b52-0c3f-4a68-8e21-5b7a6c9d0e1f';
 
 function makeService() {
+  const findOne = jest.fn();
   const marketRepo = {
-    findOne: jest.fn(),
+    findOne,
     find: jest.fn(),
   } as unknown as EntityRepository<Market>;
 
-  const em = {
+  // Writes run in a transaction on the same manager.
+  const em: EntityManager = {
+    findOne,
+    transactional: jest.fn((fn: (tx: unknown) => unknown) => fn(em)),
+    nativeDelete: jest.fn().mockResolvedValue(0),
+    getTransactionContext: jest.fn(),
     persist: jest.fn().mockReturnThis(),
     flush: jest.fn().mockResolvedValue(undefined),
-    getConnection: jest.fn(),
+    getConnection: jest
+      .fn()
+      .mockReturnValue({ execute: jest.fn().mockResolvedValue([]) }),
     getReference: jest
       .fn()
       .mockImplementation((_cls: unknown, id: string) => ({ id })),

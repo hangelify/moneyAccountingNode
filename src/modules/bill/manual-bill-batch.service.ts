@@ -207,6 +207,16 @@ export class ManualBillBatchService {
       );
     }
 
+    // Checked before the transaction; a merge may have deleted some since.
+    const live = await this.markets.holdLive(em, householdId, [
+      ...refs.markets.keys(),
+    ]);
+    const markets = new Map([...refs.markets].filter(([id]) => live.has(id)));
+    const errors = dto.rows.flatMap((row, index) =>
+      rowErrors(row, index, { ...refs, markets }),
+    );
+    if (errors.length) rejectRows(errors);
+
     const groups = await this.lockGroups(em, householdId, dto.rows);
 
     const bills = dto.rows.map((row, index) => {
@@ -227,6 +237,8 @@ export class ManualBillBatchService {
           ? byName.get(row.market_name.toLowerCase())
           : undefined;
       if (market) bill.market = market;
+      // The name as typed: "Linella 222" of the market "Linella" (HAN-74).
+      if (!row.market_id) bill.market_name_raw = row.market_name;
 
       addRowLines(bill, row, index, { refs, groups });
       em.persist(bill);

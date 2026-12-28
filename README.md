@@ -17,6 +17,7 @@ A NestJS REST API for household financial management. Supports multi-user househ
   - [Production build](#production-build)
   - [Full Docker stack](#full-docker-stack)
 - [Database Migrations](#database-migrations)
+- [Market names](#market-names)
 - [Authentication: web and mobile clients](#authentication-web-and-mobile-clients)
 - [Swagger API Docs](#swagger-api-docs)
 - [Rate Limiting](#rate-limiting)
@@ -75,7 +76,7 @@ The schema is split into four logical groups that roughly mirror the feature mod
 |---|---|---|
 | **Identity & Auth** | `User`, `Session`, `RefreshToken`, `Log` | One user, cross-household |
 | **Household** | `Household`, `HouseholdMember`, `HouseholdInvite` | Multi-user membership layer |
-| **Finance** | `Category`, `CategoryLimit`, `SubCategory`, `Market`, `Bill`, `BillSubCategory` | Household-scoped financial data |
+| **Finance** | `Category`, `CategoryLimit`, `SubCategory`, `Market`, `MarketName`, `Bill`, `BillSubCategory` | Household-scoped financial data |
 | **AI Observability** | `AiRequest`, `AiRequestAttempt` | Per-user AI call audit trail |
 
 ---
@@ -163,6 +164,7 @@ Household
         └── SubCategory (name, description)
                  └──[via BillSubCategory]── Bill
   └── Market (name, address, city, country)
+        └── MarketName[] (name, key, source)
   └── Bill (amount, bill_date, status, currency)
         ├── created_by → User
         ├── market → Market (optional)
@@ -176,7 +178,9 @@ Household
 
 **`SubCategory`** is the leaf node of the taxonomy (e.g. Category = "Groceries", SubCategory = "Dairy"). It is referenced by `BillSubCategory` for both manual and AI-categorised line items.
 
-**`Market`** stores the shop/store where a bill was issued. It belongs to a household. Bills can optionally reference a `Market`; when AI parses a receipt it may also store the raw extracted market name in `market_name_raw` even when no `Market` record is matched.
+**`Market`** is the shop where a bill was issued: a group such as "Linella", not one branch. It belongs to a household, and a bill can reference one.
+
+**`MarketName`** is one name of a market as a receipt, a bank or the user spelled it: "Linella 222" and "LINELLA 35 CHISINAU" are names of "Linella". `key` is the name without branch numbers, cities and legal forms (`src/common/utils/merchant-name.ts`), and one key leads to one live market. A name is looked up as a market's own name, then as a recorded name, then by its key; when nothing matches, a market named after the group is created. The names go when the market is deleted, and a copy of a budget takes them along.
 
 **`Bill`** is the central transaction record. Key fields:
 
@@ -186,7 +190,7 @@ Household
 | `bill_date` | Date of purchase (not necessarily today) |
 | `status` | `DRAFT` (AI-created, pending review) or `CONFIRMED` (approved by user) |
 | `currency` | Per-bill currency override |
-| `market_name_raw` | Raw AI-extracted market name before entity matching |
+| `market_name_raw` | The market as printed on the receipt or typed by the user ("Linella 222"), next to the group in `market` |
 | `created_by` | User who submitted the bill (set null if user deleted) |
 
 **`BillSubCategory`** is the line-item table on a bill. Each row records:
@@ -505,6 +509,25 @@ CI runs `npm run migrations:lint` (locally: `MIGRATIONS_BASE=dev npm run migrati
   }
   ```
 
+## Market names
+
+`npm run markets:names` records the names of markets that have none, computes the keys anew, merges markets that share a key and names what is left after its group ("Linella 222" becomes "Linella"; its bills keep "Linella 222"). It runs from the compiled code, so it works inside the production container.
+
+```bash
+# Show what would change; writes nothing
+npm run markets:names
+
+# Leave the markets of a key as they are (repeatable)
+npm run markets:names -- --skip linella
+
+# Write the changes; repeat the --skip flags of the checked list
+npm run markets:names -- --apply
+```
+
+Run it after the first deploy of market names, and after every change of `merchant-name.ts` or `merchant-networks.ts`: deploy, look through the list, then `--apply` at a quiet time (a bill saved at that moment may have to be sent again). The list shows keys in square brackets, for `--skip`; a key that no market has is refused. **A merge cannot be undone.** Each household is its own transaction; when one fails, the others are still written and the command exits with 1. Until it runs, everything works, but old duplicates stay.
+
+---
+
 ## Authentication: web and mobile clients
 
 Login returns a short-lived access token (send it as `Authorization: Bearer <token>`) and a refresh token. How the refresh token travels depends on the client mode, which the server picks for `POST /auth/login`, `/auth/register`, `/auth/refresh` and `/auth/logout`:
@@ -792,4 +815,5 @@ CI only blocks a merge when the branch requires it. In **Settings → Branches �
 | `npm run migration:create` | Generate migration from entity diff |
 | `npm run migration:list` | List all migrations with status |
 | `npm run migration:fresh` | Drop schema and reapply all migrations |
+| `npm run markets:names` | List duplicate markets; `-- --apply` merges them (see [Market names](#market-names)) |
 | `npm run seed` | Run the default database seeder |

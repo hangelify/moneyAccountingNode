@@ -7,10 +7,21 @@ import { InjectRepository } from '@mikro-orm/nestjs';
 import { EntityRepository, EntityManager, sql } from '@mikro-orm/core';
 import { uuids } from '../../common/utils/uuid-array';
 import { Market } from '../../entities/market.entity';
+import { MarketName } from '../../entities/market-name.entity';
 import { Household } from '../../entities/household.entity';
+import { MarketNameSource } from '../../types/market-name-source.enum';
 import { CreateMarketDto } from './dto/create-market.dto';
 import { UpdateMarketDto } from './dto/update-market.dto';
 import { MarketResponseDto } from './dto/market-response.dto';
+import {
+  execRows,
+  type FoundMarket,
+  holdLiveMarkets,
+  lockMarketNames,
+  lookupMarkets,
+  recordName,
+  toStoredName,
+} from './market-names';
 
 @Injectable()
 export class MarketService {
@@ -20,65 +31,130 @@ export class MarketService {
     private readonly em: EntityManager,
   ) {}
 
+  /**
+   * Keeps the name as typed. A key another market has stays with it, so this
+   * one is found by its own name only.
+   */
   async createMarket(
     householdId: string,
     dto: CreateMarketDto,
   ): Promise<MarketResponseDto> {
-    await this.assertNameFree(householdId, dto.name);
-    const market = new Market();
-    market.name = dto.name;
-    market.city = dto.city;
-    market.country = dto.country;
-    market.address = dto.address;
-    market.household = this.em.getReference(Household, householdId);
-    await this.em.persist(market).flush();
-    return this.toDto(market);
+    return this.em.transactional(async (em) => {
+      await lockMarketNames(em, householdId);
+      await this.assertNameFree(em, householdId, dto.name);
+      const market = new Market();
+      market.name = dto.name;
+      market.city = dto.city;
+      market.country = dto.country;
+      market.address = dto.address;
+      market.household = em.getReference(Household, householdId);
+      await em.persist(market).flush();
+      await recordName(em, {
+        householdId,
+        marketId: market.id,
+        name: dto.name,
+        source: MarketNameSource.MANUAL,
+      });
+      return this.toDto(market);
+    });
   }
 
   /**
-   * The household's live market of this name, ignoring case, created with
-   * the given details when there is none. Runs in the caller's transaction.
+   * The household's live market of this name (HAN-74): the market called so,
+   * else the one with this name or its key among its names, else a new one
+   * with the details given. "Linella 222" finds or creates "Linella" and
+   * becomes one of its names. Runs in the caller's transaction. Leave blank
+   * bank names out: they name no market.
    */
   async findOrCreate(
     em: EntityManager,
     householdId: string,
     dto: { name: string; city?: string; country?: string; address?: string },
+    source: MarketNameSource = MarketNameSource.MANUAL,
   ): Promise<Market> {
-    const conn = em.getConnection();
-    // A concurrent insert of the same name waits for the other transaction
-    // and then does nothing, so the market is read back below instead of the
-    // unique violation aborting the caller's transaction.
-    const inserted = (await conn.execute(
+    const known = await this.lookup(em, householdId, dto.name);
+    if (known?.recorded) {
+      const id = known.market_id;
+      const live = await holdLiveMarkets(em, householdId, [id]);
+      if (live.has(id)) return em.findOneOrFail(Market, id);
+      // Merged away meanwhile: the name leads to another market now.
+    }
+
+    await lockMarketNames(em, householdId);
+    const found = await this.lookup(em, householdId, dto.name);
+    const id = found?.market_id ?? (await this.insert(em, householdId, dto));
+    await recordName(em, { householdId, marketId: id, name: dto.name, source });
+    return em.findOneOrFail(Market, id);
+  }
+
+  /** Which of these markets a bill may take, held until `em`'s transaction ends. */
+  holdLive(
+    em: EntityManager,
+    householdId: string,
+    ids: string[],
+  ): Promise<Set<string>> {
+    return holdLiveMarkets(em, householdId, ids);
+  }
+
+  /**
+   * The live market of each name, for a preview: nothing is written. Unknown
+   * and blank names are absent.
+   */
+  async findByNames(
+    householdId: string,
+    names: string[],
+  ): Promise<Map<string, string>> {
+    const found = await lookupMarkets(this.em, householdId, names);
+    return new Map([...found].map(([name, m]) => [name, m.market_id]));
+  }
+
+  private async lookup(
+    em: EntityManager,
+    householdId: string,
+    name: string,
+  ): Promise<FoundMarket | undefined> {
+    return (await lookupMarkets(em, householdId, [name])).get(name);
+  }
+
+  /** Inserts a market for a name; returns its id. */
+  private async insert(
+    em: EntityManager,
+    householdId: string,
+    dto: { name: string; city?: string; country?: string; address?: string },
+  ): Promise<string> {
+    const { display } = toStoredName(dto.name);
+    // The previous version takes no lock during a deploy: its concurrent
+    // insert of the same name is waited for and then read back below, instead
+    // of the unique violation aborting the caller's transaction.
+    const inserted = await execRows<{ id: string }>(
+      em,
       `INSERT INTO markets (name, city, country, address, household_id)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (household_id, lower(name)) WHERE deleted_at IS NULL
        DO NOTHING
        RETURNING id`,
       [
-        dto.name,
+        display,
         dto.city ?? null,
         dto.country ?? null,
         dto.address ?? null,
         householdId,
       ],
-      'all',
-      em.getTransactionContext(),
-    )) as { id: string }[];
+    );
     const [row] = inserted.length
       ? inserted
-      : ((await conn.execute(
+      : await execRows<{ id: string }>(
+          em,
           `SELECT id FROM markets
            WHERE  household_id = ? AND lower(name) = lower(?)
              AND  deleted_at IS NULL`,
-          [householdId, dto.name],
-          'all',
-          em.getTransactionContext(),
-        )) as { id: string }[]);
+          [householdId, display],
+        );
     if (!row) {
       // The insert hit the unique index, so the select must see that row.
-      throw new Error(`Market "${dto.name}" neither inserted nor found`);
+      throw new Error(`Market "${display}" neither inserted nor found`);
     }
-    return em.findOneOrFail(Market, row.id);
+    return row.id;
   }
 
   async listMarkets(householdId: string): Promise<MarketResponseDto[]> {
@@ -122,37 +198,61 @@ export class MarketService {
     return this.toDto(market);
   }
 
+  /** After a rename the previous name still leads to the market. */
   async updateMarket(
     id: string,
     householdId: string,
     dto: UpdateMarketDto,
   ): Promise<MarketResponseDto> {
-    const market = await this.marketRepository.findOne({
-      id,
-      household: { id: householdId },
-      deleted_at: null,
+    return this.em.transactional(async (em) => {
+      await lockMarketNames(em, householdId);
+      const market = await this.findLive(em, id, householdId);
+      const previous = market.name;
+      if (dto.name !== undefined) {
+        await this.assertNameFree(em, householdId, dto.name, id);
+        market.name = dto.name;
+      }
+      if (dto.city !== undefined) market.city = dto.city;
+      if (dto.country !== undefined) market.country = dto.country;
+      if (dto.address !== undefined) market.address = dto.address;
+      await em.persist(market).flush();
+      if (dto.name !== undefined) {
+        for (const name of [previous, dto.name]) {
+          await recordName(em, {
+            householdId,
+            marketId: id,
+            name,
+            source: MarketNameSource.MANUAL,
+          });
+        }
+      }
+      return this.toDto(market);
     });
-    if (!market) throw new NotFoundException(`Market with ID ${id} not found`);
-    if (dto.name !== undefined) {
-      await this.assertNameFree(householdId, dto.name, id);
-      market.name = dto.name;
-    }
-    if (dto.city !== undefined) market.city = dto.city;
-    if (dto.country !== undefined) market.country = dto.country;
-    if (dto.address !== undefined) market.address = dto.address;
-    await this.em.persist(market).flush();
-    return this.toDto(market);
   }
 
+  /** Its names go with it, free for another market. */
   async softDeleteMarket(id: string, householdId: string): Promise<void> {
-    const market = await this.marketRepository.findOne({
+    await this.em.transactional(async (em) => {
+      await lockMarketNames(em, householdId);
+      const market = await this.findLive(em, id, householdId);
+      market.deleted_at = new Date();
+      await em.persist(market).flush();
+      await em.nativeDelete(MarketName, { market: id });
+    });
+  }
+
+  private async findLive(
+    em: EntityManager,
+    id: string,
+    householdId: string,
+  ): Promise<Market> {
+    const market = await em.findOne(Market, {
       id,
       household: { id: householdId },
       deleted_at: null,
     });
     if (!market) throw new NotFoundException(`Market with ID ${id} not found`);
-    market.deleted_at = new Date();
-    await this.em.persist(market).flush();
+    return market;
   }
 
   /**
@@ -160,11 +260,12 @@ export class MarketService {
    * case. A concurrent write still hits the unique index (also a 409).
    */
   private async assertNameFree(
+    em: EntityManager,
     householdId: string,
     name: string,
     exceptId?: string,
   ): Promise<void> {
-    const existing = await this.marketRepository.findOne({
+    const existing = await em.findOne(Market, {
       household: { id: householdId },
       [sql.lower('name')]: name.toLowerCase(),
       deleted_at: null,

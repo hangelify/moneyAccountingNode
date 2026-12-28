@@ -125,7 +125,7 @@ export class Bill extends BaseEntity {
   source: BillSource = BillSource.MANUAL;
 
   @Property({ type: 'text', nullable: true })
-  market_name_raw?: string;
+  market_name_raw?: string | null;
 
   /** True when the model read no date and bill_date was set to the upload day. */
   @Property({ type: 'boolean', nullable: false, default: false })

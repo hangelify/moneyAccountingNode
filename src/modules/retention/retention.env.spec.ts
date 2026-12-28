@@ -4,6 +4,7 @@ const VARS = [
   'REFRESH_TOKEN_RETENTION_DAYS',
   'SESSION_RETENTION_DAYS',
   'AI_AUDIT_RAW_RETENTION_DAYS',
+  'UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS',
 ] as const;
 
 describe('readRetentionConfig', () => {
@@ -15,12 +16,13 @@ describe('readRetentionConfig', () => {
     }
   });
 
-  it('defaults to 7 / 30 / 30 days', () => {
+  it('has a default for every period', () => {
     for (const v of VARS) delete process.env[v];
     expect(readRetentionConfig()).toEqual({
       refreshTokenDays: 7,
       sessionDays: 30,
       aiAuditRawDays: 30,
+      unconfirmedImportDays: 7,
     });
   });
 
@@ -28,10 +30,12 @@ describe('readRetentionConfig', () => {
     process.env['REFRESH_TOKEN_RETENTION_DAYS'] = '14';
     process.env['SESSION_RETENTION_DAYS'] = '60';
     process.env['AI_AUDIT_RAW_RETENTION_DAYS'] = '90';
+    process.env['UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS'] = '10';
     expect(readRetentionConfig()).toEqual({
       refreshTokenDays: 14,
       sessionDays: 60,
       aiAuditRawDays: 90,
+      unconfirmedImportDays: 10,
     });
   });
 

@@ -3,6 +3,8 @@
 // The Nest module is not exported here: import it from ./<m>.module, so
 // loading this barrel never pulls the module graph (and its cycles) in.
 
+// Public for the retention test that compares its cancel with the nightly one.
+export { BankImportService } from './bank-import.service';
 export { BankTransactionDedupService } from './bank-transaction-dedup.service';
 export { clearedBankText } from './cleared-bank-text';
 export type {

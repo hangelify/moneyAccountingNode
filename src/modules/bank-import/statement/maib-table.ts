@@ -158,10 +158,19 @@ export function columnOf({ x, w }: PdfTextItem): Column | undefined {
   )?.column;
 }
 
+/**
+ * Without NUL and unpaired surrogates, which PostgreSQL stores neither in
+ * text nor in jsonb; an item with nothing else in it is left out.
+ */
+function cleaned(item: PdfTextItem): PdfTextItem[] {
+  const s = item.s.replaceAll('\0', '').replace(/\p{Cs}/gu, '');
+  return s.trim() === '' ? [] : [{ ...item, s }];
+}
+
 /** The lines of a page, top to bottom. */
 export function toLines(page: PdfTextPage, fonts: PdfText['fonts']): Line[] {
   const lines: Line[] = [];
-  for (const item of [...page.items].sort((a, b) => b.y - a.y)) {
+  for (const item of page.items.flatMap(cleaned).sort((a, b) => b.y - a.y)) {
     const line = lines.at(-1);
     if (line && isNear(line.y, item.y, LINE_TOLERANCE_PT)) {
       line.items.push(item);

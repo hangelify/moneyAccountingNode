@@ -158,6 +158,7 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'file_sha256',
       'status',
       'error_code',
+      'warnings',
       'created_by_user_id',
       'created_at',
       'confirmed_at',

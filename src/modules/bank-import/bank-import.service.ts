@@ -20,6 +20,7 @@ import type { BankCode } from '../../types/bank-code.enum';
 import type { BankImportErrorCode } from '../../types/bank-import-error.enum';
 import { BankImportStatus } from '../../types/bank-import-status.enum';
 import type { BankStatementFormat } from '../../types/bank-statement-format.enum';
+import type { StatementWarning } from '../../types/bank-statement-warning';
 import type { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import {
   noRows,
@@ -37,7 +38,6 @@ const CANCELLABLE = [BankImportStatus.PROCESSING, BankImportStatus.PENDING];
 interface NewImport {
   householdId: string;
   userId: string;
-  bank: BankCode;
   format: BankStatementFormat;
   /** sha256 (hex) of the file. */
   fileSha256: string;
@@ -71,24 +71,39 @@ export class BankImportService {
   }
 
   /**
-   * The statement has been read: processing → pending. Call it in the
+   * The statement has been read: processing → pending, with its bank and
+   * warnings. Call it in the
    * transaction that saves the rows, before saving them. False means the
    * import is no longer processing (the user cancelled it): drop the result.
    */
-  finishParsing(tx: EntityManager, importId: string): Promise<boolean> {
-    return leaveProcessing(tx, importId, { status: BankImportStatus.PENDING });
+  finishParsing(
+    tx: EntityManager,
+    importId: string,
+    read: { bank: BankCode; warnings: StatementWarning[] },
+  ): Promise<boolean> {
+    return leaveProcessing(tx, importId, {
+      status: BankImportStatus.PENDING,
+      bank: read.bank,
+      warnings: read.warnings,
+    });
   }
 
   /**
-   * The statement could not be read: processing → failed. False when the
+   * The statement could not be read: processing → failed, with the bank when it
+   * was recognized. False when the
    * import is no longer processing; it stays as it is. Runs in a transaction
    * of its own: call it after the one that called finishParsing has rolled
    * back, or the two wait for each other forever.
    */
-  markFailed(importId: string, code: BankImportErrorCode): Promise<boolean> {
+  markFailed(
+    importId: string,
+    code: BankImportErrorCode,
+    bank: BankCode | null,
+  ): Promise<boolean> {
     return leaveProcessing(this.em.fork(), importId, {
       status: BankImportStatus.FAILED,
       error_code: code,
+      bank,
     });
   }
 
@@ -164,7 +179,6 @@ export class BankImportService {
     const created = new BankImport();
     created.household = em.getReference(Household, args.householdId);
     created.created_by = em.getReference(User, args.userId);
-    created.bank = args.bank;
     created.format = args.format;
     created.file_sha256 = args.fileSha256;
     em.persist(created);
@@ -215,7 +229,9 @@ async function countRows(
 async function leaveProcessing(
   em: EntityManager,
   importId: string,
-  next: Pick<BankImport, 'status' | 'error_code'>,
+  next: Partial<
+    Pick<BankImport, 'status' | 'error_code' | 'bank' | 'warnings'>
+  >,
 ): Promise<boolean> {
   const updated = await em.nativeUpdate(
     BankImport,

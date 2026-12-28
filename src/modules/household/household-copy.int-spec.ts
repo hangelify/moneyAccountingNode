@@ -983,6 +983,44 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     expect((await counts(c)).bank_imports).toBe(2);
   });
 
+  it('copies the warnings of a statement without their text', async () => {
+    const s = await seedRichHousehold();
+    const warnings = [
+      { kind: 'unread_row', page: 3, text: 'P2P IVAN' },
+      { kind: 'total_missing', total: 'in' },
+    ];
+    await sql('update bank_imports set warnings = ?::jsonb where id = ?', [
+      JSON.stringify(warnings),
+      s.statement,
+    ]);
+    await sql(
+      `insert into bank_imports (household_id, format, file_sha256, status, error_code)
+       values (?, 'pdf', ?, 'failed', 'unsupported_file')`,
+      [s.h, randomSha()],
+    );
+
+    const c = await copy(s.h, s.b, 'Mine');
+
+    const warningsIn = (h: string): Promise<unknown[]> =>
+      sql(
+        `select bank, warnings from bank_imports
+          where household_id = ? and status = 'confirmed' order by warnings`,
+        [h],
+      );
+    expect(await warningsIn(c)).toEqual([
+      { bank: 'maib', warnings: [] },
+      {
+        bank: 'maib',
+        warnings: [
+          { kind: 'unread_row', page: 3 },
+          { kind: 'total_missing', total: 'in' },
+        ],
+      },
+    ]);
+    expect((await counts(c)).bank_imports).toBe(2);
+    expect(await warningsIn(s.h)).toContainEqual({ bank: 'maib', warnings });
+  });
+
   it('remaps statement rows inside the copy', async () => {
     const s = await seedRichHousehold();
 

@@ -726,7 +726,7 @@
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -907,6 +907,23 @@
           ],
           "mappedType": "unknown",
           "nativeEnumName": "bank_import_status"
+        },
+        "warnings": {
+          "name": "warnings",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "'[]'",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
         }
       },
       "indexes": [
@@ -975,6 +992,12 @@
         }
       ],
       "checks": [
+        {
+          "name": "bank_imports_bank_check",
+          "expression": "(bank IS NOT NULL) OR (status <> ALL (ARRAY['pending'::text, 'confirmed'::text]))",
+          "definition": "CHECK (((bank IS NOT NULL) OR ((status)::text <> ALL (ARRAY['pending'::text, 'confirmed'::text]))))",
+          "columnName": "bank"
+        },
         {
           "name": "bank_imports_confirmed_at_check",
           "expression": "(status = 'confirmed'::text) = (confirmed_at IS NOT NULL)",

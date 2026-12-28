@@ -1,6 +1,10 @@
 import type { PdfText, PdfTextItem } from '../../../common/utils/pdf-text';
 import { BankCode } from '../../../types/bank-code.enum';
 import { BankStatementFormat } from '../../../types/bank-statement-format.enum';
+import type {
+  StatementTotal,
+  StatementWarning,
+} from '../../../types/bank-statement-warning';
 import type { Currency } from '../../../types/currency.enum';
 import {
   columnOf,
@@ -18,12 +22,7 @@ import {
   toCurrency,
   toUnsigned,
 } from './maib-values';
-import type {
-  ParsedOperation,
-  ParsedStatement,
-  StatementTotal,
-  StatementWarning,
-} from './parsed-statement';
+import type { ParsedOperation, ParsedStatement } from './parsed-statement';
 
 /** Not "Sold final": maib subtracts the fee from it twice. */
 const TOTAL_LABELS: Record<StatementTotal, string> = {

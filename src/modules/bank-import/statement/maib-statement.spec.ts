@@ -529,7 +529,7 @@ describe('parseMaibStatement: other accounts', () => {
 describe('parseMaibStatement: values the database cannot hold', () => {
   const unreadOf = (text: PdfText): string[] =>
     parse(text).warnings.flatMap((warning) =>
-      warning.kind === 'unread_row' ? [warning.text] : [],
+      warning.kind === 'unread_row' ? [warning.text ?? ''] : [],
     );
 
   it('reports a row of year 0000', () => {

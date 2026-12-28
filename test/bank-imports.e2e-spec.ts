@@ -171,6 +171,19 @@ describe('Bank imports (e2e)', () => {
     expect(await list()).toEqual([]);
   });
 
+  it('shows a failed import of an unknown bank', async () => {
+    const id = await addImport({
+      bank: null,
+      status: 'failed',
+      error_code: 'unsupported_file',
+    });
+    const [listed] = await list();
+    for (const answer of [listed, await read(id)]) {
+      expect(answer).toMatchObject({ id, bank: null });
+      expect(answer).not.toHaveProperty('warnings');
+    }
+  });
+
   it('counts rows by status', async () => {
     const id = await addImport({ created_at: '2026-12-02T10:00:00Z' });
     const other = await addImport({ created_at: '2026-12-01T10:00:00Z' });

@@ -7,9 +7,14 @@ import { BankCode } from '../../types/bank-code.enum';
 import { BankImportErrorCode } from '../../types/bank-import-error.enum';
 import { BankImportStatus } from '../../types/bank-import-status.enum';
 import { BankStatementFormat } from '../../types/bank-statement-format.enum';
+import type { StatementWarning } from '../../types/bank-statement-warning';
 import { BankImportService } from './bank-import.service';
 
 type Row = Record<string, unknown>;
+
+const WARNINGS: StatementWarning[] = [
+  { kind: 'unread_row', page: 3, text: 'P2P IVAN' },
+];
 
 const newHash = (): string =>
   createHash('sha256').update(randomUUID()).digest('hex');
@@ -33,7 +38,6 @@ describe('BankImportService (PostgreSQL)', () => {
     service.create({
       householdId: household,
       userId,
-      bank: BankCode.MAIB,
       format: BankStatementFormat.PDF,
       fileSha256,
     });
@@ -45,7 +49,7 @@ describe('BankImportService (PostgreSQL)', () => {
   ): Promise<string> => {
     const { id } = await create(fileSha256);
     await sql(
-      `update bank_imports set status = ?::bank_import_status, error_code = ?::bank_import_error, confirmed_at = ?
+      `update bank_imports set status = ?::bank_import_status, bank = 'maib', error_code = ?::bank_import_error, confirmed_at = ?
        where id = ?`,
       [
         status,
@@ -65,7 +69,7 @@ describe('BankImportService (PostgreSQL)', () => {
   const state = async (id: string): Promise<Row | undefined> =>
     (
       await sql(
-        `select i.status, i.error_code,
+        `select i.status, i.error_code, i.bank, i.warnings, jsonb_typeof(i.warnings) as type,
                 (select count(*)::int from bank_transactions t where t.import_id = i.id) as rows
          from bank_imports i where i.id = ?`,
         [id],
@@ -75,7 +79,10 @@ describe('BankImportService (PostgreSQL)', () => {
   /** Saves a row when the import may still take it, as an upload does. */
   const finish = (id: string): Promise<boolean> =>
     orm.em.fork().transactional(async (tx) => {
-      const finished = await service.finishParsing(tx, id);
+      const finished = await service.finishParsing(tx, id, {
+        bank: BankCode.MAIB,
+        warnings: WARNINGS,
+      });
       if (finished) {
         await tx
           .getConnection()
@@ -128,20 +135,21 @@ describe('BankImportService (PostgreSQL)', () => {
       const { id } = await create(hash);
       expect(
         await sql(
-          `select household_id, bank, format, file_sha256, status, created_by_user_id, error_code, confirmed_at
+          `select household_id, bank, format, file_sha256, status, created_by_user_id, error_code, confirmed_at, warnings
            from bank_imports where id = ?`,
           [id],
         ),
       ).toEqual([
         {
           household_id: householdId,
-          bank: 'maib',
+          bank: null,
           format: 'pdf',
           file_sha256: hash,
           status: 'processing',
           created_by_user_id: userId,
           error_code: null,
           confirmed_at: null,
+          warnings: [],
         },
       ]);
     });
@@ -204,22 +212,40 @@ describe('BankImportService (PostgreSQL)', () => {
       expect(await state(id)).toEqual({
         status: 'pending',
         error_code: null,
+        bank: 'maib',
+        warnings: WARNINGS,
+        type: 'array',
         rows: 1,
       });
       expect(await finish(id)).toBe(false);
     });
 
-    it('marks a failure with its code', async () => {
+    it.each([
+      [BankImportErrorCode.PARSE_FAILED, BankCode.MAIB],
+      [BankImportErrorCode.UNSUPPORTED_FILE, null],
+    ])('marks a failure with %s and bank %s', async (code, bank) => {
       const { id } = await create();
-      const fail = (): Promise<boolean> =>
-        service.markFailed(id, BankImportErrorCode.PARSE_FAILED);
+      const fail = (): Promise<boolean> => service.markFailed(id, code, bank);
       expect(await fail()).toBe(true);
       expect(await state(id)).toEqual({
         status: 'failed',
-        error_code: 'parse_failed',
+        error_code: code,
+        bank,
+        warnings: [],
+        type: 'array',
         rows: 0,
       });
       expect(await fail()).toBe(false);
+    });
+
+    it('stores no warnings of an import cancelled meanwhile', async () => {
+      const { id } = await create();
+      await service.cancel(householdId, id);
+      expect(await finish(id)).toBe(false);
+      expect(await state(id)).toMatchObject({
+        status: 'cancelled',
+        warnings: [],
+      });
     });
 
     it.each([BankImportStatus.CANCELLED, BankImportStatus.CONFIRMED])(
@@ -229,7 +255,11 @@ describe('BankImportService (PostgreSQL)', () => {
         const before = await state(id);
         expect(await finish(id)).toBe(false);
         expect(
-          await service.markFailed(id, BankImportErrorCode.INTERNAL_ERROR),
+          await service.markFailed(
+            id,
+            BankImportErrorCode.INTERNAL_ERROR,
+            null,
+          ),
         ).toBe(false);
         expect(await state(id)).toEqual(before);
       },

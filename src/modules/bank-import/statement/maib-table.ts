@@ -3,7 +3,7 @@ import type {
   PdfTextItem,
   PdfTextPage,
 } from '../../../common/utils/pdf-text';
-import type { StatementTotal } from './parsed-statement';
+import type { StatementTotal } from '../../../types/bank-statement-warning';
 import { toAmount } from './maib-values';
 
 // The layout is described in test/fixtures/bank-statements/maib/README.md.

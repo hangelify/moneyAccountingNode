@@ -26,7 +26,7 @@ export function toImportDto(
 ): BankImportDto {
   return {
     id: source.id,
-    bank: source.bank,
+    bank: source.bank ?? null,
     format: source.format,
     status: source.status,
     error_code: source.error_code ?? null,

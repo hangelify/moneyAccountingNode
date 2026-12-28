@@ -6,7 +6,6 @@ import {
   BANK_IMPORTS_FILE_UNIQUE,
   type BankImport,
 } from '../../entities/bank-import.entity';
-import { BankCode } from '../../types/bank-code.enum';
 import { BankStatementFormat } from '../../types/bank-statement-format.enum';
 import { BankImportService } from './bank-import.service';
 
@@ -35,7 +34,6 @@ describe('BankImportService.create, the file is let go meanwhile', () => {
     return service.create({
       householdId: 'household-id',
       userId: 'user-id',
-      bank: BankCode.MAIB,
       format: BankStatementFormat.PDF,
       fileSha256: 'a'.repeat(64),
     });

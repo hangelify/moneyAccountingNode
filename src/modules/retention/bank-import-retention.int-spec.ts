@@ -237,7 +237,6 @@ describe('Bank import retention (PostgreSQL)', () => {
       const { id } = await imports.create({
         householdId,
         userId,
-        bank: BankCode.MAIB,
         format: BankStatementFormat.PDF,
         fileSha256,
       });
@@ -258,7 +257,12 @@ describe('Bank import retention (PostgreSQL)', () => {
     it('skips an import whose statement is being saved', async () => {
       const id = await emptyImport(BankImportStatus.PROCESSING, 8);
       await orm.em.fork().transactional(async (tx) => {
-        expect(await imports.finishParsing(tx, id)).toBe(true);
+        expect(
+          await imports.finishParsing(tx, id, {
+            bank: BankCode.MAIB,
+            warnings: [],
+          }),
+        ).toBe(true);
         await addRow(id, {}, tx);
         await withoutWaiting(retention.cancelAbandonedImports());
       });

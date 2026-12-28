@@ -34,6 +34,9 @@ const failureOf = (file: Uint8Array): Promise<unknown> =>
     (err: unknown) => err,
   );
 
+// Starting a process takes seconds on a busy machine; ours allows 10.
+jest.setTimeout(20_000);
+
 // The processes are real, except where a test rejects one.
 describe('StatementParser', () => {
   it.each([
@@ -74,7 +77,7 @@ describe('StatementParser', () => {
   it('survives a file that unpacks into one huge string', async () => {
     const err = await failureOf(await pdfWithLongName(14_000_000));
     expect(err).toMatchObject({ code: BankImportErrorCode.UNSUPPORTED_FILE });
-  }, 20_000);
+  });
 
   it('does not blame the file for a process that died', async () => {
     const died = new Error('x');

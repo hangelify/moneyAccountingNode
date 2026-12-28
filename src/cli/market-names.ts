@@ -6,7 +6,7 @@
 import { parseArgs } from 'node:util';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../mikro-orm.config';
-import { rebuildMarketNames } from '../modules/market';
+import { rebuildMarketNames, UnknownKeyError } from '../modules/market';
 
 const USAGE = `Usage: npm run markets:names -- [--apply] [--skip <key>]...
   --apply       write the changes; a merge cannot be undone
@@ -51,8 +51,8 @@ function printHousehold({
       print(`    ${quote(name)}, bills: ${String(bills)}`);
     }
   }
-  for (const { from, to } of plan.renames) {
-    print(`  rename ${quote(from)} to ${quote(to)}`);
+  for (const { from, to, key } of plan.renames) {
+    print(`  rename [${key}] ${quote(from)} to ${quote(to)}`);
   }
   for (const { name, keys } of plan.splits) {
     print(`  check ${quote(name)}, it has several keys: ${keys.join(', ')}`);
@@ -74,6 +74,10 @@ async function main(): Promise<number> {
         : '\nNothing was written. Run again with --apply to write this.',
     );
     return failed ? 1 : 0;
+  } catch (err) {
+    if (!(err instanceof UnknownKeyError)) throw err;
+    process.stderr.write(`${err.message}\nNothing was written.\n`);
+    return 1;
   } finally {
     await orm.close();
   }

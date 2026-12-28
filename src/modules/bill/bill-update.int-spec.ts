@@ -284,6 +284,41 @@ describe('update bill (PostgreSQL)', () => {
     expect(bill.market?.id).toBe(linked.market!.id);
   });
 
+  it('refuses a market merged away meanwhile (HAN-74)', async () => {
+    const { id } = await makeBill(BillStatus.CONFIRMED);
+    const { market } = await crud().updateBill(id, householdId, {
+      new_market: { name: 'Hillside pantry' },
+    });
+    const marketId = market?.id;
+    const { id: next } = await makeBill(BillStatus.CONFIRMED);
+
+    // A merge (`markets:names`) that has deleted the market, not committed.
+    let saving: Promise<unknown> | undefined;
+    await orm.em.fork().transactional(async (em) => {
+      const trx: unknown = em.getTransactionContext();
+      const conn = em.getConnection();
+      await conn.execute(
+        'select 1 from markets where id = ? for update',
+        [marketId],
+        'all',
+        trx,
+      );
+      await conn.execute(
+        'update markets set deleted_at = now() where id = ?',
+        [marketId],
+        'all',
+        trx,
+      );
+      saving = crud()
+        .updateBill(next, householdId, { market_id: marketId })
+        .catch((err: unknown) => err);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+
+    expect(await saving).toBeInstanceOf(BadRequestException);
+    expect((await load(next)).bill.market).toBeNull();
+  });
+
   describe('the printed name of the market (HAN-74)', () => {
     const branch = { new_market: { name: 'Linella 222' } };
     const manualBill = (): Promise<{ id: string }> =>

@@ -524,7 +524,7 @@ npm run markets:names -- --skip linella
 npm run markets:names -- --apply
 ```
 
-Run it after the first deploy of market names, and after every change of `merchant-name.ts` or `merchant-networks.ts`: deploy, look through the list, then `--apply`. **A merge cannot be undone.** Each household is its own transaction; when one fails, the others are still written and the command exits with 1. Until it runs, everything works, but old duplicates stay.
+Run it after the first deploy of market names, and after every change of `merchant-name.ts` or `merchant-networks.ts`: deploy, look through the list, then `--apply` at a quiet time (a bill saved at that moment may have to be sent again). The list shows keys in square brackets, for `--skip`; a key that no market has is refused. **A merge cannot be undone.** Each household is its own transaction; when one fails, the others are still written and the command exits with 1. Until it runs, everything works, but old duplicates stay.
 
 ---
 

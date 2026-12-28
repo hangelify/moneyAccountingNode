@@ -207,6 +207,16 @@ export class ManualBillBatchService {
       );
     }
 
+    // Checked before the transaction; a merge may have deleted some since.
+    const live = await this.markets.holdLive(em, householdId, [
+      ...refs.markets.keys(),
+    ]);
+    const markets = new Map([...refs.markets].filter(([id]) => live.has(id)));
+    const errors = dto.rows.flatMap((row, index) =>
+      rowErrors(row, index, { ...refs, markets }),
+    );
+    if (errors.length) rejectRows(errors);
+
     const groups = await this.lockGroups(em, householdId, dto.rows);
 
     const bills = dto.rows.map((row, index) => {

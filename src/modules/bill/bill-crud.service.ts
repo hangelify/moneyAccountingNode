@@ -1191,17 +1191,15 @@ export class BillCrudService {
     source: MarketNameSource,
   ): Promise<Market | null> {
     if (dto.market_id) {
-      const market = await em.findOne(Market, {
-        id: dto.market_id,
-        household: { id: householdId },
-        deleted_at: null,
-      });
-      if (!market) {
+      const live = await this.markets.holdLive(em, householdId, [
+        dto.market_id,
+      ]);
+      if (!live.has(dto.market_id)) {
         throw new BadRequestException(
           `Market with ID ${dto.market_id} not found or belongs to another user`,
         );
       }
-      return market;
+      return em.findOneOrFail(Market, dto.market_id);
     }
     if (dto.new_market) {
       return this.markets.findOrCreate(em, householdId, dto.new_market, source);

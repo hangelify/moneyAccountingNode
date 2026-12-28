@@ -16,6 +16,7 @@ import { MarketResponseDto } from './dto/market-response.dto';
 import {
   execRows,
   type FoundMarket,
+  holdLiveMarkets,
   lockMarketNames,
   lookupMarkets,
   recordName,
@@ -72,13 +73,27 @@ export class MarketService {
     source: MarketNameSource = MarketNameSource.MANUAL,
   ): Promise<Market> {
     const known = await this.lookup(em, householdId, dto.name);
-    if (known?.recorded) return em.findOneOrFail(Market, known.market_id);
+    if (known?.recorded) {
+      const id = known.market_id;
+      const live = await holdLiveMarkets(em, householdId, [id]);
+      if (live.has(id)) return em.findOneOrFail(Market, id);
+      // Merged away meanwhile: the name leads to another market now.
+    }
 
     await lockMarketNames(em, householdId);
     const found = await this.lookup(em, householdId, dto.name);
     const id = found?.market_id ?? (await this.insert(em, householdId, dto));
     await recordName(em, { householdId, marketId: id, name: dto.name, source });
     return em.findOneOrFail(Market, id);
+  }
+
+  /** Which of these markets a bill may take, held until `em`'s transaction ends. */
+  holdLive(
+    em: EntityManager,
+    householdId: string,
+    ids: string[],
+  ): Promise<Set<string>> {
+    return holdLiveMarkets(em, householdId, ids);
   }
 
   /**

@@ -17,7 +17,8 @@ export interface NameRow {
 
 export interface MarketNamesPlan {
   merges: { keys: string[]; keeper: MarketRow; losers: MarketRow[] }[];
-  renames: { id: string; from: string; to: string }[];
+  /** `key` is what `skip` takes to prevent it. */
+  renames: { id: string; from: string; to: string; key: string }[];
   /** One market whose names now have several keys: reported, never changed. */
   splits: { id: string; name: string; keys: string[] }[];
   /** Every name row after the run that is new or differs. */
@@ -143,11 +144,11 @@ function listRenames(
   );
   const taken = new Set(kept.map((m) => fold(m.name)));
   return kept.flatMap(({ id, name: from }) => {
-    const { display: to } = toStoredName(from);
-    if (skipped.has(id) || taken.has(fold(to))) return [];
+    const { display: to, key } = toStoredName(from);
+    if (key === null || skipped.has(id) || taken.has(fold(to))) return [];
     if (!leadsTo(owners, toStoredName(to).key, id)) return [];
     taken.add(fold(to));
-    return [{ id, from, to }];
+    return [{ id, from, to, key }];
   });
 }
 

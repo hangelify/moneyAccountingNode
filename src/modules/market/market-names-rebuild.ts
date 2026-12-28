@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/core';
 import { MarketNameSource } from '../../types/market-name-source.enum';
-import { execRows, lockMarketNames } from './market-names';
+import { execRows, lockMarketNames, toStoredName } from './market-names';
 import {
   type MarketNamesPlan,
   type MarketRow,
@@ -28,7 +28,7 @@ interface HouseholdRow {
  * Gives the markets of every live household their names and merges the
  * duplicates (HAN-74); without `apply` only says what it would do. Each
  * household has its own transaction: an error in one leaves the others done.
- * A merge cannot be undone.
+ * A merge cannot be undone, so a key in `skip` that no market has is refused.
  */
 export async function rebuildMarketNames(
   em: EntityManager,
@@ -46,11 +46,16 @@ export async function rebuildMarketNames(
       opts.householdIds ? JSON.stringify(opts.householdIds) : null,
     ),
   );
+  const skip = opts.skip.map((key) => key.trim().toLowerCase());
+  await assertKnownKeys(em, households, skip);
   const results: HouseholdResult[] = [];
   for (const { id, name } of households) {
     const result = { household_id: id, household_name: name };
     try {
-      results.push({ ...result, plan: await rebuildWithRetry(em, id, opts) });
+      results.push({
+        ...result,
+        plan: await rebuildWithRetry(em, id, { apply: opts.apply, skip }),
+      });
     } catch (err) {
       results.push({
         ...result,
@@ -60,6 +65,34 @@ export async function rebuildMarketNames(
     }
   }
   return results;
+}
+
+/** A key in `skip` that would protect nothing. */
+export class UnknownKeyError extends Error {}
+
+async function assertKnownKeys(
+  em: EntityManager,
+  households: HouseholdRow[],
+  skip: string[],
+): Promise<void> {
+  if (skip.length === 0) return;
+  const names = await execRows<{ name: string }>(
+    em,
+    `select m.name from markets m
+     where  m.deleted_at is null and ?::jsonb @> to_jsonb(m.household_id)
+     union
+     select n.name from market_names n
+     join   markets m on m.id = n.market_id and m.deleted_at is null
+     where  ?::jsonb @> to_jsonb(n.household_id)`,
+    Array.from({ length: 2 }, () =>
+      JSON.stringify(households.map(({ id }) => id)),
+    ),
+  );
+  const known = new Set(names.map(({ name }) => toStoredName(name).key));
+  const unknown = skip.filter((key) => !known.has(key));
+  if (unknown.length > 0) {
+    throw new UnknownKeyError(`No market has the key: ${unknown.join(', ')}`);
+  }
 }
 
 /**
@@ -90,7 +123,8 @@ async function rebuildHousehold(
 ): Promise<MarketNamesPlan> {
   if (opts.apply) {
     await lockMarketNames(tx, householdId);
-    // No bill can take a market that is about to go.
+    // A bill being saved holds its market (holdLiveMarkets), or waits here
+    // and finds it deleted.
     await execRows(
       tx,
       `select id from markets where household_id = ? and deleted_at is null

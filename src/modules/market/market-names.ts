@@ -50,6 +50,29 @@ export async function lockMarketNames(
   );
 }
 
+/**
+ * Which of these markets are live, held so until `tx` ends: a merge
+ * (`markets:names`) waits for the bills being saved. One under way is waited
+ * for, and the markets it deleted are left out.
+ */
+export async function holdLiveMarkets(
+  tx: EntityManager,
+  householdId: string,
+  ids: string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await execRows<{ id: string }>(
+    tx,
+    `select id from markets
+     where  household_id = ? and deleted_at is null
+       and  id in (select v::uuid from jsonb_array_elements_text(?::jsonb) v)
+     order  by id
+     for    key share of markets`,
+    [householdId, JSON.stringify(ids)],
+  );
+  return new Set(rows.map(({ id }) => id));
+}
+
 export interface FoundMarket {
   market_id: string;
   /** Whether the name itself is one of a live market's names. */

@@ -54,7 +54,7 @@ describe('planMarketNames', () => {
 
     expect(result.merges[0]?.keeper.id).toBe('b');
     expect(result.renames).toEqual([
-      { id: 'b', from: 'Linella 35', to: 'Linella' },
+      { id: 'b', from: 'Linella 35', to: 'Linella', key: 'linella' },
     ]);
     expect(result.names).toContainEqual(row('b', 'Linella', 'linella'));
   });
@@ -73,7 +73,7 @@ describe('planMarketNames', () => {
 
     expect(result.merges).toEqual([]);
     expect(result.renames).toEqual([
-      { id: 'a', from: 'Linella 222', to: 'Linella' },
+      { id: 'a', from: 'Linella 222', to: 'Linella', key: 'linella' },
     ]);
   });
 

@@ -274,6 +274,26 @@ describe('rebuildMarketNames (PostgreSQL)', () => {
     expect(await liveMarkets()).toEqual(['Linella', 'Linella 222']);
   });
 
+  it('takes a skipped key as typed', async () => {
+    await addMarket('Linella');
+    await addMarket('Linella 222');
+
+    await run({ skip: [' Linella '] });
+
+    expect(await liveMarkets()).toEqual(['Linella', 'Linella 222']);
+  });
+
+  it('refuses a skipped key that no market has', async () => {
+    await addMarket('Linella');
+    await addMarket('Linella 222');
+
+    await expect(run({ skip: ['linela', 'linella'] })).rejects.toThrow(
+      'No market has the key: linela',
+    );
+
+    expect(await liveMarkets()).toEqual(['Linella', 'Linella 222']);
+  });
+
   it('keeps households apart', async () => {
     await addMarket('Linella');
     await addMarket('Linella 222', { household: other });
@@ -314,6 +334,41 @@ describe('rebuildMarketNames (PostgreSQL)', () => {
 
     expect((await rebuilt)?.[0]?.error).toBeUndefined();
     expect(await bill(id)).toEqual([linella, 'Linella 222']);
+  });
+
+  it('gives a bill saved during a merge the market that stays', async () => {
+    const linella = await addMarket('Linella');
+    const branch = await addMarket('Linella 222');
+    await addName(branch, 'Linella 222', 'linella');
+    const slow = await addBill(branch);
+    let rebuilt: Promise<HouseholdResult[]> | undefined;
+    let saved: Promise<string> | undefined;
+
+    // The merge has its markets locked and waits for this bill.
+    await orm.em.fork().transactional(async (em) => {
+      await em
+        .getConnection()
+        .execute(
+          'select 1 from bills where id = ? for update',
+          [slow],
+          'all',
+          em.getTransactionContext(),
+        );
+      rebuilt = run();
+      await someoneWaitsForALock();
+      const fork = orm.em.fork();
+      const service = new MarketService(fork.getRepository(Market), fork);
+      saved = fork.transactional(async (tx) => {
+        const market = await service.findOrCreate(tx, h, {
+          name: 'Linella 222',
+        });
+        return market.id;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+
+    expect((await rebuilt)?.[0]?.error).toBeUndefined();
+    expect(await saved).toBe(linella);
   });
 
   async function someoneWaitsForALock(): Promise<void> {

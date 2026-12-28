@@ -54,3 +54,39 @@ export async function writeMarketCategory(
   );
   return rows.length > 0;
 }
+
+/**
+ * Before `losers` are merged away: each keeper gets the best rule among its
+ * own and theirs. One whose category is live wins, then the user's, then the
+ * newest.
+ */
+export async function mergeMarketCategories(
+  tx: EntityManager,
+  losers: { id: string; keeper: string }[],
+): Promise<void> {
+  await execRows(
+    tx,
+    `with merged as (
+       select id, keeper
+       from   jsonb_to_recordset(?::jsonb) as v(id uuid, keeper uuid)
+     ),
+     best as (
+       select distinct on (g.keeper) g.keeper, m.category_id,
+              m.sub_category_id, m.category_source, m.category_set_at
+       from   (select id, keeper from merged
+               union select keeper, keeper from merged) g
+       join   markets m on m.id = g.id
+       join   categories c on c.id = m.category_id
+       order  by g.keeper, c.deleted_at is null desc,
+                 m.category_source = 'user' desc, m.category_set_at desc, m.id
+     )
+     update markets m
+     set    category_id = best.category_id,
+            sub_category_id = best.sub_category_id,
+            category_source = best.category_source,
+            category_set_at = best.category_set_at
+     from   best
+     where  m.id = best.keeper`,
+    [JSON.stringify(losers)],
+  );
+}

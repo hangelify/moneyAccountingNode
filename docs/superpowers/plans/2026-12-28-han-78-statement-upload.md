@@ -18,18 +18,11 @@
 - `GET :id` keeps its shape apart from a nullable `bank`; warnings are only in the preview.
 - `candidate_bill` is always null; `linked` and `maybe_linked` are always empty.
 - Bank text (rows, warnings) never enters a log or an error body. The file is never stored.
+- Each group has two sums, `sum_out` and `sum_in`. `merchant` is the household's name of a known shop, the cleaned name of an unknown one, and the bank's text for anything but an expense.
 - Amounts are signed strings with two decimals. No floats: whole cents in `bigint`.
 - No `eslint-disable`, `@ts-ignore`, `as any`; no change to lint, arch, jscpd, knip, Squawk or tsconfig settings or baselines. Entities import only from `src/types` and `src/entities`.
 - `src/modules/bank-import/index.ts` never exports the upload or preview service: `household` imports that barrel and `market` imports `household`, so it would be a cycle.
 - Commits carry the configured git identity only: no `Co-Authored-By`, no «Generated with», no other attribution. Do not push.
-
-**Owner's answers pending** (spec, «Открытые вопросы»). The plan uses the recommended ones; if an answer differs, change only this:
-
-| Question | Where |
-|---|---|
-| О1, two sums | `sum_out` / `sum_in` in Task 5 and the numbers of Task 6 |
-| О2, bank text for non-expenses | `merchant` in `toPreviewGroups`, Task 5 |
-| О3, the household's name of a known shop | `name` in `findByNames`, Task 5 |
 
 ## Test Environment
 

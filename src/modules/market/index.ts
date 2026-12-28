@@ -4,3 +4,4 @@
 // loading this barrel never pulls the module graph (and its cycles) in.
 
 export { MarketService } from './market.service';
+export { rebuildMarketNames } from './market-names-rebuild';

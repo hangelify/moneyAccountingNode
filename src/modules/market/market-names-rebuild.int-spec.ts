@@ -32,6 +32,10 @@ describe('rebuildMarketNames (PostgreSQL)', () => {
     );
   });
 
+  let food = '';
+  let shop = '';
+  let gone = '';
+
   beforeEach(async () => {
     [h, other] = [randomUUID(), randomUUID()].sort() as [string, string];
     for (const id of [h, other]) {
@@ -40,13 +44,23 @@ describe('rebuildMarketNames (PostgreSQL)', () => {
         [id, userId],
       );
     }
+    [food, shop, gone] = [randomUUID(), randomUUID(), randomUUID()];
+    await sql(
+      `insert into categories (id, name, household_id, deleted_at)
+       values (?, 'Food', ?, null), (?, 'Gone', ?, now())`,
+      [food, h, gone, h],
+    );
+    await sql(
+      `insert into sub_categories (id, name, category_id) values (?, 'Shop', ?)`,
+      [shop, food],
+    );
   });
 
   afterEach(async () => {
-    for (const table of ['bills', 'markets', 'households']) {
-      const column = table === 'households' ? 'id' : 'household_id';
-      await sql(`delete from ${table} where ${column} in (?, ?)`, [h, other]);
-    }
+    await sql('delete from bills where household_id in (?, ?)', [h, other]);
+    await sql('delete from markets where household_id in (?, ?)', [h, other]);
+    await sql('delete from sub_categories where id = ?', [shop]);
+    await sql('delete from households where id in (?, ?)', [h, other]);
   });
 
   afterAll(async () => {
@@ -97,6 +111,33 @@ describe('rebuildMarketNames (PostgreSQL)', () => {
       [name, key, marketId],
     );
 
+  /** Gives a market a category to remember (HAN-73). */
+  const setRule = (
+    marketId: string,
+    rule: { category?: string; sub?: string; source: string; at: string },
+  ): Promise<Row[]> =>
+    sql(
+      `update markets set category_id = ?, sub_category_id = ?,
+                          category_source = ?, category_set_at = ?
+       where id = ?`,
+      [
+        rule.category ?? food,
+        rule.sub ?? null,
+        rule.source,
+        `${rule.at}T00:00:00Z`,
+        marketId,
+      ],
+    );
+  const ruleOf = async (marketId: string): Promise<unknown[]> => {
+    const [row] = await sql(
+      `select category_id, sub_category_id, category_source,
+              to_char(category_set_at at time zone 'UTC', 'YYYY-MM-DD') as set_at
+       from markets where id = ?`,
+      [marketId],
+    );
+    return Object.values(row ?? {});
+  };
+
   const bill = async (id: string): Promise<unknown[]> => {
     const [row] = await sql(
       'select market_id, market_name_raw from bills where id = ?',
@@ -141,7 +182,9 @@ describe('rebuildMarketNames (PostgreSQL)', () => {
 
   it('changes nothing without apply', async () => {
     const linella = await addMarket('Linella');
-    await addBill(await addMarket('Linella 222'));
+    const branch = await addMarket('Linella 222');
+    await addBill(branch);
+    await setRule(branch, { source: 'user', at: '2026-01-01' });
     const before = await everything();
 
     const [result] = await run({ apply: false });
@@ -160,6 +203,67 @@ describe('rebuildMarketNames (PostgreSQL)', () => {
       },
     });
     expect(await everything()).toEqual(before);
+  });
+
+  describe('the category a market remembers (HAN-73)', () => {
+    let linella = '';
+    let branch = '';
+    let third = '';
+
+    beforeEach(async () => {
+      linella = await addMarket('Linella');
+      branch = await addMarket('Linella 222');
+      third = await addMarket('Linella 35');
+    });
+
+    it('takes the category of a merged market', async () => {
+      await setRule(branch, { sub: shop, source: 'ai', at: '2026-01-01' });
+
+      await run();
+
+      expect(await liveMarkets()).toEqual(['Linella']);
+      expect(await ruleOf(linella)).toEqual([food, shop, 'ai', '2026-01-01']);
+    });
+
+    it("prefers the user's category", async () => {
+      await setRule(linella, { source: 'ai', at: '2026-02-02' });
+      await setRule(branch, { sub: shop, source: 'user', at: '2026-01-01' });
+
+      await run();
+
+      expect(await ruleOf(linella)).toEqual([food, shop, 'user', '2026-01-01']);
+    });
+
+    it('prefers the newer of two choices', async () => {
+      await setRule(branch, { source: 'user', at: '2026-01-01' });
+      await setRule(third, { sub: shop, source: 'user', at: '2026-01-02' });
+
+      await run();
+
+      expect(await ruleOf(linella)).toEqual([food, shop, 'user', '2026-01-02']);
+    });
+
+    it('prefers a category that is not deleted', async () => {
+      await setRule(linella, {
+        category: gone,
+        source: 'user',
+        at: '2026-02-02',
+      });
+      await setRule(branch, { source: 'ai', at: '2026-01-01' });
+
+      await run();
+
+      expect(await ruleOf(linella)).toEqual([food, null, 'ai', '2026-01-01']);
+    });
+
+    it('keeps its own category', async () => {
+      await setRule(linella, { sub: shop, source: 'user', at: '2026-01-01' });
+
+      await run();
+
+      expect(await liveMarkets()).toEqual(['Linella']);
+      expect(await ruleOf(linella)).toEqual([food, shop, 'user', '2026-01-01']);
+    });
   });
 
   it('merges duplicates', async () => {

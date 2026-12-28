@@ -6619,6 +6619,61 @@
           "enumItems": [],
           "mappedType": "string"
         },
+        "category_id": {
+          "name": "category_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "category_set_at": {
+          "name": "category_set_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "category_source": {
+          "name": "category_source",
+          "type": "market_category_source",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [
+            "user",
+            "ai"
+          ],
+          "mappedType": "unknown",
+          "nativeEnumName": "market_category_source"
+        },
         "city": {
           "name": "city",
           "type": "varchar(255)",
@@ -6738,6 +6793,23 @@
           "enumItems": [],
           "mappedType": "string"
         },
+        "sub_category_id": {
+          "name": "sub_category_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamptz(6)",
@@ -6791,7 +6863,14 @@
           "unique": true
         }
       ],
-      "checks": [],
+      "checks": [
+        {
+          "name": "markets_category_check",
+          "expression": "((category_id IS NULL) = (category_source IS NULL)) AND ((category_id IS NULL) = (category_set_at IS NULL)) AND ((sub_category_id IS NULL) OR (category_id IS NOT NULL))",
+          "definition": "CHECK ((((category_id IS NULL) = (category_source IS NULL)) AND ((category_id IS NULL) = (category_set_at IS NULL)) AND ((sub_category_id IS NULL) OR (category_id IS NOT NULL))))",
+          "columnName": "category_id"
+        }
+      ],
       "triggers": [
         {
           "name": "markets_budget_revision",
@@ -6806,6 +6885,17 @@
         }
       ],
       "foreignKeys": {
+        "markets_category_id_fkey": {
+          "columnNames": [
+            "category_id"
+          ],
+          "constraintName": "markets_category_id_fkey",
+          "localTableName": "public.markets",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.categories"
+        },
         "markets_household_id_fkey": {
           "columnNames": [
             "household_id"
@@ -6817,6 +6907,17 @@
           ],
           "referencedTableName": "public.households",
           "deleteRule": "cascade"
+        },
+        "markets_sub_category_id_fkey": {
+          "columnNames": [
+            "sub_category_id"
+          ],
+          "constraintName": "markets_sub_category_id_fkey",
+          "localTableName": "public.markets",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.sub_categories"
         }
       },
       "comment": null
@@ -8193,6 +8294,14 @@
         "API",
         "AUTH",
         "DATABASE"
+      ]
+    },
+    "market_category_source": {
+      "name": "market_category_source",
+      "schema": "public",
+      "items": [
+        "user",
+        "ai"
       ]
     },
     "market_name_source": {

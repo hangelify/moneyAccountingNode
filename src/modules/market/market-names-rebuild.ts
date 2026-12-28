@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/core';
 import { MarketNameSource } from '../../types/market-name-source.enum';
+import { mergeMarketCategories } from './market-category';
 import { execRows, lockMarketNames, toStoredName } from './market-names';
 import {
   type MarketNamesPlan,
@@ -181,6 +182,7 @@ async function write(
      where  b.market_id = v.id`,
     [JSON.stringify(losers)],
   );
+  await mergeMarketCategories(tx, losers);
   await execRows(
     tx,
     `update markets m set deleted_at = now(), updated_at = now()

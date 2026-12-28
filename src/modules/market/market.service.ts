@@ -14,11 +14,16 @@ import { CreateMarketDto } from './dto/create-market.dto';
 import { UpdateMarketDto } from './dto/update-market.dto';
 import { MarketResponseDto } from './dto/market-response.dto';
 import {
+  type MarketCategoryWrite,
+  writeMarketCategory,
+} from './market-category';
+import {
   execRows,
   type FoundMarket,
   holdLiveMarkets,
   lockMarketNames,
   lookupMarkets,
+  type MarketCategory,
   recordName,
   toStoredName,
 } from './market-names';
@@ -97,15 +102,34 @@ export class MarketService {
   }
 
   /**
-   * The live market of each name, for a preview: nothing is written. Unknown
-   * and blank names are absent.
+   * The live market of each name and the category it remembers (HAN-73), for
+   * a preview: nothing is written. Unknown and blank names are absent.
    */
   async findByNames(
     householdId: string,
     names: string[],
-  ): Promise<Map<string, string>> {
+  ): Promise<
+    Map<string, { market_id: string; category: MarketCategory | null }>
+  > {
     const found = await lookupMarkets(this.em, householdId, names);
-    return new Map([...found].map(([name, m]) => [name, m.market_id]));
+    return new Map(
+      [...found].map(([name, { market_id, category }]) => [
+        name,
+        { market_id, category },
+      ]),
+    );
+  }
+
+  /**
+   * Remembers the category for the market's future bank expenses, in the
+   * caller's transaction; false when nothing was written
+   * (`writeMarketCategory` says when).
+   */
+  rememberCategory(
+    em: EntityManager,
+    write: MarketCategoryWrite,
+  ): Promise<boolean> {
+    return writeMarketCategory(em, write);
   }
 
   private async lookup(

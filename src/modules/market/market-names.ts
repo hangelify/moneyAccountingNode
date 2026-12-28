@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/core';
 import { normalizeMerchant } from '../../common/utils/merchant-name';
+import type { MarketCategorySource } from '../../types/market-category-source.enum';
 import type { MarketNameSource } from '../../types/market-name-source.enum';
 
 const MAX_LENGTH = 255;
@@ -73,17 +74,66 @@ export async function holdLiveMarkets(
   return new Set(rows.map(({ id }) => id));
 }
 
+/** The category a market remembers, while it acts (see market-category.ts). */
+export interface MarketCategory {
+  category_id: string;
+  sub_category_id: string | null;
+  source: MarketCategorySource;
+}
+
 export interface FoundMarket {
   market_id: string;
+  category: MarketCategory | null;
   /** Whether the name itself is one of a live market's names. */
   recorded: boolean;
 }
 
 /**
+ * `lookupMarkets`: the household twice, then the names as jsonb (knex would
+ * expand an array into one placeholder per value).
+ */
+const LOOKUP = `with live_names as (
+   select n.name, n.key, n.market_id, n.created_at
+   from   market_names n
+   join   markets m on m.id = n.market_id and m.deleted_at is null
+   where  n.household_id = ?
+ ),
+ live_markets as (
+   select id, name from markets
+   where  household_id = ? and deleted_at is null
+ ),
+ found as (
+   select w.position,
+          coalesce(
+            (select id from live_markets where lower(name) = lower(w.name)),
+            r.market_id,
+            (select market_id from live_names where key = w.key
+             order by created_at limit 1),
+            (select id from live_markets where lower(name) = lower(w.display))
+          ) as market_id,
+          r.market_id is not null as recorded
+   from   jsonb_to_recordset(?::jsonb)
+            as w(position int, name text, key text, display text)
+   left   join live_names r on lower(r.name) = lower(w.name)
+ )
+ select f.position, f.market_id, f.recorded,
+        case when c.id is not null then json_build_object(
+          'category_id', c.id,
+          'sub_category_id', sc.id,
+          'source', m.category_source
+        ) end as category
+ from   found f
+ join   markets m on m.id = f.market_id
+ left   join categories c on c.id = m.category_id and c.deleted_at is null
+ left   join sub_categories sc on sc.id = m.sub_category_id
+          and sc.category_id = c.id and sc.deleted_at is null`;
+
+/**
  * The household's live market of each name, by the name as passed; unknown
  * and blank names are absent. In this order: the market's own name, a
  * recorded name, the key, and the name a new market would get, for a market
- * whose names are not recorded yet. One query, which writes nothing.
+ * whose names are not recorded yet. With the category the market remembers.
+ * One query, which writes nothing.
  */
 export async function lookupMarkets(
   em: EntityManager,
@@ -94,47 +144,20 @@ export async function lookupMarkets(
   if (wanted.length === 0) return new Map();
   const rows = await execRows<{
     position: number;
-    market_id: string | null;
+    market_id: string;
     recorded: boolean;
-  }>(
-    em,
-    // jsonb: knex would expand an array into one placeholder per value.
-    `with live_names as (
-       select n.name, n.key, n.market_id, n.created_at
-       from   market_names n
-       join   markets m on m.id = n.market_id and m.deleted_at is null
-       where  n.household_id = ?
-     ),
-     live_markets as (
-       select id, name from markets
-       where  household_id = ? and deleted_at is null
-     )
-     select w.position,
-            coalesce(
-              (select id from live_markets where lower(name) = lower(w.name)),
-              r.market_id,
-              (select market_id from live_names where key = w.key
-               order by created_at limit 1),
-              (select id from live_markets where lower(name) = lower(w.display))
-            ) as market_id,
-            r.market_id is not null as recorded
-     from   jsonb_to_recordset(?::jsonb)
-              as w(position int, name text, key text, display text)
-     left   join live_names r on lower(r.name) = lower(w.name)`,
-    [
-      householdId,
-      householdId,
-      JSON.stringify(
-        wanted.map((name, position) => ({ position, ...toStoredName(name) })),
-      ),
-    ],
-  );
+    category: MarketCategory | null;
+  }>(em, LOOKUP, [
+    householdId,
+    householdId,
+    JSON.stringify(
+      wanted.map((name, position) => ({ position, ...toStoredName(name) })),
+    ),
+  ]);
   return new Map(
-    rows.flatMap(({ position, market_id, recorded }) => {
+    rows.flatMap(({ position, ...found }) => {
       const name = wanted[position];
-      return name !== undefined && market_id
-        ? [[name, { market_id, recorded }] as const]
-        : [];
+      return name === undefined ? [] : [[name, found] as const];
     }),
   );
 }

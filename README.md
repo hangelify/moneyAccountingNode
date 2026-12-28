@@ -511,7 +511,7 @@ CI runs `npm run migrations:lint` (locally: `MIGRATIONS_BASE=dev npm run migrati
 
 ## Market names
 
-`npm run markets:names` records the names of markets that have none, computes the keys anew, merges markets that share a key and names what is left after its group ("Linella 222" becomes "Linella"; its bills keep "Linella 222"). It runs from the compiled code, so it works inside the production container.
+`npm run markets:names` records the names of markets that have none, computes the keys anew, merges markets that share a key and names what is left after its group ("Linella 222" becomes "Linella"; its bills keep "Linella 222"). The market that stays also keeps the category remembered for bank expenses; when several of the merged ones have one, a category that is not deleted wins, then the user's choice over the AI's, then the newest. It runs from the compiled code, so it works inside the production container.
 
 ```bash
 # Show what would change; writes nothing

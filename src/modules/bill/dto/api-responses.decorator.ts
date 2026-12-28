@@ -317,7 +317,7 @@ export const ApiUpdateBillResponses = () =>
     ApiResponse({
       status: 400,
       description:
-        'Invalid body, unknown market or sub-category, both market_id and new_market, or an item id that is not a line of this bill',
+        'Invalid body, unknown market or sub-category, both market_id and new_market, an item id that is not a line of this bill, or a category that cannot be remembered for the market',
     }),
     ApiResponse({ status: 401, description: 'Unauthorized' }),
   );

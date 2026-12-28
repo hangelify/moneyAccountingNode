@@ -58,6 +58,10 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'updated_at',
       'deleted_at',
       'household_id',
+      'category_id',
+      'sub_category_id',
+      'category_source',
+      'category_set_at',
     ],
     market_names: [
       'id',

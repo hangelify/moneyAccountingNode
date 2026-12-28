@@ -122,14 +122,16 @@ export class BankImportTransactionDto {
 
   @ApiProperty({
     example: 'LINELLA 222',
-    description: 'As the bank printed it',
+    description:
+      'As the bank printed it; empty for anything but an expense some time after the import is confirmed (30 days by default)',
   })
   raw_merchant!: string;
 
   @ApiProperty({
     type: String,
     nullable: true,
-    description: 'As the bank printed it; may name a person',
+    description:
+      'As the bank printed it; may name a person, so it becomes null some time after the import is confirmed (30 days by default)',
   })
   raw_description!: string | null;
 

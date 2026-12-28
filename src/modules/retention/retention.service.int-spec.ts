@@ -50,6 +50,7 @@ describe('RetentionService (PostgreSQL)', () => {
         sessionDays: 30,
         aiAuditRawDays: 30,
         unconfirmedImportDays: 7,
+        bankTextDays: 30,
       },
       2,
     );

@@ -1,17 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
+import { Logger } from '@nestjs/common';
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { BankCode } from '../../types/bank-code.enum';
 import { BankImportStatus } from '../../types/bank-import-status.enum';
 import { BankStatementFormat } from '../../types/bank-statement-format.enum';
-import { BankImportService } from '../bank-import';
+import { BankTransactionType } from '../../types/bank-transaction-type.enum';
+import { BankImportService, BankTransactionDedupService } from '../bank-import';
 import { RetentionService } from './retention.service';
 
 type Row = Record<string, unknown>;
 
 const DAY_MS = 86_400_000;
 const BATCH_SIZE = 2;
+const MERCHANT = 'P2P de IVAN POPESCU';
 
 const newHash = (): string =>
   createHash('sha256').update(randomUUID()).digest('hex');
@@ -67,7 +70,9 @@ describe('Bank import retention (PostgreSQL)', () => {
         operation_date: '2026-06-05',
         amount: '-55.69',
         currency: 'MDL',
-        raw_merchant: 'P2P de IVAN POPESCU',
+        raw_merchant: MERCHANT,
+        raw_description: 'IBAN MD00',
+        balance_after: '99.00',
         fingerprint: newHash(),
         type: 'transfer',
         ...row,
@@ -136,6 +141,7 @@ describe('Bank import retention (PostgreSQL)', () => {
         sessionDays: 30,
         aiAuditRawDays: 30,
         unconfirmedImportDays: 7,
+        bankTextDays: 30,
       },
       BATCH_SIZE,
     );
@@ -276,6 +282,182 @@ describe('Bank import retention (PostgreSQL)', () => {
 
       await retention.cancelAbandonedImports();
       expect(await state(id)).toEqual({ status: 'confirmed', rows: 1 });
+    });
+  });
+
+  describe('scrubBankText', () => {
+    const { EXPENSE, TRANSFER } = BankTransactionType;
+
+    /** An import uploaded 60 days ago and confirmed `age` days ago. */
+    const confirmed = (age: number, fields: Row = {}): Promise<string> =>
+      emptyImport(BankImportStatus.CONFIRMED, 60, {
+        confirmed_at: daysAgo(age),
+        ...fields,
+      });
+
+    const text = async (id: string): Promise<Row | undefined> =>
+      (
+        await sql(
+          `select raw_merchant, raw_description, balance_after
+           from bank_transactions where id = ?`,
+          [id],
+        )
+      )[0];
+
+    const wholeRow = (id: string): Promise<Row[]> =>
+      sql(`select to_jsonb(t) as row from bank_transactions t where t.id = ?`, [
+        id,
+      ]);
+
+    const otherColumns = (id: string): Promise<Row[]> =>
+      sql(
+        `select to_jsonb(t) - 'raw_merchant' - 'raw_description' - 'balance_after' as row
+         from bank_transactions t where t.id = ?`,
+        [id],
+      );
+
+    const cleared = (raw_merchant = ''): Row => ({
+      raw_merchant,
+      raw_description: null,
+      balance_after: null,
+    });
+
+    it.each(Object.values(BankTransactionType))(
+      'clears a %s row',
+      async (type) => {
+        const row = await addRow(await confirmed(31), { type });
+        const before = await otherColumns(row);
+
+        await retention.scrubBankText();
+
+        expect(await text(row)).toEqual(
+          cleared(type === EXPENSE ? MERCHANT : ''),
+        );
+        expect(await otherColumns(row)).toEqual(before);
+      },
+    );
+
+    it('leaves a statement confirmed 29 days ago', async () => {
+      const row = await addRow(await confirmed(29));
+      const before = await wholeRow(row);
+      await retention.scrubBankText();
+      expect(await wholeRow(row)).toEqual(before);
+    });
+
+    it('cleans a deleted budget', async () => {
+      const household_id = deletedHouseholdId;
+      const row = await addRow(await confirmed(31, { household_id }), {
+        household_id,
+      });
+      await retention.scrubBankText();
+      expect(await text(row)).toEqual(cleared());
+    });
+
+    it('does not rewrite cleared rows', async () => {
+      const importId = await confirmed(31);
+      await addRow(importId, { type: EXPENSE });
+      await addRow(importId, { type: TRANSFER, row_index: 1 });
+      const versions = (): Promise<Row[]> =>
+        sql(
+          `select id, xmin::text from bank_transactions where import_id = ? order by row_index`,
+          [importId],
+        );
+      await retention.scrubBankText();
+      const before = await versions();
+
+      expect(await retention.scrubBankText()).toBe(0);
+      expect(await versions()).toEqual(before);
+    });
+
+    it('clears a row that has only a merchant', async () => {
+      const row = await addRow(await confirmed(31), {
+        raw_description: null,
+        balance_after: null,
+      });
+      await retention.scrubBankText();
+      expect(await text(row)).toEqual(cleared());
+    });
+
+    it('still recognizes a cleared transaction', async () => {
+      const fingerprint = newHash();
+      const original = await addRow(await confirmed(31), {
+        type: EXPENSE,
+        status: 'created',
+        fingerprint,
+      });
+      await retention.scrubBankText();
+      expect(await text(original)).toEqual(cleared(MERCHANT));
+
+      const again = await emptyImport(BankImportStatus.PENDING, 0);
+      const copy = await addRow(again, { type: EXPENSE, fingerprint });
+      const marked = await orm.em
+        .fork()
+        .transactional((tx) =>
+          new BankTransactionDedupService().markAlreadyImported(tx, again),
+        );
+
+      expect(marked).toBe(1);
+      expect(
+        await sql(
+          'select status, duplicate_of_id from bank_transactions where id = ?',
+          [copy],
+        ),
+      ).toEqual([{ status: 'already_imported', duplicate_of_id: original }]);
+    });
+
+    it('works through more rows than one batch', async () => {
+      const importId = await confirmed(31);
+      const rows: string[] = [];
+      for (const row_index of [0, 1, 2]) {
+        rows.push(await addRow(importId, { row_index }));
+      }
+      expect(await retention.scrubBankText()).toBeGreaterThanOrEqual(
+        rows.length,
+      );
+      for (const row of rows) expect(await text(row)).toEqual(cleared());
+    });
+
+    it('skips a row another transaction holds', async () => {
+      const row = await addRow(await confirmed(31));
+      const before = await wholeRow(row);
+      await orm.em.fork().transactional(async (tx) => {
+        await sql(
+          'select id from bank_transactions where id = ? for update',
+          [row],
+          tx,
+        );
+        await withoutWaiting(retention.scrubBankText());
+      });
+      expect(await wholeRow(row)).toEqual(before);
+
+      await retention.scrubBankText();
+      expect(await text(row)).toEqual(cleared());
+    });
+  });
+
+  describe('runScheduled', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    it('logs counts only', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockReturnValue();
+      const error = jest.spyOn(Logger.prototype, 'error').mockReturnValue();
+      const abandoned = await importOf(BankImportStatus.PENDING, 8);
+      const old = await importOf(BankImportStatus.CONFIRMED, 31);
+
+      await retention.runScheduled();
+
+      expect(await state(abandoned)).toEqual(CANCELLED);
+      expect(
+        await sql(
+          'select raw_merchant from bank_transactions where import_id = ?',
+          [old],
+        ),
+      ).toEqual([{ raw_merchant: '' }]);
+      const logged = JSON.stringify(log.mock.calls);
+      expect(logged).toContain('abandoned bank import(s)');
+      expect(logged).toContain('bank transaction text(s)');
+      expect(logged).not.toMatch(/POPESCU|IBAN/);
+      expect(error).not.toHaveBeenCalled();
     });
   });
 });

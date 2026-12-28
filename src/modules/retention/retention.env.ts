@@ -10,6 +10,8 @@ export interface RetentionConfig {
   aiAuditRawDays: number;
   /** Bank imports nobody confirmed are cancelled this long after the upload. */
   unconfirmedImportDays: number;
+  /** Personal data of bank transactions is cleared this long after confirming. */
+  bankTextDays: number;
 }
 
 function readDays(name: string, fallback: number): number {
@@ -33,5 +35,6 @@ export function readRetentionConfig(): RetentionConfig {
       'UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS',
       7,
     ),
+    bankTextDays: readDays('BANK_TRANSACTION_RAW_RETENTION_DAYS', 30),
   };
 }

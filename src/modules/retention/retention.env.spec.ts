@@ -5,6 +5,7 @@ const VARS = [
   'SESSION_RETENTION_DAYS',
   'AI_AUDIT_RAW_RETENTION_DAYS',
   'UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS',
+  'BANK_TRANSACTION_RAW_RETENTION_DAYS',
 ] as const;
 
 describe('readRetentionConfig', () => {
@@ -23,6 +24,7 @@ describe('readRetentionConfig', () => {
       sessionDays: 30,
       aiAuditRawDays: 30,
       unconfirmedImportDays: 7,
+      bankTextDays: 30,
     });
   });
 
@@ -31,11 +33,13 @@ describe('readRetentionConfig', () => {
     process.env['SESSION_RETENTION_DAYS'] = '60';
     process.env['AI_AUDIT_RAW_RETENTION_DAYS'] = '90';
     process.env['UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS'] = '10';
+    process.env['BANK_TRANSACTION_RAW_RETENTION_DAYS'] = '45';
     expect(readRetentionConfig()).toEqual({
       refreshTokenDays: 14,
       sessionDays: 60,
       aiAuditRawDays: 90,
       unconfirmedImportDays: 10,
+      bankTextDays: 45,
     });
   });
 

@@ -1,5 +1,5 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiResponse } from '@nestjs/swagger';
+import { ApiExtraModels, ApiResponse, getSchemaPath } from '@nestjs/swagger';
 import {
   BankImportPreviewDto,
   ImportNotPendingDto,
@@ -9,6 +9,11 @@ import {
   BankImportDto,
   ImportNotCancellableDto,
 } from '../dto/bank-import-response.dto';
+import {
+  FileAlreadyImportedDto,
+  StatementNotReadDto,
+  UploadBusyDto,
+} from '../dto/bank-import-upload-errors.dto';
 
 type Decorator = MethodDecorator & ClassDecorator;
 
@@ -33,6 +38,48 @@ export const ApiListBankImportsResponses = (): Decorator =>
       type: [BankImportDto],
     }),
     accessErrors(),
+  );
+
+export const ApiUploadStatementResponses = (): Decorator =>
+  applyDecorators(
+    ApiExtraModels(FileAlreadyImportedDto, ImportNotPendingDto),
+    ApiResponse({
+      status: 201,
+      description: 'The new import, pending, with its preview',
+      type: BankImportPreviewDto,
+    }),
+    ApiResponse({
+      status: 400,
+      description: 'Not exactly one file in the field "file"',
+    }),
+    accessErrors(),
+    ApiResponse({
+      status: 409,
+      description:
+        'file_already_imported: another import has this file; not_pending: the import was cancelled while the file was being read',
+      schema: {
+        oneOf: [
+          { $ref: getSchemaPath(FileAlreadyImportedDto) },
+          { $ref: getSchemaPath(ImportNotPendingDto) },
+        ],
+      },
+    }),
+    ApiResponse({ status: 413, description: 'The file is over 5 MB' }),
+    ApiResponse({
+      status: 422,
+      description: 'The file was not read; the import is saved as failed',
+      type: StatementNotReadDto,
+    }),
+    ApiResponse({ status: 429, description: 'Over 10 uploads a minute' }),
+    ApiResponse({
+      status: 500,
+      description: 'Our error; the import is saved as failed (internal_error)',
+    }),
+    ApiResponse({
+      status: 503,
+      description: 'Another statement is being read; see Retry-After',
+      type: UploadBusyDto,
+    }),
   );
 
 export const ApiGetBankImportResponses = (): Decorator =>

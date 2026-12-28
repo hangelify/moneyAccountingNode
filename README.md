@@ -211,9 +211,13 @@ An import goes `processing` → `pending` or `failed`, and a `pending` one is co
 
 | Endpoint | Purpose |
 |----------|---------|
+| `POST /households/:hid/bank-imports` | Upload a statement (`multipart/form-data`, field `file`); answers with its preview |
 | `GET /households/:hid/bank-imports` | Imports with row counts, newest first, without cancelled ones |
 | `GET /households/:hid/bank-imports/:id` | One import with its rows |
+| `GET /households/:hid/bank-imports/:id/preview` | What a `pending` import holds: warnings, and its rows in groups with sums; otherwise 409 (`reason: not_pending`) |
 | `DELETE /households/:hid/bank-imports/:id` | Cancel a `processing` or `pending` import; otherwise 409 (`reason: not_cancellable`) |
+
+An upload is one PDF of maib, at most 5 MB, 10 a minute per IP. It is read within the request, in a worker thread that is stopped after 10 seconds or when the process has grown by 600 MB, and each server process reads one file at a time: a second upload gets 503 (`reason: busy`) with `Retry-After`. A file that cannot be read is a 422 (`reason: unsupported_file` or `parse_failed`, `import_id`), and its import stays in the list as `failed`; the same file can be uploaded again. `bank` is `null` until the file is read and when it is not a statement of a known bank. Lines that were not understood and totals that do not add up are `warnings` of the preview, not errors.
 
 ---
 

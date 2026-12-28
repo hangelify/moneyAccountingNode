@@ -31,22 +31,22 @@ export class StatementParser {
    * the file is to blame, another Error when we are.
    */
   async parse(file: Uint8Array): Promise<ParsedStatement> {
-    const reply = await this.run(file);
+    const reply = await run(file);
     if (reply.ok) return reply.statement;
     throw new StatementReadError(reply.code, reply.message, reply.bank);
   }
+}
 
-  private async run(file: Uint8Array): Promise<StatementReply> {
-    try {
-      return await runInWorker<StatementReply>(WORKER, file, LIMITS);
-    } catch (err) {
-      if (!(err instanceof WorkerLimitError)) throw err;
-      throw new StatementReadError(
-        BankImportErrorCode.UNSUPPORTED_FILE,
-        'The file takes too much time or memory to read',
-        null,
-        { cause: err },
-      );
-    }
+async function run(file: Uint8Array): Promise<StatementReply> {
+  try {
+    return await runInWorker<StatementReply>(WORKER, file, LIMITS);
+  } catch (err) {
+    if (!(err instanceof WorkerLimitError)) throw err;
+    throw new StatementReadError(
+      BankImportErrorCode.UNSUPPORTED_FILE,
+      'The file takes too much time or memory to read',
+      null,
+      { cause: err },
+    );
   }
 }

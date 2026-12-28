@@ -6,7 +6,10 @@ import { MarketModule } from '../market/market.module';
 import { BankImportController } from './bank-import.controller';
 import { BankImportService } from './bank-import.service';
 import { BankImportPreviewService } from './bank-import-preview.service';
+import { BankImportUploadService } from './bank-import-upload.service';
 import { BankTransactionDedupService } from './bank-transaction-dedup.service';
+import { StatementSaver } from './statement-saver.service';
+import { StatementParser } from './statement/statement-parser';
 
 @Module({
   imports: [
@@ -18,7 +21,10 @@ import { BankTransactionDedupService } from './bank-transaction-dedup.service';
   providers: [
     BankImportService,
     BankImportPreviewService,
+    BankImportUploadService,
     BankTransactionDedupService,
+    StatementParser,
+    StatementSaver,
   ],
 })
 export class BankImportModule {}

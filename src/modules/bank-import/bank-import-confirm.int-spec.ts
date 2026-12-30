@@ -12,7 +12,9 @@ import { BankBillService } from '../bill';
 import { ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';
+import { RetentionService } from '../retention/testing';
 import { BankImportConfirmService } from './bank-import-confirm.service';
+import { BankImportService } from './bank-import.service';
 import { BankTransactionDedupService } from './bank-transaction-dedup.service';
 import {
   ImportAction,
@@ -87,7 +89,7 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     rows: StatementRow[],
     { run = sql, ...over }: Row & { run?: Sql } = {},
   ): Promise<Statement> => {
-    const household_id = householdId;
+    const household_id = over['household_id'] ?? householdId;
     const id = await insert(
       'bank_imports',
       {
@@ -177,26 +179,31 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       ])
     )[0]?.['n'];
 
-  /** All that confirming may write. */
-  const everything = async (): Promise<unknown> =>
+  /** All that confirming may write, in both households. */
+  const everything = (): Promise<Row[][]> =>
     Promise.all(
       [
-        'select * from bank_imports where household_id = ? order by id',
-        'select * from bank_transactions where household_id = ? order by id',
-        'select * from bills where household_id = ? order by id',
-        'select * from markets where household_id = ? order by id',
-        'select * from market_names where household_id = ? order by name',
-      ].map((query) => sql(query, [householdId])),
+        'bank_imports',
+        'bank_transactions',
+        'bills',
+        'markets',
+        'market_names',
+      ].map((table) =>
+        sql(`select * from ${table} where household_id in (?, ?) order by id`, [
+          householdId,
+          otherId,
+        ]),
+      ),
     );
 
-  /** Waits until a query on another connection waits for a lock. */
-  const somebodyWaits = async (): Promise<void> => {
+  /** Waits until this many queries on other connections wait for a lock. */
+  const somebodyWaits = async (count = 1): Promise<void> => {
     for (let attempt = 0; attempt < 500; attempt++) {
       const rows = await sql(
         `select 1 from pg_stat_activity
          where datname = current_database() and wait_event_type = 'Lock'`,
       );
-      if (rows.length > 0) return;
+      if (rows.length >= count) return;
       await setTimeout(10);
     }
     throw new Error('Nobody waited for a lock');
@@ -206,6 +213,7 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
   const inTheWayOf = async <T>(
     work: (run: Sql) => Promise<unknown>,
     action: () => Promise<T>,
+    waiters = 1,
   ): Promise<T> => {
     let waiting: Promise<T> | undefined;
     await orm.em.fork().transactional(async (em) => {
@@ -216,7 +224,7 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       waiting = action();
       // A rejection is the caller's, but not before the transaction ends.
       waiting.catch(() => undefined);
-      await somebodyWaits();
+      await somebodyWaits(waiters);
     });
     return defined(waiting);
   };
@@ -330,6 +338,44 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     ]);
   });
 
+  it('bills what the account was debited, fee included, in its currency', async () => {
+    const june = await statement([
+      {
+        amount: '-5005.00',
+        original_amount: '-5000.00',
+        original_currency: 'MDL',
+        fee: '5.00',
+        raw_merchant: 'ATM',
+        type: 'cash_withdrawal',
+        status: 'skipped',
+      },
+      {
+        amount: '-831.16',
+        original_amount: '-40.70',
+        original_currency: 'EUR',
+      },
+    ]);
+    await confirm(june, [
+      decide(june, 0, RESTORE, {
+        split: [
+          { category_id: food, amount: 5000 },
+          { category_id: home, amount: 5 },
+        ],
+      }),
+    ]);
+    expect(
+      await sql(
+        `select b.amount, b.currency from bank_transactions t
+         join bills b on b.id = t.bill_id
+         where t.import_id = ? order by t.row_index`,
+        [june.id],
+      ),
+    ).toEqual([
+      { amount: '5005.00', currency: 'MDL' },
+      { amount: '40.70', currency: 'EUR' },
+    ]);
+  });
+
   it('returns the same result again', async () => {
     const june = await statement([PURCHASE, OTHER_PURCHASE]);
     const first = await confirm(june);
@@ -365,6 +411,59 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
         { index: 1, field: 'transaction_id' },
         { index: 2, field: 'category_id' },
       ],
+    });
+    expect(await everything()).toEqual(before);
+  });
+
+  it.each<[string, string, () => Promise<Partial<ImportDecisionDto>>]>([
+    [
+      'a category of another household',
+      'category_id',
+      async () => ({
+        category_id: await insert('categories', {
+          household_id: otherId,
+          name: 'Theirs',
+        }),
+      }),
+    ],
+    [
+      'a group of another household',
+      'group_id',
+      async () => ({
+        group_id: await insert('category_groups', {
+          household_id: otherId,
+          name: 'Theirs',
+        }),
+      }),
+    ],
+    [
+      'a row of another household',
+      'transaction_id',
+      async () => {
+        const { rows } = await statement([OTHER_PURCHASE], {
+          household_id: otherId,
+        });
+        return { transaction_id: rows[0] };
+      },
+    ],
+    [
+      'a row of another import',
+      'transaction_id',
+      async () => {
+        const { rows } = await statement([OTHER_PURCHASE]);
+        return { transaction_id: rows[0] };
+      },
+    ],
+  ])('refuses %s', async (_name, field, foreign) => {
+    const june = await statement([PURCHASE, { amount: '-3.00' }]);
+    const decisions = [
+      decide(june, 1, CREATE, { category_id: food }),
+      decide(june, 0, CREATE, await foreign()),
+    ];
+    const before = await everything();
+    expect(await refusalOf(confirm(june, decisions))).toMatchObject({
+      statusCode: 400,
+      errors: [{ index: 1, field }],
     });
     expect(await everything()).toEqual(before);
   });
@@ -428,6 +527,68 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     );
     expect(body).toMatchObject({ statusCode: 404 });
     expect(await billCount()).toBe(0);
+  });
+
+  it.each<[string, () => Promise<unknown>, (id: string) => Promise<unknown>]>([
+    [
+      'the user',
+      () => Promise.resolve(),
+      (id) => new BankImportService(orm.em).cancel(householdId, id),
+    ],
+    [
+      'the nightly retention',
+      () =>
+        sql(
+          `update bank_imports set created_at = now() - interval '8 days'
+           where household_id = ?`,
+          [householdId],
+        ),
+      () =>
+        new RetentionService(
+          orm.em,
+          {
+            refreshTokenDays: 7,
+            sessionDays: 30,
+            aiAuditRawDays: 30,
+            unconfirmedImportDays: 7,
+            bankTextDays: 30,
+          },
+          100,
+        ).cancelAbandonedImports(),
+    ],
+  ])('waits for a cancel by %s', async (_name, prepare, cancel) => {
+    const june = await statement([PURCHASE, TRANSFER]);
+    await prepare();
+    // The cancel locks the import and then waits for its rows, held here;
+    // the confirmation comes second and waits for the import.
+    let cancelling: Promise<unknown> | undefined;
+    const body = await refusalOf(
+      inTheWayOf(
+        async (run) => {
+          await run(
+            'select 1 from bank_transactions where import_id = ? for update',
+            [june.id],
+          );
+          cancelling = cancel(june.id);
+          cancelling.catch(() => undefined);
+          await somebodyWaits();
+        },
+        () => confirm(june),
+        2,
+      ),
+    );
+    await cancelling;
+
+    expect(body).toMatchObject({
+      statusCode: 409,
+      reason: 'not_pending',
+      status: 'cancelled',
+    });
+    const [imports, ...written] = await everything();
+    expect(imports).toMatchObject([
+      { id: june.id, status: 'cancelled', confirmed_at: null },
+    ]);
+    expect(written).toEqual([[], [], [], []]);
   });
 
   it.each([false, true])(

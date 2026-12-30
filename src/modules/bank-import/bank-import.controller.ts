@@ -133,7 +133,7 @@ export class BankImportController {
   @ApiOperation({
     summary: 'Turn a pending import into bills by the decisions about its rows',
     description:
-      'All or nothing. A bill is in the currency of the purchase. Without a decision a new row becomes a bill and the others stay as they are. A confirmed import answers with its current counts, and the decisions do nothing.',
+      'All or nothing. A bill is in the currency of the purchase; in the currency of the account it is the debited amount, fee included. Without a decision a new row becomes a bill and the others stay as they are. A confirmed import answers with its current counts, and the decisions do nothing.',
   })
   @ApiParam(IMPORT_ID_PARAM)
   @ApiConfirmBankImportResponses()

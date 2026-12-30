@@ -106,6 +106,21 @@ describe('planConfirm', () => {
     ]);
   });
 
+  it("takes the debited amount in the account's currency", () => {
+    const withdrawal = row('W', {
+      amount: '-5005.00',
+      original_amount: '-5000.00',
+      original_currency: Currency.MDL,
+      type: BankTransactionType.CASH_WITHDRAWAL,
+      status: SKIPPED,
+    });
+    expect(
+      plan([decide('W', RESTORE, { name: 'Наличные' })], {
+        rows: [withdrawal],
+      }).expenses,
+    ).toMatchObject([{ expense: { amount: 5005, currency: 'MDL' } }]);
+  });
+
   it("passes the user's choice on", () => {
     const choice = {
       category_id: 'food',

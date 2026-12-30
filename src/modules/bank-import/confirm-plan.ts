@@ -159,8 +159,12 @@ function toExpense(
   index: number | null,
   decision?: ImportDecisionDto,
 ): BankExpense {
+  // In the account's own currency the debited amount counts: the original one
+  // leaves the bank's fee out.
   const [amount, currency] =
-    row.original_amount != null && row.original_currency != null
+    row.original_amount != null &&
+    row.original_currency != null &&
+    row.original_currency !== row.currency
       ? [row.original_amount, row.original_currency]
       : [row.amount, row.currency];
   return {

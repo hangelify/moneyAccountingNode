@@ -14,7 +14,7 @@
 
 - Actions are `create`, `skip`, `restore`. No `link`, no `bill_id`, no `candidate_bill`: linking and remembering the bank's name for a bill's shop are HAN-288.
 - At most 5000 decisions; 2 to 20 parts in `split`; `name` 1 to 255 characters after trimming; JSON body 1 MB.
-- A bill is in the currency of the purchase: `original_amount`/`original_currency` when set, else `amount`/`currency`, without the sign. Parts add up to that amount, compared in cents.
+- A bill is in the currency of the purchase: `original_amount`/`original_currency` when the original currency differs from the account's, else the debited `amount`/`currency`, the bank's fee included, without the sign. Parts add up to that amount, compared in cents.
 - The bank's text of anything but an `expense` never becomes a market, a market name, a line name or a description. `market_name_raw` of a bank bill stays empty.
 - Bank text never enters a log or an error body: log the error's class and code only.
 - `src/modules/bank-import/index.ts` never exports the confirm service: `household` imports that barrel, `bill` imports `household`, so it would be a cycle.
@@ -209,6 +209,7 @@ export function planConfirm(rows: BankTransaction[], before: Map<string, BankTra
 |---|---|---|
 | `follows the groups without decisions` | P, T, I, D, `[]` | one expense for P: index null, `55.69`, MDL, its text as `merchant`, `remember_category: true`; nothing skipped, no errors |
 | `takes the currency of the purchase` | P with −831.16 MDL, original −40.70 EUR | `40.70`, EUR |
+| `takes the debited amount in the account's currency` | `restore` a withdrawal of −5005.00 MDL, original −5000.00 MDL | `5005.00`, MDL |
 | `passes the user's choice on` | `create` P with category, group, `remember_category: false` | the same fields, index 0 |
 | `skips any row` | `skip` P, T, D | all three in `skipped`, no expenses |
 | `restores a transfer` | `restore` T with `name` | `merchant: null`, `name`, `100.00` |
@@ -340,7 +341,7 @@ Expected: PASS, no drift. Unset the variables afterwards.
 
 In `bank-imports.e2e-spec.ts`: `GET :id` of a confirmed import has its `warnings` with `text`, of one without them `[]`; the list still has no `warnings`. Change the test `shows a failed import of an unknown bank` accordingly.
 - [ ] **Step 2: Run them.** `E2E test/bank-import-confirm.e2e-spec.ts test/bank-imports.e2e-spec.ts`. Expected: FAIL.
-- [ ] **Step 3: Implement.** The route with `@HttpCode(HttpStatus.OK)`. In `configureApp`: `app.useBodyParser('json', { limit: '1mb' })`, before the pipes. Not a parser mounted on this path alone: Nest recognizes parsers by the function's name and would then leave the other routes without one. Swagger: 200, 400 as `oneOf` of `ManualBatchErrorResponseDto` and `ValidationErrorResponseDto`, 401, 403, 404, 409 `ImportNotPendingDto`, 413; the split's description says its amounts are in the currency of the purchase.
+- [ ] **Step 3: Implement.** The route with `@HttpCode(HttpStatus.OK)`. In `configureApp`: `app.useBodyParser('json', { limit: '1mb' })`, before the pipes. Not a parser mounted on this path alone: Nest recognizes parsers by the function's name and would then leave the other routes without one. Swagger: 200, 400 as `oneOf` of `ManualBatchErrorResponseDto` and `ValidationErrorResponseDto`, 401, 403, 404, 409 `ImportNotPendingDto`, 413; the split's description says which amount its parts add up to.
 - [ ] **Step 4: Document** in `README.md`: the route in the table; under it the defaults, the three actions, the currency, what is remembered, the repeat, the 400 by row; `warnings` in `GET :id`. Correct the sentence that calls `warnings` a part of the preview only.
 - [ ] **Step 5: Check.** The command of step 2 plus `test/bank-import-upload.e2e-spec.ts test/bank-import-preview.e2e-spec.ts test/http-hardening.e2e-spec.ts test/manual-batch.e2e-spec.ts src/modules/bill/bank-bill.int-spec.ts src/modules/bank-import/bank-import-confirm.int-spec.ts`; `UNIT confirm-bank-import.dto confirm-plan bank-import`; type-check; ESLint on every changed file. Expected: PASS.
 - [ ] **Step 6: Commit** `feat(bank-import): confirm an import over HTTP (HAN-81)`, then `docker stop han81_postgres`.

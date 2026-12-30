@@ -76,7 +76,7 @@ export class ImportDecisionDto {
     minItems: MIN_PARTS,
     maxItems: MAX_PARTS,
     description:
-      'One bill with a line per part. The parts sum to the amount in the currency of the purchase: original_amount when the row has one, else amount, without the sign. Not with skip',
+      'One bill with a line per part. The parts sum to the amount of the bill: original_amount when original_currency differs from currency, else amount, without the sign. Not with skip',
   })
   @IsArray()
   @ArrayMinSize(MIN_PARTS)

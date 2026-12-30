@@ -103,18 +103,20 @@ export class MarketService {
 
   /**
    * The live market of each name, with its own name and the category it
-   * remembers (HAN-73), for a preview: nothing is written. Unknown and blank names are absent.
+   * remembers (HAN-73): nothing is written. Unknown and blank names are
+   * absent. Reads in the caller's transaction when given `em`.
    */
   async findByNames(
     householdId: string,
     names: string[],
+    em: EntityManager = this.em,
   ): Promise<
     Map<
       string,
       { market_id: string; name: string; category: MarketCategory | null }
     >
   > {
-    const found = await lookupMarkets(this.em, householdId, names);
+    const found = await lookupMarkets(em, householdId, names);
     return new Map(
       [...found].map(([wanted, { market_id, name, category }]) => [
         wanted,

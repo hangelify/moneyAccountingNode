@@ -22,6 +22,7 @@ import {
 } from './errors';
 import {
   classifyError,
+  errorLabel,
   failureKind,
   InvalidResponseError,
 } from './internal/error-classifier';
@@ -233,6 +234,7 @@ export class AiGatewayService {
       const attemptId = begun?.attemptId;
       const finishAttempt = async (
         args: Omit<FinishAttemptArgs, 'attemptId'>,
+        error?: unknown,
       ): Promise<void> => {
         if (!attemptId) return;
         // The usage goes into the log too: if this write fails, it is the
@@ -245,7 +247,14 @@ export class AiGatewayService {
           outputTokens: args.outputTokens,
         })}`;
         await this.audit(what, () =>
-          this.logger.finishAttempt({ attemptId, ...args }),
+          this.logger.finishAttempt({
+            attemptId,
+            ...args,
+            ...(task.keepsAnswersPrivate &&
+            args.status === AiAttemptStatus.FAILED
+              ? { errorMessage: errorLabel(error), rawText: undefined }
+              : {}),
+          }),
         );
       };
       const t0 = Date.now();
@@ -270,15 +279,18 @@ export class AiGatewayService {
       } catch (err) {
         const { code, message } = classifyError(err);
         const invalid = err instanceof InvalidResponseError ? err : undefined;
-        await finishAttempt({
-          status: AiAttemptStatus.FAILED,
-          errorCode: code,
-          errorMessage: message,
-          rawText: invalid?.raw,
-          inputTokens: invalid?.usage?.inputTokens,
-          outputTokens: invalid?.usage?.outputTokens,
-          latencyMs: Date.now() - t0,
-        });
+        await finishAttempt(
+          {
+            status: AiAttemptStatus.FAILED,
+            errorCode: code,
+            errorMessage: message,
+            rawText: invalid?.raw,
+            inputTokens: invalid?.usage?.inputTokens,
+            outputTokens: invalid?.usage?.outputTokens,
+            latencyMs: Date.now() - t0,
+          },
+          err,
+        );
         lastError = err;
         failures.push(failureKind(err));
         continue;
@@ -287,15 +299,18 @@ export class AiGatewayService {
       const parsed = task.outputSchema.safeParse(res.json);
       const latencyMs = Date.now() - t0;
       if (!parsed.success) {
-        await finishAttempt({
-          status: AiAttemptStatus.FAILED,
-          errorCode: AiAttemptErrorCode.SCHEMA_INVALID,
-          errorMessage: parsed.error.message,
-          rawText: res.text,
-          inputTokens: res.usage?.inputTokens,
-          outputTokens: res.usage?.outputTokens,
-          latencyMs,
-        });
+        await finishAttempt(
+          {
+            status: AiAttemptStatus.FAILED,
+            errorCode: AiAttemptErrorCode.SCHEMA_INVALID,
+            errorMessage: parsed.error.message,
+            rawText: res.text,
+            inputTokens: res.usage?.inputTokens,
+            outputTokens: res.usage?.outputTokens,
+            latencyMs,
+          },
+          parsed.error,
+        );
         lastError = parsed.error;
         failures.push('other');
         continue;

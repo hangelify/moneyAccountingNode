@@ -31,6 +31,7 @@ import { BankImportService } from './bank-import.service';
 import { BankImportConfirmService } from './bank-import-confirm.service';
 import { BankImportPreviewService } from './bank-import-preview.service';
 import { BankImportUploadService } from './bank-import-upload.service';
+import { IMPORT_ID_PARAM } from './decorators/import-id-param';
 import {
   ApiCancelBankImportResponses,
   ApiConfirmBankImportResponses,
@@ -46,12 +47,6 @@ import {
 } from './dto/bank-import-response.dto';
 import { ConfirmBankImportDto } from './dto/confirm-bank-import.dto';
 import { MAX_STATEMENT_BYTES } from './statement/read-statement';
-
-const IMPORT_ID_PARAM = {
-  name: 'id',
-  description: 'Bank import unique identifier',
-  example: '123e4567-e89b-12d3-a456-426614174000',
-};
 
 @ApiTags('bank-imports')
 @Controller('households/:hid/bank-imports')

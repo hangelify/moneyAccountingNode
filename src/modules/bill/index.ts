@@ -27,6 +27,13 @@ export { ParsedAndCategorizedBillSchema } from './tasks/schemas/parsed-and-categ
 export { ParsedBillSchema } from './tasks/schemas/parsed-bill.schema';
 export { BillPhotoProcessor } from './batch/bill-photo.processor';
 export type { BillAiOrchestrator } from './bill-ai.orchestrator';
+export { AiErrorResponseDto } from './dto/parsed-bill-response.dto';
+export {
+  AiGatewayErrorFilter,
+  type AiErrorTexts,
+} from './filters/ai-gateway-error.filter';
+export { AiHttpExceptionFilter } from './filters/ai-http-exception.filter';
+export { AiUsageLimitFilter } from './filters/ai-usage-limit.filter';
 export { BillCrudService } from './bill-crud.service';
 export { BillPhotoService } from './bill-photo.service';
 export { SpendingBreakdownService } from './spending-breakdown.service';
@@ -38,4 +45,10 @@ export {
 } from './household-conversion';
 export { UnconvertedDto } from './dto/household-conversion.dto';
 export { lineTargetSql } from './limited-categories';
-export { rejectRows } from './manual-batch-lines';
+export {
+  type BatchRefs,
+  liveTarget,
+  loadBatchRefs,
+  rejectRows,
+} from './manual-batch-lines';
+export { type CategoryNumbering, numberCategories } from './category-numbering';

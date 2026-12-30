@@ -185,5 +185,8 @@ export const COPIED_COLUMNS: Readonly<Record<CopiedTable, readonly string[]>> =
       'status',
       'bill_id',
       'duplicate_of_id',
+      'category_id',
+      'sub_category_id',
+      'category_confidence',
     ],
   };

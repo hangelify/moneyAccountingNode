@@ -1,6 +1,7 @@
 import { applyDecorators } from '@nestjs/common';
 import { ApiExtraModels, ApiResponse, getSchemaPath } from '@nestjs/swagger';
 import {
+  AiErrorResponseDto,
   ManualBatchErrorResponseDto,
   ValidationErrorResponseDto,
 } from '../../bill';
@@ -110,6 +111,49 @@ export const ApiGetBankImportPreviewResponses = (): Decorator =>
       type: ImportNotPendingDto,
     }),
   );
+
+/** Every error of this endpoint has the AiErrorResponseDto body. */
+export const ApiCategorizeBankImportResponses = (): Decorator => {
+  const errors: [status: number, description: string][] = [
+    [400, 'Malformed import id'],
+    [401, 'Unauthorized'],
+    [403, 'Not a member of the household'],
+    [404, 'Bank import not found'],
+    [422, 'Every AI provider refused the request'],
+    [
+      429,
+      'Per-user AI limit (per minute / per 24 h, shared with parse-photo; see Retry-After) or daily AI budget exceeded',
+    ],
+    [500, 'Our error; nothing is written'],
+    [502, 'The AI providers failed or gave an unusable answer'],
+    [
+      503,
+      'AI is busy or unavailable, see Retry-After; or not configured, without Retry-After',
+    ],
+  ];
+  return applyDecorators(
+    ApiExtraModels(AiErrorResponseDto, ImportNotPendingDto),
+    ApiResponse({
+      status: 200,
+      description: 'The preview with the suggested categories',
+      type: BankImportPreviewDto,
+    }),
+    ...errors.map(([status, description]) =>
+      ApiResponse({ status, description, type: AiErrorResponseDto }),
+    ),
+    ApiResponse({
+      status: 409,
+      description:
+        'The import is not pending, or was confirmed or cancelled while the AI was thinking',
+      schema: {
+        allOf: [
+          { $ref: getSchemaPath(AiErrorResponseDto) },
+          { $ref: getSchemaPath(ImportNotPendingDto) },
+        ],
+      },
+    }),
+  );
+};
 
 export const ApiConfirmBankImportResponses = (): Decorator =>
   applyDecorators(

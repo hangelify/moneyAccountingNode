@@ -6,11 +6,14 @@ import {
   ImportAction,
   type ImportDecisionDto,
 } from './dto/confirm-bank-import.dto';
+import { suggestionOf } from './shop-categories';
 
 export interface ConfirmPlan {
   /** In the order of the statement. */
   expenses: { row: BankTransaction; expense: BankExpense }[];
   skipped: BankTransaction[];
+  /** The bank's texts of the purchases whose category the user refused, those that become no bill too. */
+  refused: string[];
   errors: ManualBatchRowErrorDto[];
 }
 
@@ -29,7 +32,8 @@ interface Decided {
   spent: boolean;
 }
 
-const TARGET_FIELDS = ['category_id', 'sub_category_id', 'group_id'] as const;
+const CATEGORY_FIELDS = ['category_id', 'sub_category_id'] as const;
+const TARGET_FIELDS = [...CATEGORY_FIELDS, 'group_id'] as const;
 const { NEW, SKIPPED, ALREADY_IMPORTED } = BankTransactionStatus;
 
 /**
@@ -90,7 +94,19 @@ export function planConfirm(
       expenses.push({ row, expense: toExpense(row, index, decision) });
     }
   }
-  return { expenses, skipped, errors };
+  return { expenses, skipped, refused: refusedTexts(byId, decisions), errors };
+}
+
+function refusedTexts(
+  rows: Map<string, BankTransaction>,
+  decisions: ImportDecisionDto[],
+): string[] {
+  return decisions.flatMap(({ transaction_id, no_category }) => {
+    const row = rows.get(transaction_id);
+    return no_category === true && row && hasShop(row)
+      ? [row.raw_merchant]
+      : [];
+  });
 }
 
 function problemsOf(decided: Decided): Problem[] {
@@ -104,9 +120,12 @@ function problemsOf(decided: Decided): Problem[] {
         ...nameProblems(decided),
       ];
     case ImportAction.SKIP:
-      return [...TARGET_FIELDS, 'split' as const, 'name' as const]
-        .filter((field) => decided.decision[field] != null)
-        .map((field) => ({ field, message: `Send no ${field} with skip` }));
+      return [
+        ...[...TARGET_FIELDS, 'split' as const, 'name' as const].filter(
+          (field) => decided.decision[field] != null,
+        ),
+        ...(decided.decision.no_category === true ? ['no_category'] : []),
+      ].map((field) => ({ field, message: `Send no ${field} with skip` }));
     case ImportAction.RESTORE:
       return [
         ...restoreProblems(decided),
@@ -128,10 +147,22 @@ function restoreProblems({ row, before, spent }: Decided): Problem[] {
 }
 
 function targetProblems(decision: ImportDecisionDto): Problem[] {
-  if (decision.split == null) return [];
-  return TARGET_FIELDS.filter((field) => decision[field] != null).map(
-    (field) => ({ field, message: `Send split or ${field}, not both` }),
-  );
+  const conflicts = (
+    fields: readonly ((typeof TARGET_FIELDS)[number] | 'split')[],
+    other: string,
+  ): Problem[] =>
+    fields
+      .filter((field) => decision[field] != null)
+      .map((field) => ({
+        field,
+        message: `Send ${other} or ${field}, not both`,
+      }));
+  return [
+    ...(decision.split == null ? [] : conflicts(TARGET_FIELDS, 'split')),
+    ...(decision.no_category === true
+      ? conflicts([...CATEGORY_FIELDS, 'split'], 'no_category')
+      : []),
+  ];
 }
 
 /** A name is for a restored row without a shop, and such a row needs one. */
@@ -179,5 +210,7 @@ function toExpense(
     name: decision?.name ?? undefined,
     split: decision?.split ?? undefined,
     remember_category: decision?.remember_category ?? true,
+    no_category: decision?.no_category === true || undefined,
+    suggested: hasShop(row) ? suggestionOf(row) : undefined,
   };
 }

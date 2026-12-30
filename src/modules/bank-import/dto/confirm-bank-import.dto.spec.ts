@@ -111,8 +111,13 @@ describe('ConfirmBankImportDto', () => {
       { remember_category: 'yes' },
       'remember_category.isBoolean',
     ],
+    ['no_category in words', { no_category: 'yes' }, 'no_category.isBoolean'],
   ])('refuses %s', (_name, over, failure) => {
     expect(decisionFailures(over)).toContain(`decisions.0.${failure}`);
+  });
+
+  it.each([true, false, null])('accepts no_category %s', (no_category) => {
+    expect(decisionFailures({ no_category })).toEqual([]);
   });
 
   it('trims a name', () => {

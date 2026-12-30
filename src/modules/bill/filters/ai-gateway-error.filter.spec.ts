@@ -1,6 +1,9 @@
 import { Logger } from '@nestjs/common';
 import type { ArgumentsHost } from '@nestjs/common';
-import { AiGatewayErrorFilter } from './ai-gateway-error.filter';
+import {
+  AiGatewayErrorFilter,
+  type AiErrorTexts,
+} from './ai-gateway-error.filter';
 import {
   AiGatewayExhaustedError,
   AiImageStorageError,
@@ -10,14 +13,17 @@ import {
 import type { FailureKind } from '../../ai-gateway';
 
 describe('AiGatewayErrorFilter', () => {
-  function run(exception: Parameters<AiGatewayErrorFilter['catch']>[0]) {
+  function run(
+    exception: Parameters<AiGatewayErrorFilter['catch']>[0],
+    filter = new AiGatewayErrorFilter(),
+  ) {
     const status = jest.fn().mockReturnThis();
     const json = jest.fn();
     const header = jest.fn().mockReturnThis();
     const host = {
       switchToHttp: () => ({ getResponse: () => ({ status, json, header }) }),
     } as unknown as ArgumentsHost;
-    new AiGatewayErrorFilter().catch(exception, host);
+    filter.catch(exception, host);
     return { status, json, header };
   }
 
@@ -114,6 +120,34 @@ describe('AiGatewayErrorFilter', () => {
       message: 'Invalid input for photo recognition',
       request_id: null,
     });
+  });
+
+  it('gives the texts of another task with the same statuses', () => {
+    jest.spyOn(Logger.prototype, 'error').mockReturnValue();
+    class OtherFilter extends AiGatewayErrorFilter {
+      protected override readonly texts: AiErrorTexts = {
+        notAvailable: 'not available',
+        invalidInput: 'invalid input',
+        rejected: 'rejected',
+      };
+    }
+    const answers = [
+      new NoCapableProviderError('t', 'req-uuid'),
+      new AiInputInvalidError('t', new Error('bad input')),
+      exhausted(['rejected']),
+    ].map((err) => {
+      const { json } = run(err, new OtherFilter());
+      const [body] = json.mock.calls[0] as [
+        { statusCode: number; message: string },
+      ];
+      return [body.statusCode, body.message];
+    });
+    expect(answers).toEqual([
+      [503, 'not available'],
+      [400, 'invalid input'],
+      [422, 'rejected'],
+    ]);
+    jest.restoreAllMocks();
   });
 
   it('answers 503 with Retry-After when the image cannot be stored', () => {

@@ -25,6 +25,12 @@ export abstract class AiTask<In, Out> {
   readonly modelOverrides?: Partial<Record<ProviderName, string>>;
   readonly maxOutputTokens?: number;
   readonly temperature?: number;
+  /**
+   * The audit of a failed attempt keeps neither the model's raw answer nor the
+   * text of the error, which may quote it or the prompt: only the error's
+   * code, class and HTTP status.
+   */
+  readonly keepsAnswersPrivate?: boolean;
 
   abstract buildRequest(input: In): Promise<TaskRequest>;
 }

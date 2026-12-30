@@ -31,6 +31,17 @@ interface Mapped {
   retryAfterSec?: number;
 }
 
+/** What the messages say about the task that failed. */
+export interface AiErrorTexts {
+  /** 503 without a configured provider. */
+  notAvailable: string;
+  /** 400 */
+  invalidInput: string;
+  /** 422: every provider refused the request. */
+  rejected: string;
+}
+
+/** Of the photo of a receipt; the filter of another task overrides `texts`. */
 @Catch(
   AiGatewayExhaustedError,
   NoCapableProviderError,
@@ -38,6 +49,11 @@ interface Mapped {
   AiImageStorageError,
 )
 export class AiGatewayErrorFilter implements ExceptionFilter<AiGatewayError> {
+  protected readonly texts: AiErrorTexts = {
+    notAvailable: 'Photo recognition is not available',
+    invalidInput: 'Invalid input for photo recognition',
+    rejected: 'The image was not accepted for recognition; retake the photo',
+  };
   private readonly log = new Logger(AiGatewayErrorFilter.name);
 
   catch(exception: AiGatewayError, host: ArgumentsHost): void {
@@ -53,7 +69,7 @@ export class AiGatewayErrorFilter implements ExceptionFilter<AiGatewayError> {
       );
     }
     const res = host.switchToHttp().getResponse<Response>();
-    const m = map(exception);
+    const m = map(exception, this.texts);
     if (m.retryAfterSec !== undefined) {
       res.header('Retry-After', String(m.retryAfterSec));
     }
@@ -65,19 +81,19 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function map(e: AiGatewayError): Mapped {
+function map(e: AiGatewayError, texts: AiErrorTexts): Mapped {
   if (e instanceof NoCapableProviderError) {
     // A configuration gap: retrying soon will not help.
     return {
       status: HttpStatus.SERVICE_UNAVAILABLE,
-      message: 'Photo recognition is not available',
+      message: texts.notAvailable,
       requestId: e.requestId,
     };
   }
   if (e instanceof AiInputInvalidError) {
     return {
       status: HttpStatus.BAD_REQUEST,
-      message: 'Invalid input for photo recognition',
+      message: texts.invalidInput,
       requestId: null,
     };
   }
@@ -89,16 +105,16 @@ function map(e: AiGatewayError): Mapped {
       retryAfterSec: AI_UNAVAILABLE_RETRY_AFTER_SEC,
     };
   }
-  return mapExhausted(e);
+  return mapExhausted(e, texts);
 }
 
-function mapExhausted(e: AiGatewayExhaustedError): Mapped {
+function mapExhausted(e: AiGatewayExhaustedError, texts: AiErrorTexts): Mapped {
   const all = (kind: FailureKind) =>
     e.failures.length > 0 && e.failures.every((f) => f === kind);
   if (all('rejected')) {
     return {
       status: HttpStatus.UNPROCESSABLE_ENTITY,
-      message: 'The image was not accepted for recognition; retake the photo',
+      message: texts.rejected,
       requestId: e.parentId,
     };
   }

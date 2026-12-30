@@ -32,9 +32,21 @@ export class PreviewCategoryDto {
 
   @ApiProperty({
     enum: MarketCategorySource,
-    description: 'Who chose it for the shop',
+    description:
+      'Who chose it for the shop; ai for a suggestion too, which the shop remembers once the import is confirmed',
   })
   source!: MarketCategorySource;
+
+  @ApiProperty({
+    type: Number,
+    minimum: 0.6,
+    maximum: 1,
+    nullable: true,
+    example: 0.85,
+    description:
+      'How sure the AI is of its suggestion; null for a category the shop remembers',
+  })
+  confidence!: number | null;
 }
 
 export class PreviewRowDto {
@@ -82,7 +94,7 @@ export class PreviewRowDto {
     type: PreviewCategoryDto,
     nullable: true,
     description:
-      'The category remembered for the shop; null for anything but an expense',
+      'The category the shop remembers, else the one the AI suggests; null for anything but an expense',
   })
   category!: PreviewCategoryDto | null;
 
@@ -155,6 +167,14 @@ export class BankImportPreviewDto extends BankImportDto {
     description: 'What to check before trusting the rows',
   })
   warnings!: StatementWarningDto[];
+
+  @ApiProperty({
+    type: 'integer',
+    example: 0,
+    description:
+      'New shops the AI was not asked about yet. Call POST :id/categorize while it is over 0, and stop at an error',
+  })
+  unasked_shops!: number;
 
   @ApiProperty({ type: PreviewGroupsDto })
   groups!: PreviewGroupsDto;

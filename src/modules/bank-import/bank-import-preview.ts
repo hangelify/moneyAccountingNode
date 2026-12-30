@@ -2,18 +2,25 @@ import { normalizeMerchant } from '../../common/utils/merchant-name';
 import type { BankTransaction } from '../../entities/bank-transaction.entity';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import { BankTransactionType } from '../../types/bank-transaction-type.enum';
+import { MarketCategorySource } from '../../types/market-category-source.enum';
+import { type BatchRefs, liveTarget } from '../bill';
 import type { MarketService } from '../market';
 import type {
+  PreviewCategoryDto,
   PreviewGroupDto,
   PreviewGroupsDto,
   PreviewRowDto,
   PreviewTotalsDto,
   PreviewTypeTotalsDto,
 } from './dto/bank-import-preview.dto';
+import { suggestionOf } from './shop-categories';
 import { fromCents, toCents } from './statement/maib-values';
 
 /** The household's shops by the bank's text of an expense. */
 export type KnownShops = Awaited<ReturnType<MarketService['findByNames']>>;
+
+/** The live categories among those suggested for the rows. */
+type SuggestedRefs = Pick<BatchRefs, 'categories' | 'subCats'>;
 
 /** A pending import has no created or linked rows: bills come with confirming. */
 const GROUP_OF: Record<BankTransactionStatus, keyof PreviewGroupsDto> = {
@@ -29,13 +36,14 @@ const GROUP_OF: Record<BankTransactionStatus, keyof PreviewGroupsDto> = {
 export function toPreviewGroups(
   rows: BankTransaction[],
   shops: KnownShops,
+  refs: SuggestedRefs,
 ): PreviewGroupsDto {
   const inGroup = (group: keyof PreviewGroupsDto): BankTransaction[] =>
     rows.filter(({ status }) => GROUP_OF[status] === group);
   const toGroup = (group: keyof PreviewGroupsDto): PreviewGroupDto => {
     const own = inGroup(group);
     return Object.assign(totalsOf(own), {
-      rows: own.map((row) => toRow(row, shops)),
+      rows: own.map((row) => toRow(row, shops, refs)),
     });
   };
   return {
@@ -72,7 +80,11 @@ function totalsOf(rows: BankTransaction[]): PreviewTotalsDto {
   };
 }
 
-function toRow(row: BankTransaction, shops: KnownShops): PreviewRowDto {
+function toRow(
+  row: BankTransaction,
+  shops: KnownShops,
+  refs: SuggestedRefs,
+): PreviewRowDto {
   const expense = row.type === BankTransactionType.EXPENSE;
   const shop = expense ? shops.get(row.raw_merchant) : undefined;
   // Cleaning is made for shops: it would spoil the text of a transfer.
@@ -87,7 +99,24 @@ function toRow(row: BankTransaction, shops: KnownShops): PreviewRowDto {
     original_amount: row.original_amount ?? null,
     original_currency: row.original_currency ?? null,
     merchant: shop?.name ?? cleaned?.display ?? row.raw_merchant,
-    category: shop?.category ?? null,
+    category: expense ? categoryOf(row, shop?.category, refs) : null,
     candidate_bill: null,
+  };
+}
+
+/** What the shop remembers, else what the AI suggests while it is live. */
+function categoryOf(
+  row: BankTransaction,
+  remembered: Omit<PreviewCategoryDto, 'confidence'> | null | undefined,
+  refs: SuggestedRefs,
+): PreviewCategoryDto | null {
+  if (remembered) return { ...remembered, confidence: null };
+  const target = liveTarget(suggestionOf(row), refs);
+  if (!target) return null;
+  return {
+    category_id: target.category_id,
+    sub_category_id: target.sub_category_id ?? null,
+    source: MarketCategorySource.AI,
+    confidence: row.category_confidence ?? null,
   };
 }

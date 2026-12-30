@@ -707,6 +707,74 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     },
   );
 
+  describe('suggestions of the AI (HAN-79)', () => {
+    const suggested = (): StatementRow => ({
+      ...PURCHASE,
+      category_id: food,
+      category_confidence: '0.8',
+    });
+
+    /** The shops of the household with the category each remembers. */
+    const rules = (): Promise<Row[]> =>
+      sql(
+        `select name, category_id, category_source from markets
+         where household_id = ?`,
+        [householdId],
+      );
+
+    it('remembers the suggestions of rows left alone', async () => {
+      const june = await statement([suggested()]);
+      await confirm(june);
+      expect(
+        await sql(
+          `select l.category_id from bill_sub_categories l
+           join bills b on b.id = l.bill_id where b.household_id = ?`,
+          [householdId],
+        ),
+      ).toEqual([{ category_id: food }]);
+      expect(await rules()).toEqual([
+        { name: 'Linella', category_id: food, category_source: 'ai' },
+      ]);
+    });
+
+    it('leaves no rule for a skipped row', async () => {
+      const june = await statement([suggested()]);
+      await confirm(june, [decide(june, 0, SKIP)]);
+      expect(await rules()).toEqual([]);
+    });
+
+    it('remembers no suggestion refused for a row found again', async () => {
+      const other = { amount: '-20.00', raw_merchant: 'LINELLA 35' };
+      const june = await statement([suggested()]);
+      const july = await statement([suggested(), { ...suggested(), ...other }]);
+      // Taken by the first statement too, but not remembered there.
+      await confirm(june, [
+        decide(june, 0, CREATE, { remember_category: false }),
+      ]);
+      await confirm(july, [decide(july, 0, CREATE, { no_category: true })]);
+      expect(await rowsOf(july)).toMatchObject([
+        { status: 'already_imported' },
+        { status: 'created' },
+      ]);
+      expect(await rules()).toEqual([
+        { name: 'Linella', category_id: null, category_source: null },
+      ]);
+    });
+
+    it('leaves no rule for an operation another statement brought', async () => {
+      const june = await statement([PURCHASE]);
+      const july = await statement([suggested()]);
+      await confirm(june);
+      await confirm(july);
+      expect(await rowsOf(july)).toMatchObject([
+        { status: 'already_imported' },
+      ]);
+      expect(await rules()).toEqual([
+        { name: 'Linella', category_id: null, category_source: null },
+      ]);
+    });
+  });
+
   it('does not wait for rates', async () => {
     const saveRates = jest
       .spyOn(bills, 'saveRates')

@@ -1,4 +1,6 @@
 import type { BankTransaction } from '../../entities/bank-transaction.entity';
+import { Category } from '../../entities/category.entity';
+import { SubCategory } from '../../entities/sub-category.entity';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import { BankTransactionType } from '../../types/bank-transaction-type.enum';
 import { Currency } from '../../types/currency.enum';
@@ -91,6 +93,7 @@ describe('planConfirm', () => {
         },
       ],
       skipped: [],
+      refused: [],
       errors: [],
     });
   });
@@ -131,6 +134,112 @@ describe('planConfirm', () => {
     const { expenses, errors } = plan([decide('P', CREATE, choice)]);
     expect(errors).toEqual([]);
     expect(expenses).toMatchObject([{ expense: { index: 0, ...choice } }]);
+  });
+
+  describe('a suggestion of the AI (HAN-79)', () => {
+    const suggestion = {
+      category: Object.assign(new Category(), { id: 'food' }),
+      sub_category: Object.assign(new SubCategory(), { id: 'bread' }),
+      category_confidence: 0.8,
+    };
+
+    it.each<[string, BankTransactionStatus, ImportDecisionDto[]]>([
+      ['without a decision', NEW, []],
+      ['with create', NEW, [decide('P', CREATE)]],
+      ['with restore', ALREADY_IMPORTED, [decide('P', RESTORE)]],
+    ])('passes the suggestion on %s', (_name, status, decisions) => {
+      const suggested = row('P', { status, ...suggestion });
+      const { expenses } = plan(decisions, { rows: [suggested] });
+      expect(expenses).toMatchObject([
+        {
+          expense: {
+            suggested: { category_id: 'food', sub_category_id: 'bread' },
+            category_id: undefined,
+          },
+        },
+      ]);
+    });
+
+    it('has none for a transfer', () => {
+      const { expenses } = plan([decide('T', RESTORE, { name: 'Аренда' })], {
+        rows: [Object.assign({}, T, suggestion)],
+      });
+      expect(expenses[0]?.expense.suggested).toBeUndefined();
+    });
+
+    it('has none when the AI was not sure', () => {
+      const unsure = row('P', { ...suggestion, category_confidence: 0.5 });
+      const { expenses } = plan([], { rows: [unsure] });
+      expect(expenses[0]?.expense.suggested).toBeUndefined();
+    });
+  });
+
+  describe('no_category (HAN-79)', () => {
+    const NO = { no_category: true };
+
+    it.each<[string, string, ImportAction, Partial<ImportDecisionDto>]>([
+      ['create', 'P', CREATE, {}],
+      ['restore', 'D', RESTORE, {}],
+      ['a group', 'P', CREATE, { group_id: 'pets' }],
+      ['remember_category', 'P', CREATE, { remember_category: true }],
+      ['a named transfer', 'T', RESTORE, { name: 'Аренда' }],
+      ['a grouped transfer', 'T', RESTORE, { group_id: 'pets' }],
+    ])('goes with %s', (_name, id, action, over) => {
+      const passed = { ...NO, ...over };
+      const { expenses, errors } = plan([decide(id, action, passed)], {
+        rows: ROWS.filter((r) => r.id === id),
+      });
+      expect(errors).toEqual([]);
+      expect(expenses).toMatchObject([{ expense: passed }]);
+    });
+
+    it.each<[string, ImportDecisionDto, string[]]>([
+      [
+        'a category',
+        decide('P', CREATE, { ...NO, category_id: 'a' }),
+        ['category_id'],
+      ],
+      [
+        'a sub-category',
+        decide('P', CREATE, { ...NO, sub_category_id: 'b' }),
+        ['sub_category_id'],
+      ],
+      [
+        'both',
+        decide('P', CREATE, { ...NO, category_id: 'a', sub_category_id: 'b' }),
+        ['category_id', 'sub_category_id'],
+      ],
+      [
+        'parts',
+        decide('P', CREATE, { ...NO, split: [{ amount: 1 }, { amount: 2 }] }),
+        ['split'],
+      ],
+      ['skip', decide('P', SKIP, NO), ['no_category']],
+      ['a transfer without a name', decide('T', RESTORE, NO), ['name']],
+    ])('is refused with %s', (_name, decision, fields) => {
+      expect(errorsOf([decision])).toEqual(fields.map((field) => [0, field]));
+    });
+
+    it('keeps the refusal of a row found again', () => {
+      const found = row('P', { status: ALREADY_IMPORTED });
+      expect(
+        plan([decide('P', CREATE, NO)], { rows: [found], before: { P: NEW } }),
+      ).toEqual({
+        expenses: [],
+        skipped: [],
+        refused: ['LINELLA 222'],
+        errors: [],
+      });
+    });
+
+    it.each([false, null])('means nothing when %s', (value) => {
+      const off = { no_category: value } as Partial<ImportDecisionDto>;
+      const category = { category_id: 'a' };
+      expect(plan([decide('P', CREATE, { ...off, ...category })])).toEqual(
+        plan([decide('P', CREATE, category)]),
+      );
+      expect(plan([decide('P', SKIP, off)])).toEqual(plan([skipP]));
+    });
   });
 
   it('passes the parts on', () => {
@@ -190,6 +299,7 @@ describe('planConfirm', () => {
       expect(plan(decisions, { rows: [found], before: { P: NEW } })).toEqual({
         expenses: [],
         skipped: [],
+        refused: [],
         errors: [],
       });
     },

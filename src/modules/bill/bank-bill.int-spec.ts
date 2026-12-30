@@ -401,6 +401,226 @@ describe('BankBillService (PostgreSQL)', () => {
     ]);
   });
 
+  describe('a suggestion of the AI (HAN-79)', () => {
+    const foodLine = (): Row => ({
+      raw_name: 'Linella',
+      category_id: food,
+      sub_category_id: bread,
+      group_id: null,
+    });
+    const homeLine = (): Row => ({
+      raw_name: 'Linella',
+      category_id: home,
+      sub_category_id: null,
+      group_id: null,
+    });
+    const bareLine = {
+      raw_name: 'Linella',
+      category_id: null,
+      sub_category_id: null,
+      group_id: null,
+    };
+    const noRule = {
+      name: 'Linella',
+      category_id: null,
+      sub_category_id: null,
+      category_source: null,
+    };
+
+    const suggested = (over: Partial<BankExpense> = {}): BankExpense =>
+      expense({
+        suggested: { category_id: food, sub_category_id: bread },
+        ...over,
+      });
+
+    /** The lines of the bills of `expenses`, in their order. */
+    const linesAfter = async (...expenses: BankExpense[]): Promise<Row[]> =>
+      (
+        await Promise.all((await save(...expenses)).map((b) => linesOf(b)))
+      ).flat();
+
+    const setByUser = (): Promise<Row[]> =>
+      sql(
+        `update markets set category_source = 'user' where household_id = ?`,
+        [householdId],
+      );
+
+    const ruleTimes = (): Promise<Row[]> =>
+      sql('select category_set_at from markets where household_id = ?', [
+        householdId,
+      ]);
+
+    const remove = (
+      table: 'categories' | 'sub_categories',
+      id: string,
+    ): Promise<Row[]> =>
+      sql(`update ${table} set deleted_at = now() where id = ?`, [id]);
+
+    it('takes and remembers a suggestion', async () => {
+      expect(await linesAfter(suggested({ index: null }))).toMatchObject([
+        foodLine(),
+      ]);
+      expect(await markets()).toEqual([foodRule]);
+    });
+
+    it("prefers the shop's category", async () => {
+      await linella(home);
+      const before = await ruleTimes();
+      expect(await linesAfter(suggested())).toMatchObject([homeLine()]);
+      expect(await markets()).toEqual([
+        { ...userRule(home), category_source: 'ai' },
+      ]);
+      expect(await ruleTimes()).toEqual(before);
+    });
+
+    it("prefers the user's choice", async () => {
+      expect(await linesAfter(suggested({ category_id: home }))).toMatchObject([
+        homeLine(),
+      ]);
+      expect(await markets()).toEqual([userRule(home)]);
+    });
+
+    it.each([false, true])(
+      "keeps a user's choice made for another row, swapped: %s",
+      async (swapped) => {
+        const rows = [
+          suggested({ category_id: home }),
+          suggested({ index: 1, merchant: 'LINELLA 35' }),
+        ];
+        const lines = [homeLine(), foodLine()];
+        expect(
+          await linesAfter(...(swapped ? rows.toReversed() : rows)),
+        ).toMatchObject(swapped ? lines.toReversed() : lines);
+        expect(await markets()).toEqual([userRule(home)]);
+      },
+    );
+
+    it('leaves no rule for a category not to remember', async () => {
+      expect(
+        await linesAfter(
+          suggested({ category_id: home, remember_category: false }),
+        ),
+      ).toMatchObject([homeLine()]);
+      expect(await markets()).toEqual([noRule]);
+    });
+
+    it('uses a suggestion without remembering it', async () => {
+      expect(
+        await linesAfter(suggested({ remember_category: false })),
+      ).toMatchObject([foodLine()]);
+      expect(await markets()).toEqual([noRule]);
+    });
+
+    it('puts a group over a suggestion', async () => {
+      expect(await linesAfter(suggested({ group_id: pets }))).toMatchObject([
+        { ...foodLine(), group_id: pets },
+      ]);
+      expect(await markets()).toEqual([foodRule]);
+    });
+
+    it('ignores a suggestion for a split', async () => {
+      const lines = await linesAfter(
+        suggested({
+          amount: 3,
+          split: [
+            { group_id: pets, amount: 1 },
+            { category_id: home, amount: 2 },
+          ],
+        }),
+      );
+      expect(lines).toMatchObject([
+        { category_id: null, group_id: pets },
+        { category_id: home, group_id: null },
+      ]);
+      expect(await markets()).toEqual([noRule]);
+    });
+
+    it('ignores a suggestion deleted meanwhile', async () => {
+      await remove('categories', food);
+      expect(await linesAfter(suggested())).toMatchObject([bareLine]);
+      expect(await markets()).toEqual([noRule]);
+    });
+
+    it('keeps the category of a deleted sub-category', async () => {
+      await remove('sub_categories', bread);
+      expect(await linesAfter(suggested())).toMatchObject([
+        { ...foodLine(), sub_category_id: null },
+      ]);
+      expect(await markets()).toEqual([{ ...foodRule, sub_category_id: null }]);
+    });
+
+    it('replaces a rule whose category is deleted', async () => {
+      await linella(home);
+      await setByUser();
+      await remove('categories', home);
+      expect(await linesAfter(suggested())).toMatchObject([foodLine()]);
+      expect(await markets()).toEqual([foodRule]);
+    });
+
+    it('leaves an expense without a category', async () => {
+      expect(await linesAfter(suggested({ no_category: true }))).toMatchObject([
+        bareLine,
+      ]);
+      expect(await markets()).toEqual([noRule]);
+    });
+
+    it("leaves the shop's category as it was", async () => {
+      await linella(home);
+      await setByUser();
+      const before = await ruleTimes();
+      expect(await linesAfter(suggested({ no_category: true }))).toMatchObject([
+        bareLine,
+      ]);
+      expect(await markets()).toEqual([userRule(home)]);
+      expect(await ruleTimes()).toEqual(before);
+    });
+
+    it('takes a group without a category', async () => {
+      expect(
+        await linesAfter(suggested({ no_category: true, group_id: pets })),
+      ).toMatchObject([{ ...bareLine, group_id: pets }]);
+      expect(await markets()).toEqual([noRule]);
+    });
+
+    it.each([false, true])(
+      'remembers no refused suggestion, swapped: %s',
+      async (swapped) => {
+        const rows = [
+          suggested({ no_category: true }),
+          suggested({ index: 1, merchant: 'LINELLA 35' }),
+        ];
+        const lines = [bareLine, foodLine()];
+        expect(
+          await linesAfter(...(swapped ? rows.toReversed() : rows)),
+        ).toMatchObject(swapped ? lines.toReversed() : lines);
+        expect(await markets()).toEqual([noRule]);
+      },
+    );
+
+    it('remembers a choice next to a refusal', async () => {
+      expect(
+        await linesAfter(
+          suggested({ no_category: true }),
+          suggested({ index: 1, category_id: home }),
+        ),
+      ).toMatchObject([bareLine, homeLine()]);
+      expect(await markets()).toEqual([userRule(home)]);
+    });
+
+    it('remembers the suggestion of the latest operation', async () => {
+      await save(
+        suggested({
+          bill_date: '2026-06-07',
+          suggested: { category_id: home },
+        }),
+        suggested({ index: 1 }),
+      );
+      expect(await markets()).toEqual([
+        { ...userRule(home), category_source: 'ai' },
+      ]);
+    });
+  });
+
   it('reports every bad expense', async () => {
     const gone = await insert('category_groups', {
       household_id: householdId,

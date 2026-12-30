@@ -95,6 +95,10 @@ class TunedPingTask extends PingTask {
   }
 }
 
+class PrivatePingTask extends PingTask {
+  override readonly keepsAnswersPrivate = true;
+}
+
 interface VisionIn {
   data: Buffer;
 }
@@ -424,6 +428,76 @@ describe('AiGatewayService', () => {
     expect(attempts[1]?.status).toBe(AiAttemptStatus.SUCCESS);
     expect(attempts[1]?.provider_name).toBe('deepseek');
     expect(parents[0]?.chosen_attempt_id).toBe(defined(attempts[1]).id);
+  });
+
+  describe('a task that keeps its answers private', () => {
+    const NAME = 'Linella';
+    const usage = { inputTokens: 7, outputTokens: 9 };
+
+    it.each<[string, () => Promise<LlmResponse>, AiAttemptErrorCode, string]>([
+      [
+        'an answer of the wrong schema',
+        okResponse({ ok: NAME }, `{"ok":"${NAME}"}`),
+        AiAttemptErrorCode.SCHEMA_INVALID,
+        'ZodError',
+      ],
+      [
+        'an answer that is not JSON',
+        errResponse(
+          new InvalidResponseError(`"${NAME}" is not JSON`, NAME, usage),
+        ),
+        AiAttemptErrorCode.INVALID_RESPONSE,
+        'InvalidResponseError',
+      ],
+      [
+        'a truncated answer',
+        errResponse(new TruncatedResponseError(`cut: ${NAME}`, NAME, usage)),
+        AiAttemptErrorCode.TRUNCATED,
+        'TruncatedResponseError',
+      ],
+      [
+        'a refused request',
+        errResponse(
+          Object.assign(new Error(`Bad input: ${NAME}`), { status: 400 }),
+        ),
+        AiAttemptErrorCode.PROVIDER_ERROR,
+        'Error, status 400',
+      ],
+    ])(
+      'records %s without its text',
+      async (_name, answer, error_code, error_message) => {
+        const provider = new FakeLlmProvider(
+          'anthropic',
+          new Set<Capability>(['text', 'json']),
+          [answer],
+        );
+        const svc = await boot([provider]);
+        await cleanupOwnedRows();
+
+        await expect(
+          svc.run(new PrivatePingTask(), { n: 1 }),
+        ).rejects.toBeInstanceOf(AiGatewayExhaustedError);
+
+        const fork = em.fork();
+        const parent = await fork.findOneOrFail(AiRequest, {
+          task_name: 'test.ping',
+        });
+        const attempts = await fork.find(AiRequestAttempt, {
+          ai_request: parent.id,
+        });
+        expect(attempts).toMatchObject([
+          { error_code, error_message, raw_response_text: null },
+        ]);
+        const rows: unknown = await fork.getConnection().execute(
+          `select row_to_json(r)::text as request, row_to_json(a)::text as attempt
+             from ai_requests r join ai_request_attempts a on a.ai_request_id = r.id
+             where r.id = ?`,
+          [parent.id],
+        );
+        expect(rows).toHaveLength(1);
+        expect(JSON.stringify(rows)).not.toContain(NAME);
+      },
+    );
   });
 
   it('fails over when the first provider throws a non-transient error', async () => {

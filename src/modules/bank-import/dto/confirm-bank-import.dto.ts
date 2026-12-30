@@ -47,7 +47,7 @@ export class ImportDecisionDto {
   @ApiPropertyOptional({
     format: 'uuid',
     description:
-      "The bill's category; without one the category the shop remembers. Not with split or skip",
+      "The bill's category; without one the category the shop remembers, else the one suggested in the preview. Not with split, no_category or skip",
   })
   @IsUUID()
   @IsOptional()
@@ -56,7 +56,7 @@ export class ImportDecisionDto {
   @ApiPropertyOptional({
     format: 'uuid',
     description:
-      'With a category_id, one of its sub-categories. Not with split or skip',
+      'With a category_id, one of its sub-categories. Not with split, no_category or skip',
   })
   @IsUUID()
   @IsOptional()
@@ -103,11 +103,20 @@ export class ImportDecisionDto {
   @ApiPropertyOptional({
     default: true,
     description:
-      'false: the shop does not remember the category chosen here for its next statements',
+      'false: the shop does not remember the category chosen here, or the suggested one, for its next statements',
   })
   @IsBoolean()
   @IsOptional()
   remember_category?: boolean;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'true: the bill has no category, neither the one the shop remembers nor the suggested one, and the shop remembers no suggestion. A group_id may go with it; not with category_id, sub_category_id, split or skip',
+  })
+  @IsBoolean()
+  @IsOptional()
+  no_category?: boolean;
 }
 
 export class ConfirmBankImportDto {

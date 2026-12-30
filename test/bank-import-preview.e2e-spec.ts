@@ -67,12 +67,19 @@ describe('Bank import preview (e2e)', () => {
       raw_description: 'private',
     });
 
-    const { currency, warnings: shown, groups, ...head } = await preview(id);
+    const {
+      currency,
+      warnings: shown,
+      groups,
+      unasked_shops,
+      ...head
+    } = await preview(id);
 
     expect([head]).toEqual(
       (await imports.send('get', '', user).expect(200)).body,
     );
     expect(currency).toBe('MDL');
+    expect(unasked_shops).toBe(1);
     expect(shown).toEqual(warnings);
     const transfer = { count: 1, sum_out: '0.00', sum_in: '10.00' };
     expect(groups).toEqual({
@@ -142,9 +149,79 @@ describe('Bank import preview (e2e)', () => {
           category_id: category,
           sub_category_id: null,
           source: 'user',
+          confidence: null,
         },
       },
     ]);
+  });
+
+  describe('a category suggested by the AI (HAN-79)', () => {
+    const addCategory = (name = 'Preview food'): Promise<string> =>
+      imports.insert('categories', { household_id: user.householdId, name });
+
+    it('counts the shops the AI was not asked about', async () => {
+      const id = await imports.addImport(user.householdId);
+      const rows = [
+        await imports.addRow(user.householdId, id, 0),
+        await imports.addRow(user.householdId, id, 1, {
+          raw_merchant: 'LINELLA 35',
+        }),
+      ];
+      expect((await preview(id)).unasked_shops).toBe(1);
+      for (const row of rows) {
+        await imports.sql(
+          'update bank_transactions set category_confidence = 0 where id = ?',
+          [row],
+        );
+      }
+      expect((await preview(id)).unasked_shops).toBe(0);
+    });
+
+    it('does not count a shop with a category', async () => {
+      await imports.insert('markets', {
+        household_id: user.householdId,
+        name: 'Linella',
+        category_id: await addCategory(),
+        category_source: 'ai',
+        category_set_at: '2026-06-01T00:00:00Z',
+      });
+      const id = await imports.addImport(user.householdId);
+      await imports.addRow(user.householdId, id, 0);
+      expect((await preview(id)).unasked_shops).toBe(0);
+    });
+
+    it('counts nothing in a budget without categories', async () => {
+      await imports.sql(
+        'update categories set deleted_at = now() where household_id = ?',
+        [user.householdId],
+      );
+      const id = await imports.addImport(user.householdId);
+      await imports.addRow(user.householdId, id, 0);
+      expect((await preview(id)).unasked_shops).toBe(0);
+    });
+
+    it('shows a suggestion while its category is live', async () => {
+      const category = await addCategory();
+      const id = await imports.addImport(user.householdId);
+      await imports.addRow(user.householdId, id, 0, {
+        category_id: category,
+        category_confidence: '0.8',
+      });
+      const shown = async (): Promise<unknown> =>
+        (await preview(id)).groups.new.rows[0]?.category;
+
+      expect(await shown()).toEqual({
+        category_id: category,
+        sub_category_id: null,
+        source: 'ai',
+        confidence: 0.8,
+      });
+      await imports.sql(
+        'update categories set deleted_at = now() where id = ?',
+        [category],
+      );
+      expect(await shown()).toBeNull();
+    });
   });
 
   it('keeps the order of the statement', async () => {
@@ -170,6 +247,7 @@ describe('Bank import preview (e2e)', () => {
       total: 0,
       currency: null,
       warnings: [],
+      unasked_shops: 0,
       groups: {
         new: EMPTY,
         linked: EMPTY,

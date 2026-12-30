@@ -12,6 +12,8 @@ export interface ConfirmPlan {
   /** In the order of the statement. */
   expenses: { row: BankTransaction; expense: BankExpense }[];
   skipped: BankTransaction[];
+  /** The bank's texts of the purchases whose category the user refused, those that become no bill too. */
+  refused: string[];
   errors: ManualBatchRowErrorDto[];
 }
 
@@ -92,7 +94,19 @@ export function planConfirm(
       expenses.push({ row, expense: toExpense(row, index, decision) });
     }
   }
-  return { expenses, skipped, errors };
+  return { expenses, skipped, refused: refusedTexts(byId, decisions), errors };
+}
+
+function refusedTexts(
+  rows: Map<string, BankTransaction>,
+  decisions: ImportDecisionDto[],
+): string[] {
+  return decisions.flatMap(({ transaction_id, no_category }) => {
+    const row = rows.get(transaction_id);
+    return no_category === true && row && hasShop(row)
+      ? [row.raw_merchant]
+      : [];
+  });
 }
 
 function problemsOf(decided: Decided): Problem[] {

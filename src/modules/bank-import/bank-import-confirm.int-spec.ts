@@ -743,6 +743,24 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       expect(await rules()).toEqual([]);
     });
 
+    it('remembers no suggestion refused for a row found again', async () => {
+      const other = { amount: '-20.00', raw_merchant: 'LINELLA 35' };
+      const june = await statement([suggested()]);
+      const july = await statement([suggested(), { ...suggested(), ...other }]);
+      // Taken by the first statement too, but not remembered there.
+      await confirm(june, [
+        decide(june, 0, CREATE, { remember_category: false }),
+      ]);
+      await confirm(july, [decide(july, 0, CREATE, { no_category: true })]);
+      expect(await rowsOf(july)).toMatchObject([
+        { status: 'already_imported' },
+        { status: 'created' },
+      ]);
+      expect(await rules()).toEqual([
+        { name: 'Linella', category_id: null, category_source: null },
+      ]);
+    });
+
     it('leaves no rule for an operation another statement brought', async () => {
       const june = await statement([PURCHASE]);
       const july = await statement([suggested()]);

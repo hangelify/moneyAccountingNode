@@ -93,6 +93,7 @@ describe('planConfirm', () => {
         },
       ],
       skipped: [],
+      refused: [],
       errors: [],
     });
   });
@@ -219,6 +220,18 @@ describe('planConfirm', () => {
       expect(errorsOf([decision])).toEqual(fields.map((field) => [0, field]));
     });
 
+    it('keeps the refusal of a row found again', () => {
+      const found = row('P', { status: ALREADY_IMPORTED });
+      expect(
+        plan([decide('P', CREATE, NO)], { rows: [found], before: { P: NEW } }),
+      ).toEqual({
+        expenses: [],
+        skipped: [],
+        refused: ['LINELLA 222'],
+        errors: [],
+      });
+    });
+
     it.each([false, null])('means nothing when %s', (value) => {
       const off = { no_category: value } as Partial<ImportDecisionDto>;
       const category = { category_id: 'a' };
@@ -286,6 +299,7 @@ describe('planConfirm', () => {
       expect(plan(decisions, { rows: [found], before: { P: NEW } })).toEqual({
         expenses: [],
         skipped: [],
+        refused: [],
         errors: [],
       });
     },

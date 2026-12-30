@@ -58,6 +58,14 @@ interface SuggestedTarget {
   sub_category_id?: string;
 }
 
+/** Whose bills are written. */
+interface BillsOf {
+  householdId: string;
+  userId: string;
+  /** The bank's texts of purchases whose category the user refused, those without a bill too: their shops remember no suggestion. */
+  refused?: string[];
+}
+
 interface CheckedExpenses {
   refs: BatchRefs;
   groups: Map<string, CategoryGroup>;
@@ -110,18 +118,12 @@ export class BankBillService {
   /** One confirmed bill per expense, in their order, flushed. `checked` must have no errors. */
   async create(
     em: EntityManager,
-    by: { householdId: string; userId: string },
+    by: BillsOf,
     expenses: BankExpense[],
     checked: CheckedExpenses,
   ): Promise<Bill[]> {
     const { householdId } = by;
-    const names = [
-      ...new Set(
-        expenses.flatMap(({ merchant }) =>
-          merchant?.trim() ? [merchant] : [],
-        ),
-      ),
-    ];
+    const names = shopTexts(expenses);
     // Read before anything is written: a category chosen for one operation
     // does not change the others of the same statement.
     const shops = await this.markets.findByNames(householdId, names, em);
@@ -166,7 +168,13 @@ export class BankBillService {
     await this.remember(
       em,
       householdId,
-      marketTargets(expenses, bills, targets),
+      marketTargets(
+        expenses,
+        bills,
+        targets,
+        // Read after the shops are created: one may be new.
+        await this.markets.findByNames(householdId, by.refused ?? [], em),
+      ),
       found.refs,
     );
     return bills;
@@ -224,6 +232,15 @@ export class BankBillService {
       });
     }
   }
+}
+
+/** The bank's texts that name a shop, each once. */
+function shopTexts(expenses: BankExpense[]): string[] {
+  return [
+    ...new Set(
+      expenses.flatMap(({ merchant }) => (merchant?.trim() ? [merchant] : [])),
+    ),
+  ];
 }
 
 function toSource(expense: BankExpense): LineSource {

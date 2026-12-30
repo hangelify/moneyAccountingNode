@@ -79,18 +79,21 @@ function targetOf(
 /**
  * The categories the markets are to remember, the user's first: a suggestion
  * does not replace a user's choice. A market with a refused suggestion
- * remembers no suggestion.
+ * remembers no suggestion; `refused` holds the shops of refusals, those of
+ * purchases that became no bill too.
  */
 export function marketTargets(
   expenses: BankExpense[],
   bills: Bill[],
   targets: ExpenseTarget[],
+  refused: KnownShops,
 ): MarketTarget[] {
-  const refused = new Set(
-    expenses.flatMap(({ no_category }, position) =>
+  const refusing = new Set([
+    ...[...refused.values()].map(({ market_id }) => market_id),
+    ...expenses.flatMap(({ no_category }, position) =>
       no_category ? [bills[position]?.market?.id] : [],
     ),
-  );
+  ]);
   const latestOf = (source: MarketCategorySource): MarketTarget[] =>
     latestTargets(
       expenses,
@@ -100,7 +103,7 @@ export function marketTargets(
   return [
     ...latestOf(MarketCategorySource.USER),
     ...latestOf(MarketCategorySource.AI).filter(
-      ({ marketId }) => !refused.has(marketId),
+      ({ marketId }) => !refusing.has(marketId),
     ),
   ];
 }

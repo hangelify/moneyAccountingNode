@@ -182,7 +182,7 @@ export class BankImportConfirmService {
     }
     const bills = await this.bills.create(
       tx,
-      { householdId, userId },
+      { householdId, userId, refused: plan.refused },
       expenses,
       checked,
     );

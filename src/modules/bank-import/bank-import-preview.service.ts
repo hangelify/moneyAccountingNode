@@ -1,15 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { EntityManager, LoadStrategy } from '@mikro-orm/core';
-import { BankImport } from '../../entities/bank-import.entity';
+import { EntityManager } from '@mikro-orm/core';
 import { Category } from '../../entities/category.entity';
-import { BankImportStatus } from '../../types/bank-import-status.enum';
-import { BankTransactionType } from '../../types/bank-transaction-type.enum';
 import { loadBatchRefs } from '../bill';
 import { MarketService } from '../market';
-import { importNotFound, importNotPending } from './bank-import.errors';
 import { countByStatus, toImportDto } from './bank-import.mapper';
 import { toPreviewGroups } from './bank-import-preview';
 import type { BankImportPreviewDto } from './dto/bank-import-preview.dto';
+import { loadPendingImport, shopTexts } from './pending-import';
 import { shopsToAsk, suggestionOf } from './shop-categories';
 
 /** What a pending import holds, before the user confirms it (HAN-78). */
@@ -25,35 +22,19 @@ export class BankImportPreviewService {
     householdId: string,
     importId: string,
   ): Promise<BankImportPreviewDto> {
-    // One query: a cancel in between would leave a pending import without rows.
     const em = this.em.fork();
-    const found = await em.findOne(
-      BankImport,
-      { id: importId, household: householdId },
-      {
-        populate: ['created_by', 'transactions'],
-        strategy: LoadStrategy.JOINED,
-      },
+    const found = await loadPendingImport(
+      em,
+      householdId,
+      importId,
+      'has no preview',
     );
-    if (!found) throw importNotFound(importId);
-    if (found.status !== BankImportStatus.PENDING) {
-      throw importNotPending(
-        found.status,
-        `A ${found.status} import has no preview`,
-      );
-    }
-
     const rows = found.transactions.getItems();
-    const expenses = rows.filter(
-      ({ type }) => type === BankTransactionType.EXPENSE,
-    );
-    const shops = await this.markets.findByNames(householdId, [
-      ...new Set(expenses.map(({ raw_merchant }) => raw_merchant)),
-    ]);
+    const shops = await this.markets.findByNames(householdId, shopTexts(rows));
     const refs = await loadBatchRefs(
       em,
       householdId,
-      expenses.map((row) => ({ amount: 0, ...suggestionOf(row) })),
+      rows.map((row) => ({ amount: 0, ...suggestionOf(row) })),
     );
     const unasked = shopsToAsk(rows, shops).length;
     const askable =

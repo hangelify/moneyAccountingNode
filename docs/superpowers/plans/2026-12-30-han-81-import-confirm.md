@@ -8,11 +8,11 @@
 
 **Tech Stack:** NestJS 12, MikroORM 7, PostgreSQL 16, Express 5, Jest.
 
-**Spec:** `docs/superpowers/specs/2026-12-30-han-81-import-confirm-design.md`. Read its «Открытые вопросы»: if the owner answered differently, the answer wins over this plan.
+**Spec:** `docs/superpowers/specs/2026-12-30-han-81-import-confirm-design.md`.
 
 ## Global Constraints
 
-- Actions are `create`, `skip`, `restore`. No `link`, no `bill_id`, no `candidate_bill`.
+- Actions are `create`, `skip`, `restore`. No `link`, no `bill_id`, no `candidate_bill`: linking and remembering the bank's name for a bill's shop are HAN-288.
 - At most 5000 decisions; 2 to 20 parts in `split`; `name` 1 to 255 characters after trimming; JSON body 1 MB.
 - A bill is in the currency of the purchase: `original_amount`/`original_currency` when set, else `amount`/`currency`, without the sign. Parts add up to that amount, compared in cents.
 - The bank's text of anything but an `expense` never becomes a market, a market name, a line name or a description. `market_name_raw` of a bank bill stays empty.

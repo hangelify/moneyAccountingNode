@@ -1,6 +1,10 @@
 import { applyDecorators } from '@nestjs/common';
 import { ApiExtraModels, ApiResponse, getSchemaPath } from '@nestjs/swagger';
 import {
+  ManualBatchErrorResponseDto,
+  ValidationErrorResponseDto,
+} from '../../bill';
+import {
   BankImportPreviewDto,
   ImportNotPendingDto,
 } from '../dto/bank-import-preview.dto';
@@ -104,6 +108,39 @@ export const ApiGetBankImportPreviewResponses = (): Decorator =>
       status: 409,
       description: 'The import is not pending',
       type: ImportNotPendingDto,
+    }),
+  );
+
+export const ApiConfirmBankImportResponses = (): Decorator =>
+  applyDecorators(
+    ApiExtraModels(ManualBatchErrorResponseDto, ValidationErrorResponseDto),
+    ApiResponse({
+      status: 200,
+      description: 'Confirmed, now or before, with its rows by status',
+      type: BankImportDto,
+    }),
+    importErrors(),
+    // After importErrors: of two answers with one status the last one stays.
+    ApiResponse({
+      status: 400,
+      description:
+        'Malformed fields (message is a list), or decisions that cannot be applied: errors names each by index (its place in decisions) and field, for a part split.1.category_id',
+      schema: {
+        oneOf: [
+          { $ref: getSchemaPath(ManualBatchErrorResponseDto) },
+          { $ref: getSchemaPath(ValidationErrorResponseDto) },
+        ],
+      },
+    }),
+    ApiResponse({
+      status: 409,
+      description: 'The import is cancelled, failed or still being read',
+      type: ImportNotPendingDto,
+    }),
+    ApiResponse({ status: 413, description: 'The body is over 1 MB' }),
+    ApiResponse({
+      status: 500,
+      description: 'Our error; nothing is written',
     }),
   );
 

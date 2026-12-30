@@ -54,4 +54,18 @@ describe('HTTP hardening: Swagger exposure and security headers (e2e)', () => {
     expect(res.headers['access-control-allow-credentials']).toBe('true');
     expect(res.headers['x-content-type-options']).toBe('nosniff');
   });
+
+  it('sends the same headers with a body that is too large', async () => {
+    await startApp();
+
+    const res = await request(app.getHttpServer())
+      .post('/auth/login')
+      .set('Origin', String(process.env['FRONTEND_URL']))
+      .send({ email: 'x'.repeat(1024 * 1024) })
+      .expect(413);
+    expect(res.headers['access-control-allow-origin']).toBe(
+      process.env['FRONTEND_URL'],
+    );
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+  });
 });

@@ -6,6 +6,7 @@ import { BankStatementFormat } from '../../../types/bank-statement-format.enum';
 import { BankTransactionStatus } from '../../../types/bank-transaction-status.enum';
 import { BankTransactionType } from '../../../types/bank-transaction-type.enum';
 import { Currency } from '../../../types/currency.enum';
+import { StatementWarningDto } from './statement-warning.dto';
 
 class BankImportUserDto {
   @ApiProperty({ format: 'uuid' })
@@ -171,6 +172,13 @@ export class BankImportDetailDto extends BankImportDto {
     description: 'In the order of the statement; empty once cancelled',
   })
   transactions!: BankImportTransactionDto[];
+
+  @ApiProperty({
+    type: [StatementWarningDto],
+    description:
+      'What to check in the statement, in any status; the text of unread rows is removed some time after the import is confirmed (30 days by default), and at once when it is cancelled',
+  })
+  warnings!: StatementWarningDto[];
 }
 
 export class ImportNotCancellableDto {

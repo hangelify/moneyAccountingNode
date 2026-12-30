@@ -13,9 +13,11 @@ export type {
 export type { DuplicateSuggestionsResponseDto } from './dto/bill-duplicates.dto';
 export type { BillListResponseDto } from './dto/bill-list-response.dto';
 export { ManualBatchPartDto } from './dto/manual-batch.dto';
-export type {
-  ManualBatchResponseDto,
-  ManualBatchRowErrorDto,
+export {
+  ManualBatchErrorResponseDto,
+  type ManualBatchResponseDto,
+  type ManualBatchRowErrorDto,
+  ValidationErrorResponseDto,
 } from './dto/manual-batch-response.dto';
 export type { SpendingBreakdownResponseDto } from './dto/spending-breakdown.dto';
 export { BILL_PHOTO_QUEUE } from './batch/bill-batch.env';

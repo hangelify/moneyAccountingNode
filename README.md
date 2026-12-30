@@ -213,11 +213,20 @@ An import goes `processing` → `pending` or `failed`, and a `pending` one is co
 |----------|---------|
 | `POST /households/:hid/bank-imports` | Upload a statement (`multipart/form-data`, field `file`); answers with its preview |
 | `GET /households/:hid/bank-imports` | Imports with row counts, newest first, without cancelled ones |
-| `GET /households/:hid/bank-imports/:id` | One import with its rows |
+| `GET /households/:hid/bank-imports/:id` | One import in any status with its rows and `warnings` |
 | `GET /households/:hid/bank-imports/:id/preview` | What a `pending` import holds: warnings, and its rows in groups with sums; otherwise 409 (`reason: not_pending`) |
+| `POST /households/:hid/bank-imports/:id/confirm` | Turn a `pending` import into bills by the user's decisions; otherwise 409 (`reason: not_pending`) |
 | `DELETE /households/:hid/bank-imports/:id` | Cancel a `processing` or `pending` import; otherwise 409 (`reason: not_cancellable`) |
 
-An upload is one PDF of maib, at most 5 MB, 10 a minute per IP. It is read within the request, in a separate process that is stopped after 10 seconds or at 600 MB of memory, and each server process reads one file at a time: a second upload gets 503 (`reason: busy`) with `Retry-After`. A file that cannot be read is a 422 (`reason: unsupported_file` or `parse_failed`, `import_id`), and its import stays in the list as `failed`; the same file can be uploaded again. `bank` is `null` until the file is read and when it is not a statement of a known bank. Lines that were not understood and totals that do not add up are `warnings` of the preview, not errors.
+An upload is one PDF of maib, at most 5 MB, 10 a minute per IP. It is read within the request, in a separate process that is stopped after 10 seconds or at 600 MB of memory, and each server process reads one file at a time: a second upload gets 503 (`reason: busy`) with `Retry-After`. A file that cannot be read is a 422 (`reason: unsupported_file` or `parse_failed`, `import_id`), and its import stays in the list as `failed`; the same file can be uploaded again. `bank` is `null` until the file is read and when it is not a statement of a known bank. Lines that were not understood and totals that do not add up are `warnings`, not errors: in the preview and, whatever the status, in `GET :id`.
+
+Confirming takes `{ "decisions": [...] }`, at most one per row and 5000 in all, and is all or nothing. Without a decision a `new` row becomes a bill, while `already_imported` and `skipped` rows stay as they are. The actions:
+
+- `create` a bill from a `new` row, with a `category_id`, `sub_category_id` or `group_id`, or `split` into 2 to 20 parts;
+- `skip` any row (`skipped_by_user`);
+- `restore` a charge that is `skipped`, or `already_imported` while no bill of the budget holds the operation. It takes the same fields as `create`. A transfer or a withdrawal has no shop, so it needs a `name`, a category, a group or `split`; the bank's text never names it.
+
+The bill (`source: bank`) is in the currency of the purchase, 40.70 EUR and not the 831.16 MDL charged, and `split` adds up to that amount. A category chosen for a purchase becomes the shop's, unless `remember_category` is `false`; a group and `split` are not remembered. Other purchases of the shop in the same statement keep what the preview showed, and the new category works from the next statement on. An operation that another statement brought meanwhile becomes `already_imported`, not a second bill. Decisions that cannot be applied are a 400 with all of them in `errors` (`index` in `decisions`, `field`, `message`). A repeated request answers 200 with the current counts and changes nothing.
 
 ---
 

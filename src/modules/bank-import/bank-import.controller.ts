@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Delete,
   Get,
@@ -27,10 +28,12 @@ import type { AuthenticatedUser } from '../auth';
 import { CurrentHousehold, HouseholdMemberGuard } from '../household';
 import type { HouseholdContext } from '../household';
 import { BankImportService } from './bank-import.service';
+import { BankImportConfirmService } from './bank-import-confirm.service';
 import { BankImportPreviewService } from './bank-import-preview.service';
 import { BankImportUploadService } from './bank-import-upload.service';
 import {
   ApiCancelBankImportResponses,
+  ApiConfirmBankImportResponses,
   ApiGetBankImportResponses,
   ApiGetBankImportPreviewResponses,
   ApiListBankImportsResponses,
@@ -41,6 +44,7 @@ import {
   BankImportDetailDto,
   BankImportDto,
 } from './dto/bank-import-response.dto';
+import { ConfirmBankImportDto } from './dto/confirm-bank-import.dto';
 import { MAX_STATEMENT_BYTES } from './statement/read-statement';
 
 const IMPORT_ID_PARAM = {
@@ -58,6 +62,7 @@ export class BankImportController {
     private readonly imports: BankImportService,
     private readonly previews: BankImportPreviewService,
     private readonly uploads: BankImportUploadService,
+    private readonly confirmations: BankImportConfirmService,
   ) {}
 
   @Post()
@@ -121,6 +126,29 @@ export class BankImportController {
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<BankImportPreviewDto> {
     return this.previews.get(ctx.householdId, id);
+  }
+
+  @Post(':id/confirm')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Turn a pending import into bills by the decisions about its rows',
+    description:
+      'All or nothing. A bill is in the currency of the purchase. Without a decision a new row becomes a bill and the others stay as they are. A confirmed import answers with its current counts, and the decisions do nothing.',
+  })
+  @ApiParam(IMPORT_ID_PARAM)
+  @ApiConfirmBankImportResponses()
+  confirm(
+    @CurrentUser() user: AuthenticatedUser,
+    @CurrentHousehold() ctx: HouseholdContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ConfirmBankImportDto,
+  ): Promise<BankImportDto> {
+    return this.confirmations.confirm({
+      householdId: ctx.householdId,
+      userId: user.id,
+      importId: id,
+      decisions: dto.decisions,
+    });
   }
 
   @Delete(':id')

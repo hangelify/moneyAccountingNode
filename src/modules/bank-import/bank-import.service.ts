@@ -156,7 +156,7 @@ export class BankImportService {
     );
   }
 
-  /** An import in any state with its rows; a cancelled one has none left. */
+  /** An import in any state with its rows and warnings; a cancelled one has no rows left. */
   async get(
     householdId: string,
     importId: string,
@@ -175,6 +175,7 @@ export class BankImportService {
     );
     return Object.assign(toImportDto(found, countByStatus(rows)), {
       transactions: rows.map(toTransactionDto),
+      warnings: found.warnings,
     });
   }
 

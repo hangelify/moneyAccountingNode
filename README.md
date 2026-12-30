@@ -744,6 +744,8 @@ One command runs every check that needs no database (type-check, lint, architect
 npm run verify
 ```
 
+A green run is remembered for that exact code (files, installed packages, Node major): running it again without changes finishes at once, also after committing the same files. Git-ignored files such as `.env` are not compared. CI always runs everything; `npm run verify -- --force` does too.
+
 | Where | What runs |
 |---|---|
 | `git commit` (husky) | `prettier --check` and `eslint --max-warnings 0` on staged `.ts` files, then `npm run type-check`. Nothing is auto-fixed. |
@@ -819,6 +821,7 @@ CI only blocks a merge when the branch requires it. In **Settings â†’ Branches â
 | `npm run lint:check` | Run ESLint without fixing (baseline applied, 0 warnings allowed) |
 | `npm run lint:prune` | Drop baseline entries for violations that were fixed |
 | `npm run verify` | type-check, lint, architecture, copy-paste, dead code and unit tests: the same gate CI runs |
+| `npm run verify:run` | The same checks without the "already passed" shortcut |
 | `npm run dup` | Copy-paste check (jscpd) |
 | `npm run arch` | Module boundaries and import cycles (dependency-cruiser) |
 | `npm run knip` | Unused files, exports and dependencies |

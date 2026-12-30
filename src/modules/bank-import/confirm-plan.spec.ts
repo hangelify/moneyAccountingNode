@@ -1,0 +1,287 @@
+import type { BankTransaction } from '../../entities/bank-transaction.entity';
+import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
+import { BankTransactionType } from '../../types/bank-transaction-type.enum';
+import { Currency } from '../../types/currency.enum';
+import { type ConfirmPlan, planConfirm } from './confirm-plan';
+import {
+  ImportAction,
+  type ImportDecisionDto,
+} from './dto/confirm-bank-import.dto';
+
+const { CREATE, SKIP, RESTORE } = ImportAction;
+const { NEW, SKIPPED, ALREADY_IMPORTED } = BankTransactionStatus;
+
+const row = (id: string, over: Partial<BankTransaction>): BankTransaction =>
+  ({
+    id,
+    operation_date: '2026-06-05',
+    amount: '-55.69',
+    currency: Currency.MDL,
+    original_amount: null,
+    original_currency: null,
+    raw_merchant: 'LINELLA 222',
+    type: BankTransactionType.EXPENSE,
+    status: NEW,
+    ...over,
+  }) as BankTransaction;
+
+const P = row('P', { row_index: 0 });
+const T = row('T', {
+  row_index: 1,
+  amount: '-100.00',
+  raw_merchant: 'P2P de iesire',
+  type: BankTransactionType.TRANSFER,
+  status: SKIPPED,
+});
+const I = row('I', {
+  row_index: 2,
+  amount: '10.00',
+  raw_merchant: 'P2P de intrare',
+  type: BankTransactionType.INCOME,
+  status: SKIPPED,
+});
+const D = row('D', { row_index: 3, status: ALREADY_IMPORTED });
+const ROWS = [P, T, I, D];
+
+const decide = (
+  transaction_id: string,
+  action: ImportAction,
+  over: Partial<ImportDecisionDto> = {},
+): ImportDecisionDto => ({ transaction_id, action, ...over });
+
+interface Setup {
+  rows?: BankTransaction[];
+  before?: Record<string, BankTransactionStatus>;
+  spent?: string[];
+}
+
+const plan = (
+  decisions: ImportDecisionDto[],
+  { rows = ROWS, before = {}, spent = [] }: Setup = {},
+): ConfirmPlan =>
+  planConfirm(
+    rows,
+    new Map(rows.map(({ id, status }) => [id, before[id] ?? status])),
+    new Set(spent),
+    decisions,
+  );
+
+const errorsOf = (
+  decisions: ImportDecisionDto[],
+  setup?: Setup,
+): [number, string][] =>
+  plan(decisions, setup).errors.map(({ index, field }) => [index, field]);
+
+const skipP = decide('P', SKIP);
+
+describe('planConfirm', () => {
+  it('follows the groups without decisions', () => {
+    expect(plan([])).toEqual({
+      expenses: [
+        {
+          row: P,
+          expense: {
+            index: null,
+            bill_date: '2026-06-05',
+            amount: 55.69,
+            currency: 'MDL',
+            merchant: 'LINELLA 222',
+            remember_category: true,
+          },
+        },
+      ],
+      skipped: [],
+      errors: [],
+    });
+  });
+
+  it('takes the currency of the purchase', () => {
+    const abroad = row('P', {
+      amount: '-831.16',
+      original_amount: '-40.70',
+      original_currency: Currency.EUR,
+    });
+    expect(plan([], { rows: [abroad] }).expenses).toMatchObject([
+      { expense: { amount: 40.7, currency: 'EUR' } },
+    ]);
+  });
+
+  it("passes the user's choice on", () => {
+    const choice = {
+      category_id: 'food',
+      sub_category_id: 'bread',
+      group_id: 'pets',
+      remember_category: false,
+    };
+    const { expenses, errors } = plan([decide('P', CREATE, choice)]);
+    expect(errors).toEqual([]);
+    expect(expenses).toMatchObject([{ expense: { index: 0, ...choice } }]);
+  });
+
+  it('passes the parts on', () => {
+    const split = [
+      { category_id: 'food', amount: 50 },
+      { group_id: 'pets', amount: 5.69 },
+    ];
+    expect(plan([decide('P', CREATE, { split })]).expenses).toMatchObject([
+      { expense: { split } },
+    ]);
+  });
+
+  it('skips any row', () => {
+    const { expenses, skipped, errors } = plan([
+      skipP,
+      decide('T', SKIP),
+      decide('D', SKIP, { remember_category: true }),
+    ]);
+    expect(skipped).toEqual([P, T, D]);
+    expect([expenses, errors]).toEqual([[], []]);
+  });
+
+  it('restores a transfer', () => {
+    const { expenses, errors } = plan([
+      skipP,
+      decide('T', RESTORE, { name: 'Аренда' }),
+    ]);
+    expect(errors).toEqual([]);
+    expect(expenses).toMatchObject([
+      { row: T, expense: { merchant: null, name: 'Аренда', amount: 100 } },
+    ]);
+  });
+
+  it.each<[string, Partial<ImportDecisionDto>]>([
+    ['a category', { category_id: 'food' }],
+    ['a sub-category', { sub_category_id: 'bread' }],
+    ['a group', { group_id: 'pets' }],
+    ['parts', { split: [{ amount: 1 }, { amount: 99 }] }],
+  ])('restores with %s alone', (_name, over) => {
+    const { expenses, errors } = plan([skipP, decide('T', RESTORE, over)]);
+    expect(errors).toEqual([]);
+    expect(expenses).toMatchObject([{ row: T, expense: over }]);
+  });
+
+  it('restores a purchase that came before', () => {
+    const { expenses, errors } = plan([skipP, decide('D', RESTORE)]);
+    expect(errors).toEqual([]);
+    expect(expenses).toMatchObject([
+      { row: D, expense: { merchant: 'LINELLA 222' } },
+    ]);
+  });
+
+  it.each([[[]], [[decide('P', CREATE)]]])(
+    'leaves a row found again',
+    (decisions) => {
+      const found = row('P', { status: ALREADY_IMPORTED });
+      expect(plan(decisions, { rows: [found], before: { P: NEW } })).toEqual({
+        expenses: [],
+        skipped: [],
+        errors: [],
+      });
+    },
+  );
+
+  it('restores and skips a row found again', () => {
+    const found = Object.assign({}, T, { status: ALREADY_IMPORTED });
+    const setup = { rows: [found], before: { T: SKIPPED } };
+    expect(
+      plan([decide('T', RESTORE, { name: 'Аренда' })], setup).expenses,
+    ).toMatchObject([{ row: found }]);
+    expect(plan([decide('T', SKIP)], setup).skipped).toEqual([found]);
+  });
+
+  it('keeps the order of the statement', () => {
+    const { expenses } = plan([
+      decide('D', RESTORE),
+      decide('T', RESTORE, { name: 'Аренда' }),
+      decide('P', CREATE),
+    ]);
+    expect(expenses.map((e) => [e.row.id, e.expense.index])).toEqual([
+      ['P', 2],
+      ['T', 1],
+      ['D', 0],
+    ]);
+  });
+
+  it('treats null as absent', () => {
+    const nulls = {
+      category_id: null,
+      sub_category_id: null,
+      group_id: null,
+      split: null,
+      name: null,
+      remember_category: null,
+    } as unknown as Partial<ImportDecisionDto>;
+    expect(plan([decide('P', CREATE, nulls)])).toEqual(
+      plan([decide('P', CREATE)]),
+    );
+    expect(errorsOf([decide('P', SKIP, nulls)])).toEqual([]);
+    expect(errorsOf([decide('T', RESTORE, nulls)])).toEqual([[0, 'name']]);
+  });
+
+  it('reports every bad decision', () => {
+    const { expenses, skipped, errors } = plan([
+      decide('X', CREATE),
+      skipP,
+      decide('P', CREATE),
+      decide('T', CREATE),
+      decide('D', CREATE),
+      decide('I', RESTORE, { name: 'Аренда' }),
+    ]);
+    expect(errors.map(({ index, field }) => [index, field])).toEqual([
+      [0, 'transaction_id'],
+      [2, 'transaction_id'],
+      [3, 'action'],
+      [4, 'action'],
+      [5, 'action'],
+    ]);
+    expect(expenses).toEqual([]);
+    expect(skipped).toEqual([P]);
+    expect(JSON.stringify(errors)).not.toMatch(/P2P|LINELLA/);
+  });
+
+  const split = [{ amount: 1 }, { amount: 2 }];
+  const target = { category_id: 'a', sub_category_id: 'b', group_id: 'c' };
+  it.each<[string, ImportDecisionDto, string[]]>([
+    ['restore of a new row', decide('P', RESTORE), ['action']],
+    ['restore without a name', decide('T', RESTORE), ['name']],
+    ['a name with create', decide('P', CREATE, { name: 'x' }), ['name']],
+    [
+      'a name of a restored purchase',
+      decide('D', RESTORE, { name: 'x' }),
+      ['name'],
+    ],
+    [
+      'a target with parts',
+      decide('P', CREATE, { split, ...target }),
+      ['category_id', 'sub_category_id', 'group_id'],
+    ],
+    [
+      'fields with skip',
+      decide('P', SKIP, { split, name: 'x', ...target }),
+      ['category_id', 'sub_category_id', 'group_id', 'split', 'name'],
+    ],
+  ])('refuses %s', (_name, decision, fields) => {
+    const { expenses, skipped, errors } = plan([decision], {
+      rows: ROWS.filter(({ id }) => id === decision.transaction_id),
+    });
+    expect(errors.map(({ field }) => field)).toEqual(fields);
+    expect([expenses, skipped]).toEqual([[], []]);
+  });
+
+  it('refuses any received amount', () => {
+    const back = row('R', {
+      amount: '5.00',
+      type: BankTransactionType.TRANSFER,
+      status: SKIPPED,
+    });
+    expect(
+      errorsOf([decide('R', RESTORE, { name: 'x' })], { rows: [back] }),
+    ).toEqual([[0, 'action']]);
+  });
+
+  it('refuses to restore what is a bill already', () => {
+    expect(errorsOf([decide('D', RESTORE)], { spent: ['D'] })).toEqual([
+      [0, 'action'],
+    ]);
+  });
+});

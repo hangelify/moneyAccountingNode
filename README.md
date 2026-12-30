@@ -215,10 +215,13 @@ An import goes `processing` → `pending` or `failed`, and a `pending` one is co
 | `GET /households/:hid/bank-imports` | Imports with row counts, newest first, without cancelled ones |
 | `GET /households/:hid/bank-imports/:id` | One import in any status with its rows and `warnings` |
 | `GET /households/:hid/bank-imports/:id/preview` | What a `pending` import holds: warnings, and its rows in groups with sums; otherwise 409 (`reason: not_pending`) |
+| `POST /households/:hid/bank-imports/:id/categorize` | Ask the AI for the categories of the new shops of a `pending` import; answers with its preview, otherwise 409 (`reason: not_pending`) |
 | `POST /households/:hid/bank-imports/:id/confirm` | Turn a `pending` import into bills by the user's decisions; otherwise 409 (`reason: not_pending`) |
 | `DELETE /households/:hid/bank-imports/:id` | Cancel a `processing` or `pending` import; otherwise 409 (`reason: not_cancellable`) |
 
 An upload is one PDF of maib, at most 5 MB, 10 a minute per IP. It is read within the request, in a separate process that is stopped after 10 seconds or at 600 MB of memory, and each server process reads one file at a time: a second upload gets 503 (`reason: busy`) with `Retry-After`. A file that cannot be read is a 422 (`reason: unsupported_file` or `parse_failed`, `import_id`), and its import stays in the list as `failed`; the same file can be uploaded again. `bank` is `null` until the file is read and when it is not a statement of a known bank. Lines that were not understood and totals that do not add up are `warnings`, not errors: in the preview and, whatever the status, in `GET :id`.
+
+`unasked_shops` in the preview is the number of new shops without a category that the AI was not asked about yet. `categorize` asks about up to 300 of them in one call, those with most purchases first: a client repeats it while the number is over 0 and stops at an error. The AI gets the cleaned names of the shops (`LINELLA 222` and `LINELLA 35` are one `Linella`) and the names of the budget's live categories; no sums, dates or text of transfers, and `ai_requests` keeps no name. An answer below 0.6 gives no category. A suggestion appears in the preview as a `category` with `source: ai` and its `confidence`, which is `null` for a category the shop already remembers. An asked shop is not asked about again, whatever the answer, so a repeat with nothing left makes no AI call, and two requests at once share one. An error (422, 429, 502, 503, with the body of `parse-photo`) changes nothing: the import can be confirmed without the AI. A call takes up to 90 seconds.
 
 Confirming takes `{ "decisions": [...] }`, at most one per row and 5000 in all, and is all or nothing. Without a decision a `new` row becomes a bill, while `already_imported` and `skipped` rows stay as they are. The actions:
 
@@ -226,7 +229,7 @@ Confirming takes `{ "decisions": [...] }`, at most one per row and 5000 in all, 
 - `skip` any row (`skipped_by_user`);
 - `restore` a charge that is `skipped`, or `already_imported` while no bill of the budget holds the operation. It takes the same fields as `create`. A transfer or a withdrawal has no shop, so it needs a `name`, a category, a group or `split`; the bank's text never names it.
 
-The bill (`source: bank`) is in the currency of the purchase, 40.70 EUR and not the 831.16 MDL charged. When that is the currency of the account, the bill is the debited amount with the bank's fee: 5005 MDL for a withdrawal of 5000. `split` adds up to the amount of the bill. A category chosen for a purchase becomes the shop's, unless `remember_category` is `false`; a group and `split` are not remembered. Other purchases of the shop in the same statement keep what the preview showed, and the new category works from the next statement on. An operation that another statement brought meanwhile becomes `already_imported`, not a second bill. Decisions that cannot be applied are a 400 with all of them in `errors` (`index` in `decisions`, `field`, `message`). A repeated request answers 200 with the current counts and changes nothing.
+The bill (`source: bank`) is in the currency of the purchase, 40.70 EUR and not the 831.16 MDL charged. When that is the currency of the account, the bill is the debited amount with the bank's fee: 5005 MDL for a withdrawal of 5000. `split` adds up to the amount of the bill. A category chosen for a purchase becomes the shop's, unless `remember_category` is `false`; a group and `split` are not remembered. A purchase without a chosen category takes the one its shop remembers, else the one the AI suggested, which then becomes the shop's (`category_source: ai`) and never replaces a user's choice. `no_category: true` with `create` or `restore` leaves the bill without either, and the shop remembers no suggestion from this statement; it goes with a `group_id`, but not with `category_id`, `sub_category_id`, `split` or `skip` (400). Other purchases of the shop in the same statement keep what the preview showed, and the new category works from the next statement on. An operation that another statement brought meanwhile becomes `already_imported`, not a second bill. Decisions that cannot be applied are a 400 with all of them in `errors` (`index` in `decisions`, `field`, `message`). A repeated request answers 200 with the current counts and changes nothing.
 
 ---
 
@@ -338,7 +341,7 @@ Tokens are signed with HS256 only and carry `iss`, `aud` and an explicit `typ` h
 
 ### AI Gateway
 
-All AI provider keys are **optional**. An adapter is silently skipped at boot if its key is absent. At least one provider capable of the `vision` + `json` capabilities must be configured if you use bill photo parsing.
+All AI provider keys are **optional**. An adapter is silently skipped at boot if its key is absent. At least one provider capable of the `vision` + `json` capabilities must be configured if you use bill photo parsing. Categories for the shops of a bank statement need only `text` + `json`, so any configured provider may get the names of the shops, DeepSeek included.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
@@ -352,7 +355,7 @@ All AI provider keys are **optional**. An adapter is silently skipped at boot if
 | `AI_TRANSIENT_RETRY_ATTEMPTS` | no | `2` | Retry attempts on transient errors (connection, 408, 409, 429, 5xx) |
 | `AI_TRANSIENT_RETRY_BACKOFF_MS` | no | `500` | Base of exponential backoff with full jitter; `retry-after` on 429 is honoured (capped at 10 s) |
 | `AI_TASK_DEADLINE_MS` | no | `90000` | Total budget of one AI task across all providers (min `5000`); a further provider is skipped when less than 5 s remain |
-| `AI_USER_LIMIT_PER_MINUTE` | no | `10` | AI requests (e.g. `parse-photo`) one user may make per minute; see [Rate Limiting](#rate-limiting) |
+| `AI_USER_LIMIT_PER_MINUTE` | no | `10` | AI requests (e.g. `parse-photo`, `categorize`) one user may make per minute; see [Rate Limiting](#rate-limiting) |
 | `AI_USER_LIMIT_PER_DAY` | no | `100` | AI requests one user may make per 24 hours |
 | `AI_DAILY_BUDGET_USD` | no | `1` | Spend of one user on AI over the last 24 hours (sum of `ai_requests.total_cost_usd`) after which AI calls are refused with `429` |
 | `AI_MAX_CONCURRENCY` | no | `4` | AI calls running at once **per API instance**; further calls get `503` with `Retry-After` |
@@ -613,7 +616,7 @@ Rate limits are enforced globally and stored in Redis so they work correctly acr
 | `POST /auth/register` | 10 requests | 60 seconds per IP |
 | `POST /auth/login` | 10 requests | 60 seconds per IP |
 | `POST /auth/refresh` | 10 requests | 60 seconds per IP |
-| AI endpoints (`POST /households/:hid/bills/parse-photo`) | `AI_USER_LIMIT_PER_MINUTE` (10) | 60 seconds per user |
+| AI endpoints (`POST /households/:hid/bills/parse-photo`, `POST /households/:hid/bank-imports/:id/categorize`), counted together | `AI_USER_LIMIT_PER_MINUTE` (10) | 60 seconds per user |
 | AI endpoints | `AI_USER_LIMIT_PER_DAY` (100) | 24 hours per user |
 
 Exceeding a limit returns `429 Too Many Requests` with `Retry-After`. Once the per-day AI limit is hit, the user is blocked for a full 24 hours from that moment, not until the window rolls over.

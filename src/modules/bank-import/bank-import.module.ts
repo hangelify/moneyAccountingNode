@@ -6,6 +6,7 @@ import { BillModule } from '../bill/bill.module';
 import { MarketModule } from '../market/market.module';
 import { BankImportController } from './bank-import.controller';
 import { BankImportService } from './bank-import.service';
+import { BankImportCategorizeController } from './bank-import-categorize.controller';
 import { BankImportCategorizeService } from './bank-import-categorize.service';
 import { BankImportConfirmService } from './bank-import-confirm.service';
 import { BankImportPreviewService } from './bank-import-preview.service';
@@ -23,7 +24,7 @@ import { StatementParser } from './statement/statement-parser';
     BillModule,
     MarketModule,
   ],
-  controllers: [BankImportController],
+  controllers: [BankImportController, BankImportCategorizeController],
   providers: [
     BankImportService,
     BankImportCategorizeService,

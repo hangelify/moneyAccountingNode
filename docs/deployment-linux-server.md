@@ -232,7 +232,8 @@ server {
         # Timeouts
         proxy_connect_timeout 60s;
         proxy_send_timeout 60s;
-        proxy_read_timeout 60s;
+        # An AI request (bank-imports/:id/categorize) takes up to 90 s.
+        proxy_read_timeout 120s;
     }
 
     # Server-sent events of photo batches: no buffering, a long-lived

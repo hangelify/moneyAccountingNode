@@ -8,7 +8,7 @@ import type { KnownShops } from './bank-import-preview';
 import type { ShopAnswer } from './shop-categorize.task';
 
 /** Below it a suggestion has no category, as with a photo bill. */
-export const MIN_CONFIDENCE = 0.6;
+const MIN_CONFIDENCE = 0.6;
 /** In one call of the AI. */
 export const MAX_SHOPS = 300;
 const MAX_NAME_LENGTH = 100;

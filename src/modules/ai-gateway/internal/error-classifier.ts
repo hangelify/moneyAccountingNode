@@ -92,6 +92,14 @@ export function classifyError(err: unknown): ClassifiedError {
   return { code: AiAttemptErrorCode.UNKNOWN, message: messageOf(err) };
 }
 
+/** Class and HTTP status of an error, without its text. */
+export function errorLabel(err: unknown): string {
+  if (err instanceof RetryExhaustedError) return errorLabel(err.cause);
+  const status = statusOf(err);
+  const name = err instanceof Error ? err.name : 'Unknown error';
+  return status === undefined ? name : `${name}, status ${String(status)}`;
+}
+
 /**
  * Why a provider attempt failed, from the client's point of view:
  * - `rejected`: the provider refused the request itself (e.g. the image);

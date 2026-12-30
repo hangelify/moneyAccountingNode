@@ -1,5 +1,6 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
+import sharp from 'sharp';
 import type { Test } from 'supertest';
 import {
   createTestApp,
@@ -11,6 +12,7 @@ import { BankImportsClient, type Row } from './utils/bank-imports';
 import { defined } from '../src/common/testing/defined';
 import { AnthropicProvider, DeepSeekProvider } from '../src/modules/ai-gateway';
 import type { BankImportPreviewDto } from '../src/modules/bank-import';
+import { STORAGE_SERVICE } from '../src/modules/storage';
 
 interface AiMessages {
   messages: { role: string; text: string }[];
@@ -114,6 +116,14 @@ describe('Bank import categorize (e2e)', () => {
       [user.householdId],
     );
 
+  const attempts = (): Promise<Row[]> =>
+    imports.sql(
+      `select a.* from ai_request_attempts a
+       join ai_requests r on r.id = a.ai_request_id
+       where r.household_id = ? order by a.attempt_number`,
+      [user.householdId],
+    );
+
   const aiError = (statusCode: number): Row => ({
     statusCode,
     error: expect.any(String) as string,
@@ -130,7 +140,9 @@ describe('Bank import categorize (e2e)', () => {
             fakeProvider('anthropic', ['text', 'vision', 'json'], complete),
           )
           .overrideProvider(DeepSeekProvider)
-          .useValue(fakeProvider('deepseek', ['text', 'json'], fallback)),
+          .useValue(fakeProvider('deepseek', ['text', 'json'], fallback))
+          .overrideProvider(STORAGE_SERVICE)
+          .useValue({ put: () => Promise.resolve({ key: 'photo.jpg' }) }),
     });
     imports = new BankImportsClient(app);
   });
@@ -265,6 +277,55 @@ describe('Bank import categorize (e2e)', () => {
       unasked_shops: 1,
     });
     await confirm(id).expect(200);
+  });
+
+  it('stores no name from a failed answer', async () => {
+    const answers = 'LINELLA is a shop';
+    complete.mockResolvedValue({
+      ...answerWith([]),
+      text: answers,
+      json: { answers },
+    });
+    fallback.mockRejectedValue(
+      Object.assign(new Error('Bad input: Linella'), { status: 400 }),
+    );
+    await ask(await addImport(['LINELLA 222'])).expect(502);
+
+    const failed = await attempts();
+    expect(failed).toMatchObject([
+      { error_code: 'SCHEMA_INVALID', raw_response_text: null },
+      { error_code: 'PROVIDER_ERROR', raw_response_text: null },
+    ]);
+    expect(JSON.stringify([failed, await requests()])).not.toMatch(/linella/i);
+  });
+
+  it('still stores the failed answer about a photo', async () => {
+    const text = '{"items":"LINELLA"}';
+    complete.mockResolvedValue({
+      ...answerWith([]),
+      text,
+      json: { items: 'LINELLA' },
+    });
+    const image = await sharp({
+      create: { width: 32, height: 32, channels: 3, background: '#fff' },
+    })
+      .jpeg()
+      .toBuffer();
+    await request(app.getHttpServer())
+      .post(`/households/${user.householdId}/bills/parse-photo`)
+      .set('Authorization', `Bearer ${user.accessToken}`)
+      .attach('image', image, {
+        filename: 'bill.jpg',
+        contentType: 'image/jpeg',
+      })
+      .expect(502);
+    expect(await attempts()).toMatchObject([
+      {
+        error_code: 'SCHEMA_INVALID',
+        error_message: expect.stringContaining('"items"') as string,
+        raw_response_text: text,
+      },
+    ]);
   });
 
   it('refuses over the daily budget', async () => {

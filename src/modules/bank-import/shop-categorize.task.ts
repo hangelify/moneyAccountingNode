@@ -57,6 +57,9 @@ export class ShopCategorizeTask extends AiTask<
   /** Almost four times what 300 answers need; a provider's own limit may be lower. */
   override readonly maxOutputTokens = 8_000;
 
+  /** Cancelling an import erases the names at once: a failed answer may hold some. */
+  override readonly keepsAnswersPrivate = true;
+
   buildRequest({
     shops,
     subcategories,

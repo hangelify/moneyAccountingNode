@@ -1152,6 +1152,40 @@
           "enumItems": [],
           "mappedType": "date"
         },
+        "category_confidence": {
+          "name": "category_confidence",
+          "type": "numeric(5,4)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": 5,
+          "scale": 4,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "decimal"
+        },
+        "category_id": {
+          "name": "category_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "currency": {
           "name": "currency",
           "type": "currency_enum",
@@ -1610,6 +1644,23 @@
           "mappedType": "unknown",
           "nativeEnumName": "bank_transaction_status"
         },
+        "sub_category_id": {
+          "name": "sub_category_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "type": {
           "name": "type",
           "type": "bank_transaction_type",
@@ -1735,6 +1786,12 @@
           "columnName": "balance_after"
         },
         {
+          "name": "bank_transactions_category_check",
+          "expression": "((category_confidence >= 0) AND (category_confidence <= 1)) AND ((category_id IS NULL) OR (category_confidence IS NOT NULL)) AND ((sub_category_id IS NULL) OR (category_id IS NOT NULL))",
+          "definition": "CHECK ((((category_confidence >= (0)::numeric) AND (category_confidence <= (1)::numeric)) AND ((category_id IS NULL) OR (category_confidence IS NOT NULL)) AND ((sub_category_id IS NULL) OR (category_id IS NOT NULL))))",
+          "columnName": "category_confidence"
+        },
+        {
           "name": "bank_transactions_fee_check",
           "expression": "(fee >= 0) AND (fee <> 'NaN'::numeric)",
           "definition": "CHECK (((fee >= (0)::numeric) AND (fee <> 'NaN'::numeric)))",
@@ -1773,6 +1830,17 @@
           "referencedTableName": "public.bills",
           "deleteRule": "set null"
         },
+        "bank_transactions_category_id_fkey": {
+          "columnNames": [
+            "category_id"
+          ],
+          "constraintName": "bank_transactions_category_id_fkey",
+          "localTableName": "public.bank_transactions",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.categories"
+        },
         "bank_transactions_duplicate_of_id_fkey": {
           "columnNames": [
             "duplicate_of_id"
@@ -1810,6 +1878,17 @@
           ],
           "referencedTableName": "public.bank_imports",
           "deleteRule": "cascade"
+        },
+        "bank_transactions_sub_category_id_fkey": {
+          "columnNames": [
+            "sub_category_id"
+          ],
+          "constraintName": "bank_transactions_sub_category_id_fkey",
+          "localTableName": "public.bank_transactions",
+          "referencedColumnNames": [
+            "id"
+          ],
+          "referencedTableName": "public.sub_categories"
         }
       },
       "comment": null

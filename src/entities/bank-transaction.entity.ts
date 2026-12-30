@@ -11,7 +11,9 @@ import {
 import { BaseEntity } from './base.entity';
 import { BankImport } from './bank-import.entity';
 import { Bill } from './bill.entity';
+import { Category } from './category.entity';
 import { Household } from './household.entity';
+import { SubCategory } from './sub-category.entity';
 import { BankTransactionStatus } from '../types/bank-transaction-status.enum';
 import { BankTransactionType } from '../types/bank-transaction-type.enum';
 import { Currency } from '../types/currency.enum';
@@ -80,6 +82,11 @@ export const BANK_TRANSACTIONS_BANK_TX_ID_UNIQUE =
 @Check({
   name: 'bank_transactions_row_index_check',
   expression: 'row_index >= 0',
+})
+@Check({
+  name: 'bank_transactions_category_check',
+  expression:
+    'category_confidence between 0 and 1 and (category_id is null or category_confidence is not null) and (sub_category_id is null or category_id is not null)',
 })
 export class BankTransaction extends BaseEntity {
   /** The household the statement was imported into, always its import's. */
@@ -253,4 +260,31 @@ export class BankTransaction extends BaseEntity {
     foreignKeyName: 'bank_transactions_duplicate_of_id_fkey',
   })
   duplicate_of?: Rel<BankTransaction> | null;
+
+  /** What the AI suggests until the import is confirmed (HAN-79). It may be deleted by now. */
+  @ManyToOne(() => Category, {
+    nullable: true,
+    deleteRule: 'no action',
+    updateRule: 'no action',
+    foreignKeyName: 'bank_transactions_category_id_fkey',
+  })
+  category?: Rel<Category> | null;
+
+  @ManyToOne(() => SubCategory, {
+    nullable: true,
+    deleteRule: 'no action',
+    updateRule: 'no action',
+    foreignKeyName: 'bank_transactions_sub_category_id_fkey',
+  })
+  sub_category?: Rel<SubCategory> | null;
+
+  /** 0 to 1. Not null once the AI was asked about the row, also when it has no category. */
+  @Property({
+    type: 'decimal',
+    runtimeType: 'number',
+    precision: 5,
+    scale: 4,
+    nullable: true,
+  })
+  category_confidence?: number | null;
 }

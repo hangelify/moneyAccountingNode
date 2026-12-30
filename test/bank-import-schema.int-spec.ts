@@ -11,6 +11,8 @@ import { Migration20261224150002_AddBankTransactionUniqueIndexes } from '../src/
 import { Migration20261224160000_AddBankImportFileUnique } from '../src/migrations/Migration20261224160000_AddBankImportFileUnique';
 import { Migration20261228140000_AddBankImportWarnings } from '../src/migrations/Migration20261228140000_AddBankImportWarnings';
 import { Migration20261228140001_ValidateBankImportBankCheck } from '../src/migrations/Migration20261228140001_ValidateBankImportBankCheck';
+import { Migration20261230120000_AddBankTransactionCategory } from '../src/migrations/Migration20261230120000_AddBankTransactionCategory';
+import { Migration20261230120001_ValidateBankTransactionCategory } from '../src/migrations/Migration20261230120001_ValidateBankTransactionCategory';
 import { BankCode } from '../src/types/bank-code.enum';
 import { BankImportStatus } from '../src/types/bank-import-status.enum';
 import { BankStatementFormat } from '../src/types/bank-statement-format.enum';
@@ -359,6 +361,8 @@ describe('bank import schema (PostgreSQL)', () => {
       );
 
     expect(await present()).toHaveLength(9);
+    await run(Migration20261230120001_ValidateBankTransactionCategory, 'down');
+    await run(Migration20261230120000_AddBankTransactionCategory, 'down');
     await run(Migration20261228140001_ValidateBankImportBankCheck, 'down');
     await run(Migration20261228140000_AddBankImportWarnings, 'down');
     await run(Migration20261224120000_AddBankImports, 'down');
@@ -367,6 +371,8 @@ describe('bank import schema (PostgreSQL)', () => {
     await run(Migration20261224120000_AddBankImports, 'up');
     await run(Migration20261228140000_AddBankImportWarnings, 'up');
     await run(Migration20261228140001_ValidateBankImportBankCheck, 'up');
+    await run(Migration20261230120000_AddBankTransactionCategory, 'up');
+    await run(Migration20261230120001_ValidateBankTransactionCategory, 'up');
     await addTransaction(await addImport());
     expect(await count('bank_transactions')).toBe(1);
   });
@@ -536,6 +542,115 @@ describe('bank import schema (PostgreSQL)', () => {
       await addImport({ bank: null });
       expect(await count('bank_imports')).toBe(2);
       expect(await count('bank_transactions')).toBe(1);
+    });
+  });
+
+  describe('a suggested category (HAN-79)', () => {
+    let categoryId = '';
+    let subCategoryId = '';
+
+    beforeEach(async () => {
+      categoryId = await insert('categories', {
+        household_id: householdId,
+        name: 'Food',
+      });
+      subCategoryId = await insert('sub_categories', {
+        category_id: categoryId,
+        name: 'Bread',
+      });
+    });
+
+    /** `category` and `sub` stand for the ids made above. */
+    const suggestion = (
+      category: boolean,
+      sub: boolean,
+      category_confidence: string | null,
+    ): Row => ({
+      category_id: category ? categoryId : null,
+      sub_category_id: sub ? subCategoryId : null,
+      category_confidence,
+    });
+
+    it.each<[boolean, boolean, string | null]>([
+      [false, false, null],
+      [false, false, '0'],
+      [true, false, '0.8'],
+      [true, true, '1'],
+    ])(
+      'accepts category %s, sub-category %s, confidence %s',
+      async (category, sub, confidence) => {
+        await addTransaction(
+          await addImport(),
+          suggestion(category, sub, confidence),
+        );
+        expect(await count('bank_transactions')).toBe(1);
+      },
+    );
+
+    it.each<[boolean, boolean, string | null]>([
+      [true, false, null],
+      [false, true, '0.8'],
+      [false, false, '1.1'],
+      [false, false, '-0.1'],
+      [false, false, 'NaN'],
+    ])(
+      'refuses category %s, sub-category %s, confidence %s',
+      async (category, sub, confidence) => {
+        const importId = await addImport();
+        const err = await failure(() =>
+          addTransaction(importId, suggestion(category, sub, confidence)),
+        );
+        expect(err.code).toBe('23514');
+        expect(err.message).toContain('bank_transactions_category_check');
+      },
+    );
+
+    it('refuses an unknown category', async () => {
+      const importId = await addImport();
+      const err = await failure(() =>
+        addTransaction(importId, {
+          category_id: randomUUID(),
+          category_confidence: '0.8',
+        }),
+      );
+      expect(err.code).toBe('23503');
+      expect(err.message).toContain('bank_transactions_category_id_fkey');
+    });
+
+    it('reads the confidence as a number', async () => {
+      const id = await addTransaction(
+        await addImport(),
+        suggestion(true, true, '0.85'),
+      );
+      const row = await fork().findOneOrFail(BankTransaction, { id });
+      expect(row.category_confidence).toBe(0.85);
+      expect(row.category?.id).toBe(categoryId);
+      expect(row.sub_category?.id).toBe(subCategoryId);
+    });
+
+    it('migrates the columns down and up', async () => {
+      const present = async (): Promise<number> =>
+        (
+          await sql(
+            `select 1 from information_schema.columns
+             where table_name = 'bank_transactions' and column_name in
+               ('category_id', 'sub_category_id', 'category_confidence')`,
+          )
+        ).length;
+
+      // As the commit of what beforeEach wrote would: a table with pending
+      // trigger events cannot be altered.
+      await sql('set constraints all immediate');
+      expect(await present()).toBe(3);
+      await run(
+        Migration20261230120001_ValidateBankTransactionCategory,
+        'down',
+      );
+      await run(Migration20261230120000_AddBankTransactionCategory, 'down');
+      expect(await present()).toBe(0);
+      await run(Migration20261230120000_AddBankTransactionCategory, 'up');
+      await run(Migration20261230120001_ValidateBankTransactionCategory, 'up');
+      expect(await present()).toBe(3);
     });
   });
 

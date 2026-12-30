@@ -1074,6 +1074,31 @@ describe('copyHouseholdForMember (PostgreSQL)', () => {
     ]);
   });
 
+  it('leaves suggested categories out of the copy (HAN-79)', async () => {
+    const s = await seedRichHousehold();
+    const suggested = `select category_id, sub_category_id, category_confidence::text as confidence
+      from bank_transactions where import_id = ? and row_index = 0`;
+    await sql(
+      `update bank_transactions
+          set category_id = ?, sub_category_id = ?, category_confidence = 0.9
+        where import_id = ? and row_index = 0`,
+      [s.food, s.fruit, s.statement],
+    );
+
+    const c = await copy(s.h, s.b, 'Mine');
+
+    expect(await one(suggested, [await copiedImport(s.statement, c)])).toEqual({
+      category_id: null,
+      sub_category_id: null,
+      confidence: null,
+    });
+    expect(await one(suggested, [s.statement])).toEqual({
+      category_id: s.food,
+      sub_category_id: s.fruit,
+      confidence: '0.9000',
+    });
+  });
+
   it('leaves private text and balances out of the copy', async () => {
     const s = await seedRichHousehold();
 

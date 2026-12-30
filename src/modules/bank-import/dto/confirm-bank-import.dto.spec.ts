@@ -1,0 +1,135 @@
+import { randomUUID } from 'node:crypto';
+import { plainToInstance } from 'class-transformer';
+import { validateSync, type ValidationError } from 'class-validator';
+import { ConfirmBankImportDto } from './confirm-bank-import.dto';
+
+type Row = Record<string, unknown>;
+
+const decision = (over: Row = {}): Row => ({
+  transaction_id: randomUUID(),
+  action: 'create',
+  ...over,
+});
+
+const part = (over: Row = {}): Row => ({
+  category_id: randomUUID(),
+  amount: 1.5,
+  ...over,
+});
+
+const build = (body: Row): ConfirmBankImportDto =>
+  plainToInstance(ConfirmBankImportDto, body);
+
+/** `path.constraint` of every error, nested ones included. */
+function failures(errors: ValidationError[], prefix = ''): string[] {
+  return errors.flatMap((e) => {
+    const path = `${prefix}${e.property}`;
+    return [
+      ...Object.keys(e.constraints ?? {}).map((c) => `${path}.${c}`),
+      ...failures(e.children ?? [], `${path}.`),
+    ];
+  });
+}
+
+const failuresOf = (body: Row): string[] =>
+  failures(
+    validateSync(build(body), { whitelist: true, forbidNonWhitelisted: true }),
+  );
+
+const decisionFailures = (over: Row): string[] =>
+  failuresOf({ decisions: [decision(over)] });
+
+const splitOf = (length: number): Row[] => Array.from({ length }, () => part());
+
+describe('ConfirmBankImportDto', () => {
+  it('accepts no decisions', () => {
+    expect(failuresOf({ decisions: [] })).toEqual([]);
+  });
+
+  it.each(['create', 'skip', 'restore'])('accepts %s alone', (action) => {
+    expect(decisionFailures({ action })).toEqual([]);
+  });
+
+  it('accepts every field', () => {
+    expect(
+      decisionFailures({
+        action: 'restore',
+        category_id: randomUUID(),
+        sub_category_id: randomUUID(),
+        group_id: randomUUID(),
+        name: 'Аренда',
+        remember_category: false,
+      }),
+    ).toEqual([]);
+    expect(decisionFailures({ split: splitOf(2) })).toEqual([]);
+    expect(decisionFailures({ split: splitOf(20) })).toEqual([]);
+    expect(
+      failuresOf({ decisions: Array.from({ length: 5000 }, () => decision()) }),
+    ).toEqual([]);
+  });
+
+  it('refuses a missing or too long list', () => {
+    expect(failuresOf({})).toContain('decisions.isArray');
+    expect(
+      failuresOf({ decisions: Array.from({ length: 5001 }, () => decision()) }),
+    ).toEqual(['decisions.arrayMaxSize']);
+  });
+
+  it.each<[string, Row, string]>([
+    ['a bad id', { transaction_id: 'x' }, 'transaction_id.isUuid'],
+    ['a bad category', { category_id: 'x' }, 'category_id.isUuid'],
+    ['a bad sub-category', { sub_category_id: 1 }, 'sub_category_id.isUuid'],
+    ['a bad group', { group_id: '' }, 'group_id.isUuid'],
+    ['the action link', { action: 'link' }, 'action.isEnum'],
+    ['no action', { action: undefined }, 'action.isEnum'],
+    ['1 part', { split: splitOf(1) }, 'split.arrayMinSize'],
+    ['21 parts', { split: splitOf(21) }, 'split.arrayMaxSize'],
+    [
+      'a part without a target',
+      { split: [part(), part({ category_id: undefined })] },
+      'split.1.sub_category_id.isDefined',
+    ],
+    [
+      'a part of 0',
+      { split: [part(), part({ amount: 0 })] },
+      'split.1.amount.isPositive',
+    ],
+    [
+      'a part of 1.234',
+      { split: [part(), part({ amount: 1.234 })] },
+      'split.1.amount.maxDecimalPlaces',
+    ],
+    [
+      'a note of a part',
+      { split: [part(), part({ note: 'milk' })] },
+      'split.1.note.whitelistValidation',
+    ],
+    ['a name of spaces', { name: '  ' }, 'name.isLength'],
+    ['a long name', { name: 'x'.repeat(256) }, 'name.isLength'],
+    [
+      'remember_category in words',
+      { remember_category: 'yes' },
+      'remember_category.isBoolean',
+    ],
+  ])('refuses %s', (_name, over, failure) => {
+    expect(decisionFailures(over)).toContain(`decisions.0.${failure}`);
+  });
+
+  it('trims a name', () => {
+    const dto = build({ decisions: [decision({ name: ' Аренда ' })] });
+    expect(dto.decisions[0]?.name).toBe('Аренда');
+  });
+
+  it('takes null in an optional field', () => {
+    expect(
+      decisionFailures({
+        category_id: null,
+        sub_category_id: null,
+        group_id: null,
+        split: null,
+        name: null,
+        remember_category: null,
+      }),
+    ).toEqual([]);
+  });
+});

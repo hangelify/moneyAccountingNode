@@ -3,6 +3,7 @@
 // The Nest module is not exported here: import it from ./<m>.module, so
 // loading this barrel never pulls the module graph (and its cycles) in.
 
+export { type BankExpense, BankBillService } from './bank-bill.service';
 export type { BillBatchResponseDto } from './batch/dto/bill-batch-response.dto';
 export type { BillDashboardResponseDto } from './dto/bill-dashboard.dto';
 export type {
@@ -11,7 +12,13 @@ export type {
 } from './dto/bill-detail-response.dto';
 export type { DuplicateSuggestionsResponseDto } from './dto/bill-duplicates.dto';
 export type { BillListResponseDto } from './dto/bill-list-response.dto';
-export type { ManualBatchResponseDto } from './dto/manual-batch-response.dto';
+export { ManualBatchPartDto } from './dto/manual-batch.dto';
+export {
+  ManualBatchErrorResponseDto,
+  type ManualBatchResponseDto,
+  type ManualBatchRowErrorDto,
+  ValidationErrorResponseDto,
+} from './dto/manual-batch-response.dto';
 export type { SpendingBreakdownResponseDto } from './dto/spending-breakdown.dto';
 export { BILL_PHOTO_QUEUE } from './batch/bill-batch.env';
 export { BillEventsPublisher } from './batch/bill-events.publisher';
@@ -31,3 +38,4 @@ export {
 } from './household-conversion';
 export { UnconvertedDto } from './dto/household-conversion.dto';
 export { lineTargetSql } from './limited-categories';
+export { rejectRows } from './manual-batch-lines';

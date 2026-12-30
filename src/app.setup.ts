@@ -36,6 +36,11 @@ export function configureApp(
     allowedHeaders: ['Content-Type', 'Authorization'],
   });
 
+  // Confirming a bank import sends a decision per row, over the default 100 KB.
+  // For every route: a parser of one path would switch the default one off.
+  // After helmet and CORS, whose headers its errors need too.
+  app.useBodyParser('json', { limit: '1mb' });
+
   // Global exception filter
   app.useGlobalFilters(new AllExceptionsFilter());
 

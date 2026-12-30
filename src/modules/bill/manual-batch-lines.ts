@@ -1,15 +1,35 @@
 import { BadRequestException } from '@nestjs/common';
+import type { EntityManager } from '@mikro-orm/core';
 import type { Bill } from '../../entities/bill.entity';
 import { BillSubCategory } from '../../entities/bill-sub-category.entity';
-import type { Category } from '../../entities/category.entity';
+import { Category } from '../../entities/category.entity';
 import type { CategoryGroup } from '../../entities/category-group.entity';
-import type { Market } from '../../entities/market.entity';
-import type { SubCategory } from '../../entities/sub-category.entity';
+import { Market } from '../../entities/market.entity';
+import { SubCategory } from '../../entities/sub-category.entity';
 import { assignLineCategory } from './bill-lines';
-import type { ManualBatchRowDto } from './dto/manual-batch.dto';
 import type { ManualBatchRowErrorDto } from './dto/manual-batch-response.dto';
 
-/** The rows' lines of a manual batch: a row, or each part of a split row. */
+/**
+ * The lines of rows that become bills, a manual batch's (HAN-48) or a bank
+ * statement's (HAN-81): a row, or each part of a split row.
+ */
+
+export interface LineTarget {
+  sub_category_id?: string;
+  category_id?: string;
+  group_id?: string;
+}
+
+/** What a row says about its lines; a `ManualBatchRowDto` fits. */
+export interface LineSource extends LineTarget {
+  amount: number;
+  parts?: (LineTarget & { amount: number; note?: string })[];
+  note?: string;
+  market_id?: string;
+}
+
+/** The request's name of the parts, for error fields. */
+type PartsField = 'parts' | 'split';
 
 /** What the rows of a checked batch name, by id. */
 export interface BatchRefs {
@@ -23,22 +43,23 @@ export interface BatchRefs {
  * `field` prefixes the line's error fields: '' for a row, 'parts.<j>.' for a
  * part.
  */
-export interface BatchPart {
+export interface BatchPart extends LineTarget {
   index: number;
   field: string;
-  sub_category_id?: string;
-  category_id?: string;
-  group_id?: string;
   amount: number;
   note?: string;
 }
 
 /** The lines a row becomes: one per part, or the row itself (HAN-175). */
-export function rowParts(row: ManualBatchRowDto, index: number): BatchPart[] {
+export function rowParts(
+  row: LineSource,
+  index: number,
+  partsField: PartsField = 'parts',
+): BatchPart[] {
   const own = row.parts ?? [row];
   return own.map((p, j) => ({
     index,
-    field: row.parts ? `parts.${String(j)}.` : '',
+    field: row.parts ? `${partsField}.${String(j)}.` : '',
     sub_category_id: p.sub_category_id,
     category_id: p.category_id,
     group_id: p.group_id,
@@ -55,15 +76,16 @@ const cents = (amount: number): number => Math.round(amount * 100);
  * checked under their lock in the write (`groupErrors`).
  */
 export function rowErrors(
-  row: ManualBatchRowDto,
+  row: LineSource,
   index: number,
   refs: BatchRefs,
+  partsField: PartsField = 'parts',
 ): ManualBatchRowErrorDto[] {
   const errors: ManualBatchRowErrorDto[] = [];
   const fail = (field: string, message: string): void => {
     errors.push({ index, field, message });
   };
-  for (const part of rowParts(row, index)) {
+  for (const part of rowParts(row, index, partsField)) {
     if (part.category_id && !refs.categories.has(part.category_id)) {
       fail(`${part.field}category_id`, 'Category not found');
     }
@@ -82,12 +104,64 @@ export function rowErrors(
     row.parts &&
     cents(row.amount) !== row.parts.reduce((sum, p) => sum + cents(p.amount), 0)
   ) {
-    fail('parts', 'Parts must sum to the amount');
+    fail(partsField, 'Parts must sum to the amount');
   }
   if (row.market_id && !refs.markets.has(row.market_id)) {
     fail('market_id', 'Market not found');
   }
   return errors;
+}
+
+/** The live categories, sub-categories (with their category) and markets the rows name. */
+export async function loadBatchRefs(
+  em: EntityManager,
+  householdId: string,
+  rows: LineSource[],
+): Promise<BatchRefs> {
+  const parts = rows.flatMap((row, index) => rowParts(row, index));
+  const ids = <T>(items: T[], pick: (x: T) => string | undefined): string[] => [
+    ...new Set(items.map(pick).filter((v): v is string => !!v)),
+  ];
+  const categoryIds = ids(parts, (p) => p.category_id);
+  const subCatIds = ids(parts, (p) => p.sub_category_id);
+  const marketIds = ids(rows, (r) => r.market_id);
+
+  return {
+    categories: new Map(
+      (categoryIds.length
+        ? await em.find(Category, {
+            id: { $in: categoryIds },
+            household: householdId,
+            deleted_at: null,
+          })
+        : []
+      ).map((c) => [c.id, c]),
+    ),
+    subCats: new Map(
+      (subCatIds.length
+        ? await em.find(
+            SubCategory,
+            {
+              id: { $in: subCatIds },
+              deleted_at: null,
+              category: { household: householdId, deleted_at: null },
+            },
+            { populate: ['category'] },
+          )
+        : []
+      ).map((s) => [s.id, s]),
+    ),
+    markets: new Map(
+      (marketIds.length
+        ? await em.find(Market, {
+            id: { $in: marketIds },
+            household: householdId,
+            deleted_at: null,
+          })
+        : []
+      ).map((m) => [m.id, m]),
+    ),
+  };
 }
 
 /** The lines naming a group that is not among the locked `groups`. */
@@ -123,11 +197,11 @@ function pick<T>(found: Map<string, T>, id: string | undefined): T | null {
 /**
  * Adds the row's lines to its bill: one per part, each with its target, its
  * manual group and its name (the part's note, the row's note, else the
- * target's name).
+ * target's name). A line needs a target or a note.
  */
 export function addRowLines(
   bill: Bill,
-  row: ManualBatchRowDto,
+  row: LineSource,
   index: number,
   { refs, groups }: { refs: BatchRefs; groups: Map<string, CategoryGroup> },
 ): void {
@@ -135,14 +209,14 @@ export function addRowLines(
     const subCat = pick(refs.subCats, part.sub_category_id);
     const category = pick(refs.categories, part.category_id);
     const group = pick(groups, part.group_id);
-    const target = subCat ?? category ?? group;
-    if (!target) throw new Error('A batch line names no target');
+    const name = part.note ?? row.note ?? (subCat ?? category ?? group)?.name;
+    if (name === undefined) throw new Error('A line has no target and no note');
     const line = new BillSubCategory();
     line.bill = bill;
     line.position = position;
     assignLineCategory(line, subCat, category);
     line.group = group;
-    line.raw_name = part.note ?? row.note ?? target.name;
+    line.raw_name = name;
     line.product_count = 1;
     line.amount = part.amount;
     bill.billSubCategories.add(line);

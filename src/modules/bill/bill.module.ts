@@ -16,6 +16,7 @@ import { BillPhotoService } from './bill-photo.service';
 import { BillPhotoIngestService } from './bill-photo-ingest.service';
 import { BillCrudService } from './bill-crud.service';
 import { ManualBillBatchService } from './manual-bill-batch.service';
+import { BankBillService } from './bank-bill.service';
 import { BillMoveService } from './bill-move.service';
 import { BillDuplicatesService } from './bill-duplicates.service';
 import { BillDashboardService } from './bill-dashboard.service';
@@ -58,6 +59,7 @@ import { BILL_ITEM_TOLERANCE, readBillItemTolerance } from './bill-totals';
     BillPhotoIngestService,
     BillCrudService,
     ManualBillBatchService,
+    BankBillService,
     BillMoveService,
     BillDashboardService,
     BillDuplicatesService,
@@ -67,8 +69,10 @@ import { BILL_ITEM_TOLERANCE, readBillItemTolerance } from './bill-totals';
     { provide: DRAFT_RETENTION_DAYS, useFactory: readDraftRetentionDays },
     { provide: BILL_ITEM_TOLERANCE, useFactory: readBillItemTolerance },
   ],
-  // Batch parsing (BillBatchModule) reuses the bill writes and the ingest core.
+  // Batch parsing (BillBatchModule) reuses the bill writes and the ingest core;
+  // confirming a bank statement (BankImportModule) writes its bills.
   exports: [
+    BankBillService,
     BillAiOrchestrator,
     BillCrudService,
     BillDuplicatesService,

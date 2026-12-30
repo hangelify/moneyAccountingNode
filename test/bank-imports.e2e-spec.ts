@@ -178,9 +178,29 @@ describe('Bank imports (e2e)', () => {
       error_code: 'unsupported_file',
     });
     const [listed] = await list();
-    for (const answer of [listed, await read(id)]) {
-      expect(answer).toMatchObject({ id, bank: null });
-      expect(answer).not.toHaveProperty('warnings');
+    expect(listed).toMatchObject({ id, bank: null });
+    expect(listed).not.toHaveProperty('warnings');
+    expect(await read(id)).toMatchObject({ id, bank: null, warnings: [] });
+  });
+
+  it('shows the warnings of a confirmed import, not in the list', async () => {
+    const confirmed = {
+      status: 'confirmed',
+      confirmed_at: '2026-12-03T11:00:00Z',
+    };
+    const warnings = [
+      { kind: 'unread_row', page: 3, text: '2026-06-05 LINELLA' },
+      { kind: 'total_missing', total: 'in' },
+    ];
+    const id = await addImport({
+      ...confirmed,
+      warnings: JSON.stringify(warnings),
+    });
+    const clean = await addImport(confirmed);
+    expect((await read(id)).warnings).toEqual(warnings);
+    expect((await read(clean)).warnings).toEqual([]);
+    for (const listed of await list()) {
+      expect(listed).not.toHaveProperty('warnings');
     }
   });
 
@@ -229,7 +249,8 @@ describe('Bank imports (e2e)', () => {
       duplicate_of_id: second,
     });
 
-    const { transactions, ...head } = await read(id);
+    const { transactions, warnings, ...head } = await read(id);
+    expect(warnings).toEqual([]);
     expect(head).toEqual((await list())[0]);
     expect(transactions).toEqual([
       {

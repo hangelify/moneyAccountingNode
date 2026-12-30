@@ -1,10 +1,10 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { EntityManager, LoadStrategy } from '@mikro-orm/core';
 import { BankImport } from '../../entities/bank-import.entity';
 import { BankImportStatus } from '../../types/bank-import-status.enum';
 import { BankTransactionType } from '../../types/bank-transaction-type.enum';
 import { MarketService } from '../market';
-import { importNotFound } from './bank-import.errors';
+import { importNotFound, importNotPending } from './bank-import.errors';
 import { countByStatus, toImportDto } from './bank-import.mapper';
 import { toPreviewGroups } from './bank-import-preview';
 import type { BankImportPreviewDto } from './dto/bank-import-preview.dto';
@@ -33,12 +33,10 @@ export class BankImportPreviewService {
     );
     if (!found) throw importNotFound(importId);
     if (found.status !== BankImportStatus.PENDING) {
-      throw new ConflictException({
-        statusCode: 409,
-        message: `A ${found.status} import has no preview`,
-        reason: 'not_pending',
-        status: found.status,
-      });
+      throw importNotPending(
+        found.status,
+        `A ${found.status} import has no preview`,
+      );
     }
 
     const rows = found.transactions.getItems();

@@ -1,13 +1,10 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { BankImportStatus } from '../../../types/bank-import-status.enum';
-import type {
-  StatementTotal,
-  StatementWarning,
-} from '../../../types/bank-statement-warning';
 import { BankTransactionType } from '../../../types/bank-transaction-type.enum';
 import { Currency } from '../../../types/currency.enum';
 import { MarketCategorySource } from '../../../types/market-category-source.enum';
 import { BankImportDto } from './bank-import-response.dto';
+import { StatementWarningDto } from './statement-warning.dto';
 
 export class PreviewTotalsDto {
   @ApiProperty({ example: 48 })
@@ -143,45 +140,6 @@ export class PreviewGroupsDto {
     description: 'Not spending, or skipped by the user',
   })
   skipped!: SkippedPreviewGroupDto;
-}
-
-const WARNING_KINDS: StatementWarning['kind'][] = [
-  'unread_row',
-  'total_mismatch',
-  'total_missing',
-];
-const TOTALS: StatementTotal[] = ['out', 'in', 'fee'];
-
-export class StatementWarningDto {
-  @ApiProperty({
-    enum: WARNING_KINDS,
-    description:
-      'unread_row: a line that is in no group (page, text); total_mismatch: the rows do not add up to the total the bank printed (total, expected, actual); total_missing: the bank printed no such total (total)',
-  })
-  kind!: StatementWarning['kind'];
-
-  @ApiProperty({ required: false, example: 3 })
-  page?: number;
-
-  @ApiProperty({ required: false, description: 'As the bank printed it' })
-  text?: string;
-
-  @ApiProperty({ required: false, enum: TOTALS })
-  total?: StatementTotal;
-
-  @ApiProperty({
-    required: false,
-    example: '26932.60',
-    description: 'As the bank printed it',
-  })
-  expected?: string;
-
-  @ApiProperty({
-    required: false,
-    example: '24422.57',
-    description: 'The sum of the rows that were read',
-  })
-  actual?: string;
 }
 
 export class BankImportPreviewDto extends BankImportDto {

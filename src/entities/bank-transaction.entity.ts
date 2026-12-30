@@ -16,6 +16,12 @@ import { BankTransactionStatus } from '../types/bank-transaction-status.enum';
 import { BankTransactionType } from '../types/bank-transaction-type.enum';
 import { Currency } from '../types/currency.enum';
 
+/** Both unique indexes that keep one transaction from becoming two bills. */
+export const BANK_TRANSACTIONS_FINGERPRINT_UNIQUE =
+  'bank_transactions_household_fingerprint_unique';
+export const BANK_TRANSACTIONS_BANK_TX_ID_UNIQUE =
+  'bank_transactions_household_bank_tx_id_unique';
+
 /** One row of an imported bank statement (HAN-66). */
 @Entity({ tableName: 'bank_transactions' })
 @Unique({
@@ -34,12 +40,12 @@ import { Currency } from '../types/currency.enum';
 // One transaction, one bill (HAN-67). Only rows that became a bill count: a
 // preview, a skipped row or a copy marked already_imported may repeat the key.
 @Index({
-  name: 'bank_transactions_household_fingerprint_unique',
-  expression: `create unique index "bank_transactions_household_fingerprint_unique" on "bank_transactions" ("household_id", "fingerprint") where "bank_tx_id" is null and "status" in ('created', 'linked')`,
+  name: BANK_TRANSACTIONS_FINGERPRINT_UNIQUE,
+  expression: `create unique index "${BANK_TRANSACTIONS_FINGERPRINT_UNIQUE}" on "bank_transactions" ("household_id", "fingerprint") where "bank_tx_id" is null and "status" in ('created', 'linked')`,
 })
 @Index({
-  name: 'bank_transactions_household_bank_tx_id_unique',
-  expression: `create unique index "bank_transactions_household_bank_tx_id_unique" on "bank_transactions" ("household_id", "bank_tx_id") where "bank_tx_id" is not null and "status" in ('created', 'linked')`,
+  name: BANK_TRANSACTIONS_BANK_TX_ID_UNIQUE,
+  expression: `create unique index "${BANK_TRANSACTIONS_BANK_TX_ID_UNIQUE}" on "bank_transactions" ("household_id", "bank_tx_id") where "bank_tx_id" is not null and "status" in ('created', 'linked')`,
 })
 @Index({
   name: 'bank_transactions_duplicate_of_id_index',

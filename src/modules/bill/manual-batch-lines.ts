@@ -164,6 +164,27 @@ export async function loadBatchRefs(
   };
 }
 
+/**
+ * A remembered or suggested target while it is live; its sub-category only
+ * when it is of this category. Null when the category is gone.
+ */
+export function liveTarget(
+  target:
+    | { category_id: string; sub_category_id?: string | null }
+    | null
+    | undefined,
+  { categories, subCats }: Pick<BatchRefs, 'categories' | 'subCats'>,
+): { category_id: string; sub_category_id?: string } | null {
+  if (!target || !categories.has(target.category_id)) return null;
+  const { category_id } = target;
+  const subCat = subCats.get(target.sub_category_id ?? '');
+  return {
+    category_id,
+    sub_category_id:
+      subCat?.category.id === category_id ? subCat.id : undefined,
+  };
+}
+
 /** The lines naming a group that is not among the locked `groups`. */
 export function groupErrors(
   parts: BatchPart[],

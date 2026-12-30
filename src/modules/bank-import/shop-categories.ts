@@ -19,6 +19,11 @@ export interface AskedShop {
   rowIds: string[];
 }
 
+interface SuggestedTarget {
+  category_id: string;
+  sub_category_id?: string;
+}
+
 /** What a row gets once the AI was asked about its shop. */
 export interface Suggestion {
   /** Of the row. */
@@ -26,6 +31,16 @@ export interface Suggestion {
   category_id: string | null;
   sub_category_id: string | null;
   confidence: number;
+}
+
+/** The ids of the category suggested for a row, which may be deleted by now. */
+export function suggestionOf({
+  category,
+  sub_category,
+}: BankTransaction): SuggestedTarget | undefined {
+  return category
+    ? { category_id: category.id, sub_category_id: sub_category?.id }
+    : undefined;
 }
 
 /**

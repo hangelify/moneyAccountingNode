@@ -21,6 +21,7 @@ import {
   groupErrors,
   type LineSource,
   type LineTarget,
+  liveTarget,
   loadBatchRefs,
   rowErrors,
   rowParts,
@@ -274,13 +275,10 @@ function choosesCategory({
 function rememberedTarget(
   expense: BankExpense,
   shops: KnownShops,
-  { categories, subCats }: BatchRefs,
+  refs: BatchRefs,
 ): LineTarget {
   if (expense.split || choosesCategory(expense)) return {};
-  const rule = shops.get(expense.merchant ?? '')?.category;
-  if (!rule || !categories.has(rule.category_id)) return {};
-  const subCat = subCats.get(rule.sub_category_id ?? '');
-  return { category_id: rule.category_id, sub_category_id: subCat?.id };
+  return liveTarget(shops.get(expense.merchant ?? '')?.category, refs) ?? {};
 }
 
 /** The line's name, or nothing when its target names it. */

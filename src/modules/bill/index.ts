@@ -38,7 +38,12 @@ export {
 } from './household-conversion';
 export { UnconvertedDto } from './dto/household-conversion.dto';
 export { lineTargetSql } from './limited-categories';
-export { rejectRows } from './manual-batch-lines';
+export {
+  type BatchRefs,
+  liveTarget,
+  loadBatchRefs,
+  rejectRows,
+} from './manual-batch-lines';
 export {
   type CategoryNumbering,
   numberCategories,

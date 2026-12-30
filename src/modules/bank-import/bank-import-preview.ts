@@ -13,7 +13,7 @@ import type {
   PreviewTotalsDto,
   PreviewTypeTotalsDto,
 } from './dto/bank-import-preview.dto';
-import { MIN_CONFIDENCE, suggestionOf } from './shop-categories';
+import { suggestionOf } from './shop-categories';
 import { fromCents, toCents } from './statement/maib-values';
 
 /** The household's shops by the bank's text of an expense. */
@@ -111,13 +111,12 @@ function categoryOf(
   refs: SuggestedRefs,
 ): PreviewCategoryDto | null {
   if (remembered) return { ...remembered, confidence: null };
-  const confidence = row.category_confidence ?? 0;
   const target = liveTarget(suggestionOf(row), refs);
-  if (!target || confidence < MIN_CONFIDENCE) return null;
+  if (!target) return null;
   return {
     category_id: target.category_id,
     sub_category_id: target.sub_category_id ?? null,
     source: MarketCategorySource.AI,
-    confidence,
+    confidence: row.category_confidence ?? null,
   };
 }

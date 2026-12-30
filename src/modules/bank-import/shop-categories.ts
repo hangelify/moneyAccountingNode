@@ -33,12 +33,13 @@ export interface Suggestion {
   confidence: number;
 }
 
-/** The ids of the category suggested for a row, which may be deleted by now. */
+/** What the AI is sure enough about for a row; it may be deleted by now. */
 export function suggestionOf({
   category,
   sub_category,
+  category_confidence,
 }: BankTransaction): SuggestedTarget | undefined {
-  return category
+  return category && (category_confidence ?? 0) >= MIN_CONFIDENCE
     ? { category_id: category.id, sub_category_id: sub_category?.id }
     : undefined;
 }

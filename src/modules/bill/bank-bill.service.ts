@@ -8,10 +8,15 @@ import { User } from '../../entities/user.entity';
 import { BillSource } from '../../types/bill-source.enum';
 import { BillStatus } from '../../types/bill-status.enum';
 import type { Currency } from '../../types/currency.enum';
-import { MarketCategorySource } from '../../types/market-category-source.enum';
 import { MarketNameSource } from '../../types/market-name-source.enum';
 import { ExchangeRateService } from '../exchange-rate';
 import { MarketService } from '../market';
+import {
+  choosesCategory,
+  findTargets,
+  marketTargets,
+  type MarketTarget,
+} from './bank-bill-categories';
 import { warmBillRates } from './bill-rates';
 import type { ManualBatchRowErrorDto } from './dto/manual-batch-response.dto';
 import { findLockedGroups } from './line-groups';
@@ -21,7 +26,6 @@ import {
   groupErrors,
   type LineSource,
   type LineTarget,
-  liveTarget,
   loadBatchRefs,
   rowErrors,
   rowParts,
@@ -41,8 +45,17 @@ export interface BankExpense extends LineTarget {
   /** The user's name of an expense without a shop. */
   name?: string;
   split?: (LineTarget & { amount: number })[];
-  /** Whether a category the user chose becomes the shop's. */
+  /** Whether a category the user chose, or a suggestion taken, becomes the shop's. */
   remember_category: boolean;
+  /** The user wants none: neither the rule nor the suggestion acts, and no suggestion is remembered for the shop. */
+  no_category?: boolean;
+  /** What the AI suggests for the shop; it acts when the shop remembers no live category. */
+  suggested?: SuggestedTarget;
+}
+
+interface SuggestedTarget {
+  category_id: string;
+  sub_category_id?: string;
 }
 
 interface CheckedExpenses {
@@ -50,8 +63,6 @@ interface CheckedExpenses {
   groups: Map<string, CategoryGroup>;
   errors: ManualBatchRowErrorDto[];
 }
-
-type KnownShops = Awaited<ReturnType<MarketService['findByNames']>>;
 
 /** Writes the bills of a bank statement, in the caller's transaction. */
 @Injectable()
@@ -114,15 +125,17 @@ export class BankBillService {
     // Read before anything is written: a category chosen for one operation
     // does not change the others of the same statement.
     const shops = await this.markets.findByNames(householdId, names, em);
-    const remembered = await loadRemembered(em, householdId, shops);
+    const { live, targets } = await findTargets(
+      em,
+      householdId,
+      expenses,
+      shops,
+    );
     const found = {
       groups: checked.groups,
       refs: {
-        categories: new Map([
-          ...remembered.categories,
-          ...checked.refs.categories,
-        ]),
-        subCats: new Map([...remembered.subCats, ...checked.refs.subCats]),
+        categories: new Map([...live.categories, ...checked.refs.categories]),
+        subCats: new Map([...live.subCats, ...checked.refs.subCats]),
         markets: checked.refs.markets,
       },
     };
@@ -142,10 +155,7 @@ export class BankBillService {
       bill.currency = expense.currency;
       bill.description = expense.name;
       if (market) bill.market = market;
-      const row = Object.assign(
-        toSource(expense),
-        rememberedTarget(expense, shops, remembered),
-      );
+      const row = Object.assign(toSource(expense), targets[position]?.target);
       row.note = noteOf(expense, row, market);
       addRowLines(bill, row, position, found);
       em.persist(bill);
@@ -156,7 +166,7 @@ export class BankBillService {
     await this.remember(
       em,
       householdId,
-      latestChoices(expenses, bills),
+      marketTargets(expenses, bills, targets),
       found.refs,
     );
     return bills;
@@ -197,10 +207,11 @@ export class BankBillService {
   private async remember(
     em: EntityManager,
     householdId: string,
-    choices: Map<string, LineTarget>,
+    choices: MarketTarget[],
     { subCats }: BatchRefs,
   ): Promise<void> {
-    for (const [marketId, { category_id, sub_category_id }] of choices) {
+    for (const { marketId, source, target } of choices) {
+      const { category_id, sub_category_id } = target;
       const subCat = subCats.get(sub_category_id ?? '');
       const categoryId = subCat?.category.id ?? category_id;
       if (!categoryId) continue;
@@ -209,49 +220,10 @@ export class BankBillService {
         marketId,
         category_id: categoryId,
         sub_category_id: subCat?.id ?? null,
-        source: MarketCategorySource.USER,
+        source,
       });
     }
   }
-}
-
-/** The live categories the shops remember. */
-function loadRemembered(
-  em: EntityManager,
-  householdId: string,
-  shops: KnownShops,
-): Promise<BatchRefs> {
-  return loadBatchRefs(
-    em,
-    householdId,
-    [...shops.values()].map(({ category }) => ({
-      amount: 0,
-      category_id: category?.category_id,
-      sub_category_id: category?.sub_category_id ?? undefined,
-    })),
-  );
-}
-
-/**
- * The category each shop is to remember, by the market's id: the one the
- * user chose for its latest operation. `expenses` are in the order of the
- * statement, which settles one day.
- */
-function latestChoices(
-  expenses: BankExpense[],
-  bills: Bill[],
-): Map<string, BankExpense> {
-  const latest = new Map<string, BankExpense>();
-  for (const [position, expense] of expenses.entries()) {
-    const market = bills[position]?.market;
-    if (!market || !expense.remember_category) continue;
-    if (expense.split || !choosesCategory(expense)) continue;
-    const other = latest.get(market.id);
-    if (!other || expense.bill_date >= other.bill_date) {
-      latest.set(market.id, expense);
-    }
-  }
-  return latest;
 }
 
 function toSource(expense: BankExpense): LineSource {
@@ -262,23 +234,6 @@ function toSource(expense: BankExpense): LineSource {
     group_id: expense.group_id,
     parts: expense.split,
   };
-}
-
-function choosesCategory({
-  category_id,
-  sub_category_id,
-}: LineTarget): boolean {
-  return !!category_id || !!sub_category_id;
-}
-
-/** The shop's category for an expense the user chose none for, while it is live. */
-function rememberedTarget(
-  expense: BankExpense,
-  shops: KnownShops,
-  refs: BatchRefs,
-): LineTarget {
-  if (expense.split || choosesCategory(expense)) return {};
-  return liveTarget(shops.get(expense.merchant ?? '')?.category, refs) ?? {};
 }
 
 /** The line's name, or nothing when its target names it. */

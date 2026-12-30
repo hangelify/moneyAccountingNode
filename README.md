@@ -744,7 +744,7 @@ One command runs every check that needs no database (type-check, lint, architect
 npm run verify
 ```
 
-A green run is remembered for that exact code (files, installed packages, Node major): running it again without changes finishes at once, also after committing the same files. CI always runs everything; `npm run verify -- --force` does too.
+A green run is remembered for that exact code (files, installed packages, Node major): running it again without changes finishes at once, also after committing the same files. Git-ignored files such as `.env` are not compared. CI always runs everything; `npm run verify -- --force` does too.
 
 | Where | What runs |
 |---|---|

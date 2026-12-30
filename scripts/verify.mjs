@@ -47,18 +47,25 @@ function fingerprint() {
 }
 
 const always = Boolean(process.env.CI) || process.argv.includes('--force');
-const before = always ? null : fingerprint();
+const before = fingerprint();
 // Inside the git dir: never committed, and separate for every worktree.
 const stamp =
   before && path.join(git(['rev-parse', '--absolute-git-dir']), 'verify-ok');
 
-if (stamp && existsSync(stamp) && readFileSync(stamp, 'utf8') === before) {
+if (
+  !always &&
+  stamp &&
+  existsSync(stamp) &&
+  readFileSync(stamp, 'utf8') === before
+) {
   console.log(
     'verify: this code already passed, nothing to run (npm run verify -- --force runs it again).',
   );
   process.exit(0);
 }
 
+// The last run decides: if this one is red or cut short, an earlier green one no longer counts.
+if (stamp) rmSync(stamp, { force: true });
 const { status } = spawnSync('npm', ['run', 'verify:run'], {
   cwd: ROOT,
   stdio: 'inherit',

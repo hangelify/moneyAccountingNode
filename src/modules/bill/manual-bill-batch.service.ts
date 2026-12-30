@@ -18,6 +18,7 @@ import { toBillResponse } from './bill-lines';
 import { findLockedGroups } from './line-groups';
 import {
   addRowLines,
+  type BatchPart,
   type BatchRefs,
   groupErrors,
   loadBatchRefs,
@@ -37,7 +38,7 @@ import {
 } from './dto/manual-batch-response.dto';
 
 /** Every line of the batch, in order. */
-const partsOf = (rows: ManualBatchRowDto[]) =>
+const partsOf = (rows: ManualBatchRowDto[]): BatchPart[] =>
   rows.flatMap((row, index) => rowParts(row, index));
 
 /**

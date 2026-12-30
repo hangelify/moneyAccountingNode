@@ -4,11 +4,9 @@ import {
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
 import { Bill, BILLS_CLIENT_BATCH_UNIQUE } from '../../entities/bill.entity';
-import { Category } from '../../entities/category.entity';
 import type { CategoryGroup } from '../../entities/category-group.entity';
 import { Household } from '../../entities/household.entity';
 import { Market } from '../../entities/market.entity';
-import { SubCategory } from '../../entities/sub-category.entity';
 import { User } from '../../entities/user.entity';
 import { BillSource } from '../../types/bill-source.enum';
 import { BillStatus } from '../../types/bill-status.enum';
@@ -22,6 +20,7 @@ import {
   addRowLines,
   type BatchRefs,
   groupErrors,
+  loadBatchRefs,
   rejectRows,
   rowErrors,
   rowParts,
@@ -36,6 +35,10 @@ import {
   ManualBatchBillDto,
   ManualBatchResponseDto,
 } from './dto/manual-batch-response.dto';
+
+/** Every line of the batch, in order. */
+const partsOf = (rows: ManualBatchRowDto[]) =>
+  rows.flatMap((row, index) => rowParts(row, index));
 
 /**
  * Saves the manual quick-entry form: each row becomes a confirmed bill with
@@ -129,51 +132,7 @@ export class ManualBillBatchService {
     householdId: string,
     rows: ManualBatchRowDto[],
   ): Promise<BatchRefs> {
-    const parts = rows.flatMap(rowParts);
-    const ids = <T>(items: T[], pick: (x: T) => string | undefined) => [
-      ...new Set(items.map(pick).filter((v): v is string => !!v)),
-    ];
-    const categoryIds = ids(parts, (p) => p.category_id);
-    const subCatIds = ids(parts, (p) => p.sub_category_id);
-    const marketIds = ids(rows, (r) => r.market_id);
-
-    const refs: BatchRefs = {
-      categories: new Map(
-        (categoryIds.length
-          ? await this.em.find(Category, {
-              id: { $in: categoryIds },
-              household: householdId,
-              deleted_at: null,
-            })
-          : []
-        ).map((c) => [c.id, c]),
-      ),
-      subCats: new Map(
-        (subCatIds.length
-          ? await this.em.find(
-              SubCategory,
-              {
-                id: { $in: subCatIds },
-                deleted_at: null,
-                category: { household: householdId, deleted_at: null },
-              },
-              { populate: ['category'] },
-            )
-          : []
-        ).map((s) => [s.id, s]),
-      ),
-      markets: new Map(
-        (marketIds.length
-          ? await this.em.find(Market, {
-              id: { $in: marketIds },
-              household: householdId,
-              deleted_at: null,
-            })
-          : []
-        ).map((m) => [m.id, m]),
-      ),
-    };
-
+    const refs = await loadBatchRefs(this.em, householdId, rows);
     const errors = rows.flatMap((row, index) => rowErrors(row, index, refs));
     if (errors.length) rejectRows(errors);
     return refs;
@@ -257,7 +216,7 @@ export class ManualBillBatchService {
     householdId: string,
     rows: ManualBatchRowDto[],
   ): Promise<Map<string, CategoryGroup>> {
-    const parts = rows.flatMap(rowParts);
+    const parts = partsOf(rows);
     const groups = await findLockedGroups(
       em,
       householdId,

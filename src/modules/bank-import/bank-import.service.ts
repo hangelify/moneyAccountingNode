@@ -50,7 +50,7 @@ interface NewImport {
 /**
  * The states of a bank statement import (HAN-68):
  * processing → pending | failed, processing | pending → cancelled.
- * Confirming a pending import is HAN-81.
+ * pending → confirmed is BankImportConfirmService.
  */
 @Injectable()
 export class BankImportService {

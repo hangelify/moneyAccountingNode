@@ -10,6 +10,7 @@ import {
 import { HttpExceptionWithHeaders } from '../../common/exceptions/http-exception-with-headers';
 import { BankImportErrorCode } from '../../types/bank-import-error.enum';
 import { BankStatementFormat } from '../../types/bank-statement-format.enum';
+import { errorLabel } from './bank-import.errors';
 import { BankImportPreviewService } from './bank-import-preview.service';
 import { BankImportService } from './bank-import.service';
 import type { BankImportPreviewDto } from './dto/bank-import-preview.dto';
@@ -114,10 +115,7 @@ export class BankImportUploadService {
 
   /** Not the message: the one of the database may quote the row. */
   private logError(importId: string, what: string, err: unknown): void {
-    const { name, code } = err as { name?: unknown; code?: unknown };
-    this.log.error(
-      `Bank import ${importId} ${what}: ${String(name)}, code ${String(code)}`,
-    );
+    this.log.error(`Bank import ${importId} ${what}: ${errorLabel(err)}`);
   }
 }
 

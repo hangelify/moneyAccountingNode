@@ -28,6 +28,12 @@ export enum ImportAction {
   LINK = 'link',
 }
 
+/** Which of the two is counted when a row is linked to a bill. */
+export enum LinkMain {
+  BILL = 'bill',
+  BANK = 'bank',
+}
+
 export class ImportSplitPartDto extends OmitType(ManualBatchPartDto, [
   'note',
 ] as const) {}
@@ -54,6 +60,16 @@ export class ImportDecisionDto {
   @IsUUID()
   @IsOptional()
   bill_id?: string;
+
+  @ApiPropertyOptional({
+    enum: LinkMain,
+    default: LinkMain.BILL,
+    description:
+      'With link only. bill: the bill stays as it is and only gets the operation. bank: the expense becomes a bill of the debited sum in the shop of the bill, which becomes its duplicate; undo it with unmark-duplicate',
+  })
+  @IsEnum(LinkMain)
+  @IsOptional()
+  main?: LinkMain;
 
   @ApiPropertyOptional({
     format: 'uuid',

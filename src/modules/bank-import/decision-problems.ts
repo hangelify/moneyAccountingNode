@@ -5,6 +5,7 @@ import type { CandidateBill } from '../bill';
 import {
   ImportAction,
   type ImportDecisionDto,
+  LinkMain,
 } from './dto/confirm-bank-import.dto';
 
 interface Problem {
@@ -39,12 +40,17 @@ const { NEW, SKIPPED, ALREADY_IMPORTED } = BankTransactionStatus;
  * out: it may name a person.
  */
 export function problemsOf(decided: Decided): Problem[] {
-  const { action, bill_id, refused_bill_id } = decided.decision;
+  const { action, bill_id, main, refused_bill_id } = decided.decision;
   return [
     ...actionProblems(decided),
-    ...(action !== ImportAction.LINK && bill_id != null
-      ? [{ field: 'bill_id', message: 'Send bill_id only with link' }]
-      : []),
+    ...(action === ImportAction.LINK
+      ? []
+      : Object.entries({ bill_id, main })
+          .filter(([, value]) => value != null)
+          .map(([field]) => ({
+            field,
+            message: `Send ${field} only with link`,
+          }))),
     ...(refused_bill_id != null
       ? refusalProblems(action, decided.refusable.has(refused_bill_id))
       : []),
@@ -80,7 +86,12 @@ function actionProblems(decided: Decided): Problem[] {
         ...nameProblems(decided),
       ];
     case ImportAction.LINK:
-      return [...linkProblems(decided), ...billFieldProblems(decided.decision)];
+      return [
+        ...linkProblems(decided),
+        ...(decided.decision.main === LinkMain.BANK
+          ? [...targetProblems(decided.decision), ...nameProblems(decided)]
+          : billFieldProblems(decided.decision)),
+      ];
   }
 }
 

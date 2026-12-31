@@ -7,7 +7,11 @@ import { Market } from '../../entities/market.entity';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { MarketCategorySource } from '../../types/market-category-source.enum';
 import { type AiGatewayService, NoCapableProviderError } from '../ai-gateway';
-import { BankBillService, BankLinkService } from '../bill';
+import {
+  BankBillService,
+  BankLinkService,
+  BillDuplicatesService,
+} from '../bill';
 import { ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';
@@ -127,7 +131,7 @@ describe('BankImportCategorizeService (PostgreSQL)', () => {
       await new BankImportPreviewService(
         orm.em,
         markets,
-        new BankLinkService(),
+        new BankLinkService(new BillDuplicatesService(orm.em)),
       ).get(householdId, importId)
     ).unasked_shops;
 
@@ -235,7 +239,7 @@ describe('BankImportCategorizeService (PostgreSQL)', () => {
     });
     const em = orm.em.fork();
     markets = new MarketService(em.getRepository(Market), em);
-    const links = new BankLinkService();
+    const links = new BankLinkService(new BillDuplicatesService(em));
     const bills = new BankBillService(
       markets,
       new ExchangeRateService(em, new StubProvider('TEST-CATEGORIZE')),
@@ -249,7 +253,11 @@ describe('BankImportCategorizeService (PostgreSQL)', () => {
     service = new BankImportCategorizeService(
       orm.em,
       markets,
-      new BankImportPreviewService(orm.em, markets, new BankLinkService()),
+      new BankImportPreviewService(
+        orm.em,
+        markets,
+        new BankLinkService(new BillDuplicatesService(orm.em)),
+      ),
       new ShopCategorizer(
         { run } as unknown as AiGatewayService,
         new ShopCategorizeTask(),

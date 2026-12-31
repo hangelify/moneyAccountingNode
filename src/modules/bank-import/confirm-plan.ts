@@ -12,6 +12,7 @@ import {
 import {
   ImportAction,
   type ImportDecisionDto,
+  LinkMain,
 } from './dto/confirm-bank-import.dto';
 import { hasShop, problemsOf } from './decision-problems';
 import { suggestionOf } from './shop-categories';
@@ -22,6 +23,8 @@ export interface PlannedLink {
   bill: CandidateBill;
   /** Of the decision; null for a link by default. */
   index: number | null;
+  /** With bank the row has an expense too, which replaces the bill. */
+  main: LinkMain;
 }
 
 interface PlannedExpense {
@@ -29,6 +32,8 @@ interface PlannedExpense {
   expense: BankExpense;
   /** The live bill the user said it is not. */
   refusedBillId?: string;
+  /** The bill that becomes the duplicate of the new one. */
+  replacedBillId?: string;
 }
 
 export interface ConfirmPlan {
@@ -91,26 +96,35 @@ export function planConfirm(statement: Statement): ConfirmPlan {
     if (!valid) continue;
     if (decision?.action === ImportAction.SKIP) {
       plan.skipped.push(row);
-    } else if (decision?.action === ImportAction.RESTORE) {
-      plan.expenses.push({ row, expense: toExpense(row, index, decision) });
-    } else if (row.status === NEW) {
-      // One found again is left to the statement it came with.
-      const bill = decision
-        ? free.get(linkedBill(decision) ?? '')
-        : sureBill(matches, row);
-      if (bill) {
-        plan.links.push({ row, bill, index });
-        continue;
-      }
-      const refused = decision?.refused_bill_id ?? '';
+      continue;
+    }
+    // One found again is left to the statement it came with.
+    if (row.status !== NEW && decision?.action !== ImportAction.RESTORE) {
+      continue;
+    }
+    const bill = decision
+      ? free.get(linkedBill(decision) ?? '')
+      : sureBill(matches, row);
+    const main = decision?.main ?? LinkMain.BILL;
+    if (bill) plan.links.push({ row, bill, index, main });
+    if (!bill || main === LinkMain.BANK) {
       plan.expenses.push({
         row,
         expense: toExpense(row, index, decision),
-        ...(refusable.get(refused) === true && { refusedBillId: refused }),
+        ...refusedBill(decision, refusable),
+        ...(bill && { replacedBillId: bill.id }),
       });
     }
   }
   return plan;
+}
+
+function refusedBill(
+  decision: ImportDecisionDto | undefined,
+  refusable: Map<string, boolean>,
+): Pick<PlannedExpense, 'refusedBillId'> {
+  const id = decision?.refused_bill_id;
+  return id != null && refusable.get(id) === true ? { refusedBillId: id } : {};
 }
 
 function linkedBill({

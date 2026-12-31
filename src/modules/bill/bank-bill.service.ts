@@ -3,7 +3,7 @@ import type { EntityManager } from '@mikro-orm/core';
 import { Bill } from '../../entities/bill.entity';
 import type { CategoryGroup } from '../../entities/category-group.entity';
 import { Household } from '../../entities/household.entity';
-import type { Market } from '../../entities/market.entity';
+import { Market } from '../../entities/market.entity';
 import { User } from '../../entities/user.entity';
 import { BillSource } from '../../types/bill-source.enum';
 import { BillStatus } from '../../types/bill-status.enum';
@@ -49,6 +49,8 @@ export interface BankExpense extends LineTarget {
   remember_category: boolean;
   /** The user wants none: neither the rule nor the suggestion acts, and no suggestion is remembered for the shop. */
   no_category?: boolean;
+  /** The shop of the bill this one replaces, over the one of `merchant`. */
+  shop?: ReplacedShop;
   /** What the AI suggests for the shop; it acts when the shop remembers no live category. */
   suggested?: SuggestedTarget;
 }
@@ -56,6 +58,13 @@ export interface BankExpense extends LineTarget {
 interface SuggestedTarget {
   category_id: string;
   sub_category_id?: string;
+}
+
+interface ReplacedShop {
+  /** A live market, held by the caller. */
+  market_id: string;
+  /** What the shop of `merchant` remembers: the bill keeps that category. */
+  category?: { category_id: string; sub_category_id: string | null } | null;
 }
 
 /** Whose bills are written. */
@@ -142,11 +151,11 @@ export class BankBillService {
       },
     };
 
-    const markets = await this.findMarkets(em, householdId, names);
+    const markets = await this.findMarkets(em, householdId, expenses);
     const bills = expenses.map((expense, position) => {
-      const market = expense.merchant
-        ? markets.get(expense.merchant)
-        : undefined;
+      const market = markets.get(
+        expense.shop?.market_id ?? expense.merchant ?? '',
+      );
       const bill = new Bill();
       bill.household = em.getReference(Household, householdId);
       bill.created_by = em.getReference(User, by.userId);
@@ -190,15 +199,19 @@ export class BankBillService {
     );
   }
 
-  /** The market of each bank text, new ones created; in name order (HAN-131). */
+  /**
+   * The market of each bank text, new ones created, in name order (HAN-131);
+   * and those of the replaced bills, by id.
+   */
   private async findMarkets(
     em: EntityManager,
     householdId: string,
-    names: string[],
+    expenses: BankExpense[],
   ): Promise<Map<string, Market>> {
-    const markets = new Map<string, Market>();
+    const markets = new Map(await findReplacedMarkets(em, expenses));
     // The names are distinct, so no two compare equal.
-    for (const name of names.toSorted((x, y) => (x < y ? -1 : 1))) {
+    const names = shopTexts(expenses).toSorted((x, y) => (x < y ? -1 : 1));
+    for (const name of names) {
       markets.set(
         name,
         await this.markets.findOrCreate(
@@ -234,11 +247,24 @@ export class BankBillService {
   }
 }
 
-/** The bank's texts that name a shop, each once. */
+/** The markets of the replaced bills, by id. */
+async function findReplacedMarkets(
+  em: EntityManager,
+  expenses: BankExpense[],
+): Promise<[string, Market][]> {
+  const ids = expenses.flatMap(({ shop }) => shop?.market_id ?? []);
+  if (ids.length === 0) return [];
+  const markets = await em.find(Market, { id: { $in: ids } });
+  return markets.map((market) => [market.id, market]);
+}
+
+/** The bank's texts that name the shop of an expense, each once. */
 function shopTexts(expenses: BankExpense[]): string[] {
   return [
     ...new Set(
-      expenses.flatMap(({ merchant }) => (merchant?.trim() ? [merchant] : [])),
+      expenses.flatMap(({ merchant, shop }) =>
+        merchant?.trim() && !shop ? [merchant] : [],
+      ),
     ),
   ];
 }

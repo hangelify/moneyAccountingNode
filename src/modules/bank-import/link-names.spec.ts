@@ -3,6 +3,7 @@ import { BankTransactionType } from '../../types/bank-transaction-type.enum';
 import type { CandidateBill } from '../bill';
 import type { KnownShops } from './bank-import-preview';
 import type { PlannedLink } from './confirm-plan';
+import { LinkMain } from './dto/confirm-bank-import.dto';
 import { planLinkNames } from './link-names';
 
 const link = (
@@ -20,6 +21,7 @@ const link = (
   } as BankTransaction,
   bill: { id: 'bill', market_id } as CandidateBill,
   index,
+  main: LinkMain.BILL,
 });
 
 const leadsTo = (name: string, market_id: string): KnownShops =>

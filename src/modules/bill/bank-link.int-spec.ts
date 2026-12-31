@@ -4,6 +4,7 @@ import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { Currency } from '../../types/currency.enum';
 import type { ChargeToMatch } from './bank-bill-assign';
 import { BankLinkService } from './bank-link.service';
+import { BillDuplicatesService } from './bill-duplicates.service';
 
 jest.setTimeout(30_000);
 
@@ -25,7 +26,7 @@ const charge = (over: Partial<ChargeToMatch> = {}): ChargeToMatch => ({
 // Which bills of a household a statement row may be linked to (HAN-80).
 describe('BankLinkService (PostgreSQL)', () => {
   let orm: MikroORM;
-  const service = new BankLinkService();
+  let service: BankLinkService;
   const userId = randomUUID();
   const other = randomUUID();
   let household = '';
@@ -103,6 +104,7 @@ describe('BankLinkService (PostgreSQL)', () => {
 
   beforeAll(async () => {
     orm = await MikroORM.init(createMikroOrmConfig());
+    service = new BankLinkService(new BillDuplicatesService(orm.em));
     await insert('users', {
       id: userId,
       first_name: 'Ana',

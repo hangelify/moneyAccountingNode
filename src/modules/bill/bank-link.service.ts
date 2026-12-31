@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { EntityManager } from '@mikro-orm/core';
 import { uuids } from '../../common/utils/uuid-array';
+import { Bill } from '../../entities/bill.entity';
 import {
   assignBills,
   type BankMatch,
@@ -9,6 +10,7 @@ import {
 } from './bank-bill-assign';
 import { DATE_SLACK_DAYS } from './bank-bill-match';
 import { dismissPairs } from './bill-dismissals';
+import { BillDuplicatesService } from './bill-duplicates.service';
 
 const IS_CONFIRMED = `b.status = 'confirmed' and b.deleted_at is null`;
 
@@ -38,6 +40,8 @@ type RawBill = Omit<CandidateBill, 'amount'> & { amount: string };
 /** Links the operations of a bank statement to bills entered before (HAN-80). */
 @Injectable()
 export class BankLinkService {
+  constructor(private readonly duplicates: BillDuplicatesService) {}
+
   /**
    * The free bill each charge matches, by the charge's id; `charges` are in
    * the order of the statement. One query, none without charges.
@@ -117,6 +121,25 @@ export class BankLinkService {
     pairs: [string, string][],
   ): Promise<void> {
     return dismissPairs(em, by, pairs);
+  }
+
+  /**
+   * Makes each bill a duplicate of the bank bill made from its operation; its
+   * own duplicates follow. The bills are locked by `lockFree`.
+   */
+  async replace(
+    em: EntityManager,
+    householdId: string,
+    pairs: { billId: string; bankBillId: string }[],
+  ): Promise<void> {
+    for (const { billId, bankBillId } of pairs) {
+      const bill = await em.findOneOrFail(Bill, {
+        id: billId,
+        household: householdId,
+      });
+      await this.duplicates.linkAsDuplicate(em, bill, bankBillId, householdId);
+    }
+    await em.flush();
   }
 
   private async readFree(

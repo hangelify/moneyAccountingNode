@@ -11,6 +11,7 @@ import { type ConfirmPlan, planConfirm } from './confirm-plan';
 import {
   ImportAction,
   type ImportDecisionDto,
+  LinkMain,
 } from './dto/confirm-bank-import.dto';
 
 const { CREATE, SKIP, RESTORE, LINK } = ImportAction;
@@ -467,7 +468,7 @@ describe('planConfirm', () => {
 
     it('links a sure row by default', () => {
       const { links, expenses } = plan([], { rows: [P], bills: [B] });
-      expect(links).toEqual([{ row: P, bill: B, index: null }]);
+      expect(links).toEqual([{ row: P, bill: B, index: null, main: 'bill' }]);
       expect(expenses).toEqual([]);
     });
 
@@ -488,7 +489,7 @@ describe('planConfirm', () => {
       });
       expect(
         plan([skipP, link('Q', 'B')], { rows: [P, Q], bills: [other] }).links,
-      ).toEqual([{ row: Q, bill: other, index: 1 }]);
+      ).toEqual([{ row: Q, bill: other, index: 1, main: 'bill' }]);
     });
 
     it('gives a bill to its explicit link first', () => {
@@ -587,6 +588,63 @@ describe('planConfirm', () => {
       expect(errorsOf([decide('P', LINK, noBill)], TWO)).toEqual([
         [0, 'bill_id'],
       ]);
+    });
+
+    describe('with the bank expense as the main one', () => {
+      const main = LinkMain.BANK;
+
+      it('makes a bill of the debited sum that replaces the other', () => {
+        const fee = row('P', {
+          row_index: 0,
+          amount: '-5005.00',
+          original_amount: '-5000.00',
+          original_currency: Currency.MDL,
+        });
+        const receipt = bill('B', { amount: 5000 });
+        const { links, expenses, errors } = plan([link('P', 'B', { main })], {
+          rows: [fee, Object.assign({}, fee, { id: 'Q', row_index: 1 })],
+          bills: [receipt],
+        });
+        expect(errors).toEqual([]);
+        expect(links).toEqual([{ row: fee, bill: receipt, index: 0, main }]);
+        expect(expenses).toMatchObject([
+          {
+            row: fee,
+            replacedBillId: 'B',
+            expense: { amount: 5005, index: 0 },
+          },
+          { row: { id: 'Q' }, expense: { index: null } },
+        ]);
+        expect(expenses[1]).not.toHaveProperty('replacedBillId');
+      });
+
+      it.each<[string, Partial<ImportDecisionDto>]>([
+        ['a category', { category_id: 'a', sub_category_id: 'b' }],
+        ['a group', { group_id: 'c' }],
+        ['parts', { split }],
+        ['no category', { no_category: true }],
+      ])('takes %s', (_name, over) => {
+        const { expenses, errors } = plan([link('P', 'B', { main, ...over })], {
+          ...TWO,
+        });
+        expect(errors).toEqual([]);
+        expect(expenses).toMatchObject([{ expense: over }, {}]);
+      });
+
+      it('checks what it takes', () => {
+        const over = { main, split, category_id: 'a', name: 'x' };
+        expect(
+          errorsOf([link('P', 'B', over)], TWO).map(([, field]) => field),
+        ).toEqual(['category_id', 'name']);
+      });
+
+      it.each([
+        ['P', CREATE],
+        ['P', SKIP],
+        ['D', RESTORE],
+      ])('is refused for row %s with %s', (id, action) => {
+        expect(errorsOf([decide(id, action, { main })])).toEqual([[0, 'main']]);
+      });
     });
 
     describe('a refused bill', () => {

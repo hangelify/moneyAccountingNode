@@ -7,7 +7,7 @@ import { BankCode } from '../../types/bank-code.enum';
 import { BankImportErrorCode } from '../../types/bank-import-error.enum';
 import { BankStatementFormat } from '../../types/bank-statement-format.enum';
 import { Currency } from '../../types/currency.enum';
-import { BankLinkService } from '../bill';
+import { BankLinkService, BillDuplicatesService } from '../bill';
 import { MarketService } from '../market';
 import { BankImportPreviewService } from './bank-import-preview.service';
 import { BankImportUploadService } from './bank-import-upload.service';
@@ -125,7 +125,7 @@ describe('BankImportUploadService (PostgreSQL)', () => {
       new BankImportPreviewService(
         orm.em,
         new MarketService(em.getRepository(Market), em),
-        new BankLinkService(),
+        new BankLinkService(new BillDuplicatesService(em)),
       ),
       new StatementSaver(orm.em, imports, new BankTransactionDedupService()),
     );

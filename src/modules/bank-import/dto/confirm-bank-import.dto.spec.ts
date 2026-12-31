@@ -85,6 +85,7 @@ describe('ConfirmBankImportDto', () => {
     ['a bad group', { group_id: '' }, 'group_id.isUuid'],
     ['an unknown action', { action: 'merge' }, 'action.isEnum'],
     ['a bad refused bill', { refused_bill_id: 'x' }, 'refused_bill_id.isUuid'],
+    ['an unknown main', { action: 'link', main: 'x' }, 'main.isEnum'],
     ['a bad bill', { action: 'link', bill_id: 'x' }, 'bill_id.isUuid'],
     ['no action', { action: undefined }, 'action.isEnum'],
     ['1 part', { split: splitOf(1) }, 'split.arrayMinSize'],
@@ -125,11 +126,13 @@ describe('ConfirmBankImportDto', () => {
     expect(decisionFailures({ no_category })).toEqual([]);
   });
 
-  it('accepts the bill of a link', () => {
-    expect(decisionFailures({ action: 'link', bill_id: randomUUID() })).toEqual(
-      [],
-    );
-  });
+  it.each([undefined, null, 'bill', 'bank'])(
+    'accepts the bill of a link with main %s',
+    (main) => {
+      const over = { action: 'link', bill_id: randomUUID(), main };
+      expect(decisionFailures(over)).toEqual([]);
+    },
+  );
 
   it('trims a name', () => {
     const dto = build({ decisions: [decision({ name: ' Аренда ' })] });

@@ -216,13 +216,14 @@ describe('a photo replaces a bank expense (PostgreSQL)', () => {
       );
     });
 
-  const somebodyWaits = async (): Promise<void> => {
+  /** Waits until this many queries on other connections wait for a lock. */
+  const somebodyWaits = async (count = 1): Promise<void> => {
     for (let attempt = 0; attempt < 500; attempt++) {
       const rows = await sql(
         `select 1 from pg_stat_activity
          where datname = current_database() and wait_event_type = 'Lock'`,
       );
-      if (rows.length > 0) return;
+      if (rows.length >= count) return;
       await setTimeout(10);
     }
     throw new Error('Nobody waited for a lock');
@@ -489,7 +490,7 @@ describe('a photo replaces a bank expense (PostgreSQL)', () => {
       status: 'duplicate',
       duplicate_of_id: edited,
     });
-    await duplicates().unmarkDuplicate(unmarked, householdId);
+    await duplicates().unmarkDuplicate(unmarked, householdId, userId);
     await bothCount(expense, edited, unmarked);
   });
 
@@ -548,7 +549,7 @@ describe('a photo replaces a bank expense (PostgreSQL)', () => {
 
       for (const expected of [first, second, foreign]) {
         expect((await getBill(original)).replaced_bill?.id).toBe(expected);
-        await duplicates().unmarkDuplicate(expected, householdId);
+        await duplicates().unmarkDuplicate(expected, householdId, userId);
       }
       expect((await getBill(original)).replaced_bill).toBeNull();
     });
@@ -739,6 +740,175 @@ describe('a photo replaces a bank expense (PostgreSQL)', () => {
       await expect(refused).rejects.toThrow(NotFoundException);
       expect(await stateOf(draft)).toBe('draft');
     });
+  });
+
+  describe('unmark-duplicate', () => {
+    const unmark = (id: string): Promise<void> =>
+      duplicates().unmarkDuplicate(id, householdId, userId);
+
+    const dismissals = (): Promise<Row[]> =>
+      sql(
+        `select bill_id, other_bill_id, dismissed_by_user_id
+         from bill_duplicate_dismissals where household_id = ?`,
+        [householdId],
+      );
+
+    const dismissed = (a: string, b: string): Row => {
+      const [bill_id, other_bill_id] = a < b ? [a, b] : [b, a];
+      return { bill_id, other_bill_id, dismissed_by_user_id: userId };
+    };
+
+    it('remembers the refusal', async () => {
+      const expense = await addExpense();
+      const draft = await addDraft();
+      await confirm(draft);
+
+      await unmark(expense);
+
+      await bothCount(expense, draft);
+      expect(await dismissals()).toEqual([dismissed(expense, draft)]);
+      const [photo, bank] = [await getBill(draft), await getBill(expense)];
+      expect(photo).toMatchObject({
+        possible_duplicates: [],
+        replaced_bill: null,
+        bank_transaction: null,
+      });
+      expect(bank).toMatchObject({
+        possible_duplicates: [],
+        bank_transaction: { raw_merchant: 'LINELLA 222' },
+      });
+      expect(await duplicates().suggestions(householdId, {})).toEqual({
+        pairs: [],
+      });
+    });
+
+    it('keeps the other pairs', async () => {
+      const expense = await addExpense();
+      const first = await addDraft();
+      await confirm(first);
+      await unmark(expense);
+
+      const bill_date = '2026-06-06';
+      const next = await addDraft({ bill_date });
+      expect(suggestedTo(await getBill(next))).toEqual([expense]);
+      await confirm(next, { bill_date });
+      expect(await stateOf(expense)).toBe(next);
+      await bothCount(first);
+    });
+
+    it('remembers a mark made by hand', async () => {
+      const [photo, expense] = [await addBill(), await addExpense()];
+      await duplicates().markDuplicate(expense, householdId, photo);
+      await unmark(expense);
+      expect(await dismissals()).toEqual([dismissed(expense, photo)]);
+    });
+
+    it.each<[string, () => Promise<[string, Row]>]>([
+      [
+        'a photo of a bank expense',
+        async () => [await addExpense(), { source: 'photo' }],
+      ],
+      ['two photos', async () => [await addBill(), { source: 'photo' }]],
+      [
+        'a bank expense of a manual bill',
+        async () => [await addBill({ source: 'manual' }), { source: 'bank' }],
+      ],
+      [
+        'a bank expense of a bank expense',
+        async () => [await addExpense(), { source: 'bank' }],
+      ],
+    ])('remembers nothing else: %s', async (_name, prepare) => {
+      const [original, row] = await prepare();
+      const copy = await addBill({
+        ...row,
+        status: 'duplicate',
+        duplicate_of_id: original,
+      });
+      await unmark(copy);
+      await bothCount(original, copy);
+      expect(await dismissals()).toEqual([]);
+    });
+
+    it('is safe to repeat', async () => {
+      const expense = await addExpense();
+      const draft = await addDraft();
+      await confirm(draft);
+      await unmark(expense);
+      await expect(unmark(expense)).rejects.toThrow(BadRequestException);
+      expect(await dismissals()).toHaveLength(1);
+    });
+
+    it('waits for the original before the duplicate', async () => {
+      const expense = await addExpense();
+      const photo = await addBill();
+      await duplicates().markDuplicate(expense, householdId, photo);
+      let waiting: Promise<void> | undefined;
+      await inTransaction(async (run) => {
+        await run('select 1 from bills where id = ? for update', [photo]);
+        waiting = unmark(expense);
+        waiting.catch(() => undefined);
+        await somebodyWaits();
+        // Not locked yet, so a delete of the original can go on to it.
+        await run('select 1 from bills where id = ? for update nowait', [
+          expense,
+        ]);
+      });
+      await waiting;
+      await bothCount(photo, expense);
+    });
+
+    it('tries again after a deadlock', async () => {
+      const [photo, expense] = [await addBill(), await addExpense()];
+      await duplicates().markDuplicate(expense, householdId, photo);
+      let waiting: Promise<void> | undefined;
+      await inTransaction(async (run) => {
+        await run(`set local deadlock_timeout = '1min'`);
+        await run('select 1 from bills where id = ? for update', [expense]);
+        waiting = unmark(expense);
+        waiting.catch(() => undefined);
+        await somebodyWaits();
+        await run('select 1 from bills where id = ? for update', [photo]);
+      });
+      await waiting;
+      await bothCount(photo, expense);
+      expect(await dismissals()).toHaveLength(1);
+    });
+
+    it.each(['the delete', 'the unmark'])(
+      'with a delete of the photo at the same time: %s first',
+      async (first) => {
+        const expense = await addExpense();
+        const draft = await addDraft();
+        await confirm(draft);
+        const remove = (): Promise<void> =>
+          crud().softDeleteBill(draft, householdId);
+        const actions =
+          first === 'the delete'
+            ? [remove, () => unmark(expense)]
+            : [() => unmark(expense), remove];
+
+        const results: Promise<void>[] = [];
+        await inTransaction(async (run) => {
+          await run('select 1 from bills where id = ? for update', [draft]);
+          for (const act of actions) {
+            const running = act();
+            running.catch(() => undefined);
+            results.push(running);
+            await somebodyWaits(results.length);
+          }
+        });
+
+        const done = await Promise.allSettled(results);
+        // Deleted first: the expense counts again already.
+        for (const one of done) {
+          if (one.status === 'rejected') {
+            expect(one.reason).toBeInstanceOf(BadRequestException);
+          }
+        }
+        expect(done[0]?.status).toBe('fulfilled');
+        await bothCount(expense);
+      },
+    );
   });
 
   describe('at the same time', () => {

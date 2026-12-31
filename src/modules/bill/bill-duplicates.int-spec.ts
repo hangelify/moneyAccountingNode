@@ -1020,7 +1020,7 @@ describe('marking duplicates (PostgreSQL)', () => {
     const b = await bill();
     await mark(b, a);
 
-    await services().duplicates.unmarkDuplicate(b, householdId);
+    await services().duplicates.unmarkDuplicate(b, householdId, userId);
 
     expect(await load(b)).toEqual({ status: BillStatus.CONFIRMED, of: null });
   });
@@ -1030,10 +1030,10 @@ describe('marking duplicates (PostgreSQL)', () => {
     const { duplicates } = services();
 
     await expect(
-      duplicates.unmarkDuplicate(a, householdId),
+      duplicates.unmarkDuplicate(a, householdId, userId),
     ).rejects.toBeInstanceOf(BadRequestException);
     await expect(
-      duplicates.unmarkDuplicate(randomUUID(), householdId),
+      duplicates.unmarkDuplicate(randomUUID(), householdId, userId),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 

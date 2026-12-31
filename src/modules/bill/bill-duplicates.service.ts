@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { EntityManager, LockMode } from '@mikro-orm/core';
+import { withRetries } from '../../common/utils/deadlock';
 import { Bill } from '../../entities/bill.entity';
 import { BillStatus } from '../../types/bill-status.enum';
 import { BillSource } from '../../types/bill-source.enum';
@@ -344,21 +345,52 @@ export class BillDuplicatesService {
     });
   }
 
-  async unmarkDuplicate(id: string, householdId: string): Promise<void> {
-    await this.em.transactional(async (em) => {
-      const bill = await em.findOne(
-        Bill,
-        { id, household: { id: householdId }, deleted_at: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
-      );
-      if (!bill) throw new NotFoundException(`Bill with ID ${id} not found`);
-      if (bill.status !== BillStatus.DUPLICATE) {
-        throw new BadRequestException(`Bill with ID ${id} is not a duplicate`);
-      }
-      bill.status = BillStatus.CONFIRMED;
-      bill.duplicate_of = null;
-      await em.flush();
-    });
+  /**
+   * Counts a duplicate again. A bank expense taken off a photo is refused as
+   * its purchase by that, so the pair is not suggested any more (HAN-83);
+   * whether the photo replaced it by itself or by hand is not known here.
+   */
+  async unmarkDuplicate(
+    id: string,
+    householdId: string,
+    userId: string,
+  ): Promise<void> {
+    await withRetries(() =>
+      this.em.fork().transactional(async (em) => {
+        // The original first, as its delete locks them. What the bills are is
+        // read after the lock, which does not see what it waited for.
+        await runSql(
+          em,
+          `select id from bills
+            where household_id = ? and deleted_at is null
+              and (id = ? or id = (select duplicate_of_id from bills where id = ?))
+            order by duplicate_of_id is not null, id
+              for update`,
+          [householdId, id, id],
+        );
+        const bill = await em.findOne(
+          Bill,
+          { id, household: { id: householdId }, deleted_at: null },
+          { populate: ['duplicate_of'] },
+        );
+        if (!bill) throw new NotFoundException(`Bill with ID ${id} not found`);
+        const original = bill.duplicate_of;
+        if (bill.status !== BillStatus.DUPLICATE || !original) {
+          throw new BadRequestException(
+            `Bill with ID ${id} is not a duplicate`,
+          );
+        }
+        bill.status = BillStatus.CONFIRMED;
+        bill.duplicate_of = null;
+        await em.flush();
+        if (
+          bill.source === BillSource.BANK &&
+          original.source === BillSource.PHOTO
+        ) {
+          await dismissPairs(em, { householdId, userId }, [[id, original.id]]);
+        }
+      }),
+    );
   }
 
   /**

@@ -1334,6 +1334,7 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       await new BillDuplicatesService(orm.em.fork()).unmarkDuplicate(
         receipt,
         householdId,
+        userId,
       );
       expect((await billsOf()).map(({ status }) => status)).toEqual([
         'confirmed',

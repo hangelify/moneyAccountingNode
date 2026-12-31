@@ -570,7 +570,7 @@ export class BillController {
     @CurrentHousehold() ctx: HouseholdContext,
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<BillDetailResponseDto> {
-    await this.billDuplicates.unmarkDuplicate(id, ctx.householdId);
+    await this.billDuplicates.unmarkDuplicate(id, ctx.householdId, user.id);
     return this.billCrud.getBill(id, ctx.householdId, user.id);
   }
 

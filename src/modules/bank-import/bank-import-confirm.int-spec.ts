@@ -8,11 +8,8 @@ import { Market } from '../../entities/market.entity';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { BankCode } from '../../types/bank-code.enum';
 import { Currency } from '../../types/currency.enum';
-import {
-  BankBillService,
-  BankLinkService,
-  BillDuplicatesService,
-} from '../bill';
+import { BankBillService, BankLinkService } from '../bill';
+import { BillDuplicatesService } from '../bill/testing';
 import { ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';
@@ -219,6 +216,14 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     throw new Error('Nobody waited for a lock');
   };
 
+  const inTransaction = (work: (run: Sql) => Promise<void>): Promise<void> =>
+    orm.em.fork().transactional((em) => {
+      const trx: unknown = em.getTransactionContext();
+      return work((query, params = []) =>
+        em.getConnection().execute<Row[]>(query, params, 'all', trx),
+      );
+    });
+
   /** Runs `work` in a transaction that commits once somebody waits for it. */
   const inTheWayOf = async <T>(
     work: (run: Sql) => Promise<unknown>,
@@ -226,11 +231,8 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     waiters = 1,
   ): Promise<T> => {
     let waiting: Promise<T> | undefined;
-    await orm.em.fork().transactional(async (em) => {
-      const trx: unknown = em.getTransactionContext();
-      await work((query, params = []) =>
-        em.getConnection().execute<Row[]>(query, params, 'all', trx),
-      );
+    await inTransaction(async (run) => {
+      await work(run);
       waiting = action();
       // A rejection is the caller's, but not before the transaction ends.
       waiting.catch(() => undefined);
@@ -1035,6 +1037,30 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       [id],
     );
 
+  it('tries again after a deadlock', async () => {
+    // Confirming locks `first` and waits for `last`, held here.
+    const tail = randomUUID().slice(1);
+    const [first, last] = [`0${tail}`, `f${tail}`];
+    await addBill({ id: first });
+    await addBill({ id: last });
+    const june = await statement([PURCHASE]);
+    const lockFree = jest.spyOn(BankLinkService.prototype, 'lockFree');
+
+    let confirming: Promise<BankImportDto> | undefined;
+    await inTransaction(async (run) => {
+      // So the confirmation is the one that finds the deadlock and is ended.
+      await run(`set local deadlock_timeout = '1min'`);
+      await run('select 1 from bills where id = ? for update', [last]);
+      confirming = confirm(june);
+      confirming.catch(() => undefined);
+      await somebodyWaits();
+      await run('select 1 from bills where id = ? for update', [first]);
+    });
+
+    expect((await defined(confirming)).counts).toMatchObject({ linked: 1 });
+    expect(lockFree).toHaveBeenCalledTimes(2);
+  });
+
   describe('the bank expense as the main one (HAN-288)', () => {
     const main = LinkMain.BANK;
     const fee = (): StatementRow => ({
@@ -1124,40 +1150,75 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       ]);
     });
 
-    it.each(['known', 'unknown'])(
-      'goes to the shop of the bill with the category shown for a name that is %s',
-      async (state) => {
-        const casa = await insert('markets', {
-          household_id: householdId,
-          name: 'Casa',
-          category_id: home,
-          category_source: 'ai',
+    const addShop = (
+      name: string,
+      category_id?: string,
+      category_source = 'user',
+    ): Promise<string> =>
+      insert('markets', {
+        household_id: householdId,
+        name,
+        ...(category_id && {
+          category_id,
+          category_source,
           category_set_at: DAY,
-        });
-        if (state === 'known') {
-          await insert('markets', {
+        }),
+      });
+
+    /** Confirms `fee` of LINELLA 222 over a receipt from Casa. */
+    const replaceIn = async (casa: string): Promise<string> => {
+      const receipt = await addBill({ market_id: casa, amount: '5000.00' });
+      const june = await statement([fee()]);
+      await confirm(june, [link(june, 0, receipt, { main })]);
+      const bank = await bankBill(june);
+      expect(await billsOf()).toContainEqual(
+        expect.objectContaining({ id: bank, market: 'Casa' }),
+      );
+      return bank;
+    };
+
+    it('keeps the category that the shop of the name remembers', async () => {
+      const casa = await addShop('Casa', home, 'ai');
+      await addShop('Linella', food);
+      const before = await rules();
+      const bank = await replaceIn(casa);
+      expect(await linesOf(bank)).toMatchObject([{ category_id: food }]);
+      expect(await rules()).toEqual(before);
+    });
+
+    it.each(['leads nowhere', 'leads to another shop', 'leads there'])(
+      'makes the suggestion the rule of the shop of the bill when the name %s',
+      async (state) => {
+        const casa = await addShop('Casa');
+        if (state !== 'leads nowhere') {
+          const marketId =
+            state === 'leads there' ? casa : await addShop('Linella');
+          await insert('market_names', {
             household_id: householdId,
-            name: 'Linella',
-            category_id: food,
-            category_source: 'user',
-            category_set_at: DAY,
+            market_id: marketId,
+            name: 'LINELLA 222',
+            key: 'linella',
+            source: 'bank',
           });
         }
-        const before = await rules();
-        const receipt = await addBill({ market_id: casa, amount: '5000.00' });
-        // The suggestion is what the preview shows for an unknown shop.
-        const june = await statement([fee()]);
-
-        await confirm(june, [link(june, 0, receipt, { main })]);
-
-        const bank = await bankBill(june);
-        expect(await billsOf()).toContainEqual(
-          expect.objectContaining({ id: bank, market: 'Casa' }),
-        );
+        const bank = await replaceIn(casa);
         expect(await linesOf(bank)).toMatchObject([{ category_id: food }]);
-        expect(await rules()).toEqual(before);
+        expect(await rules()).toContainEqual({
+          name: 'Casa',
+          category_id: food,
+          category_source: 'ai',
+        });
       },
     );
+
+    it('leaves the rule of the user alone', async () => {
+      const casa = await addShop('Casa', home);
+      const bank = await replaceIn(casa);
+      expect(await linesOf(bank)).toMatchObject([{ category_id: food }]);
+      expect(await rules()).toEqual([
+        { name: 'Casa', category_id: home, category_source: 'user' },
+      ]);
+    });
 
     it("takes the bill's own duplicates along", async () => {
       const receipt = await addBill({ amount: '5000.00' });

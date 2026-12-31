@@ -4,6 +4,7 @@ import {
   LockMode,
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
+import { isDeadlock, withRetries } from '../../common/utils/deadlock';
 import { BankImport } from '../../entities/bank-import.entity';
 import {
   BANK_TRANSACTIONS_BANK_TX_ID_UNIQUE,
@@ -24,8 +25,6 @@ import { type Confirmation, ConfirmPlanner } from './confirm-planner.service';
 import { ConfirmWriter } from './confirm-writer.service';
 import type { BankImportDto } from './dto/bank-import-response.dto';
 import { lockHousehold } from './lock-household';
-
-const MAX_ATTEMPTS = 3;
 
 interface Confirmed {
   answer: BankImportDto;
@@ -58,21 +57,22 @@ export class BankImportConfirmService {
     return answer;
   }
 
-  /** Tries again when another import turned the same operation into a bill. */
+  /**
+   * Tries again when another import turned the same operation into a bill, and
+   * after a deadlock with an edit of the bills or the shops.
+   */
   private async write(args: Confirmation): Promise<Confirmed> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await this.em
-          .fork()
-          .transactional((tx) => this.attempt(tx, args));
-      } catch (err) {
-        if (err instanceof HttpException) throw err;
-        if (isLostRace(err) && attempt < MAX_ATTEMPTS) continue;
-        throw hiddenError(this.log, err, {
-          logged: `Bank import ${args.importId} was not confirmed`,
-          answered: 'The statement could not be confirmed',
-        });
-      }
+    try {
+      return await withRetries(
+        () => this.em.fork().transactional((tx) => this.attempt(tx, args)),
+        { isRetried: (err) => isLostRace(err) || isDeadlock(err) },
+      );
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw hiddenError(this.log, err, {
+        logged: `Bank import ${args.importId} was not confirmed`,
+        answered: 'The statement could not be confirmed',
+      });
     }
   }
 

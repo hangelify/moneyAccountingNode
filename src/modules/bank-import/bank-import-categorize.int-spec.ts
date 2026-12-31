@@ -7,11 +7,8 @@ import { Market } from '../../entities/market.entity';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { MarketCategorySource } from '../../types/market-category-source.enum';
 import { type AiGatewayService, NoCapableProviderError } from '../ai-gateway';
-import {
-  BankBillService,
-  BankLinkService,
-  BillDuplicatesService,
-} from '../bill';
+import { BankBillService, BankLinkService } from '../bill';
+import { BillDuplicatesService } from '../bill/testing';
 import { ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';

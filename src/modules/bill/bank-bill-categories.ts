@@ -73,8 +73,6 @@ function targetOf(
   const rule = liveTarget(remembered?.category, live);
   if (rule) return { target: rule };
   const suggestion = liveTarget(expense.suggested, live);
-  // Made for the bank's name, so it is no rule for the shop of another bill.
-  if (suggestion && shop) return { target: suggestion };
   return suggestion
     ? { target: suggestion, source: MarketCategorySource.AI }
     : { target: {} };

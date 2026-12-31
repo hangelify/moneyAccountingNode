@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { EntityManager } from '@mikro-orm/core';
+import { withRetries } from '../../common/utils/deadlock';
 import { BankTransaction } from '../../entities/bank-transaction.entity';
 import type { Bill } from '../../entities/bill.entity';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
@@ -50,9 +51,9 @@ export class BankUnlinkService {
    */
   async unlink(args: UnlinkArgs): Promise<void> {
     try {
-      const { currency, bills } = await this.em
-        .fork()
-        .transactional((tx) => this.write(tx, args));
+      const { currency, bills } = await withRetries(() =>
+        this.em.fork().transactional((tx) => this.write(tx, args)),
+      );
       // The answer does not wait for the rate API; this never rejects.
       void this.bills.saveRates(currency, bills);
     } catch (err) {
@@ -101,7 +102,7 @@ function expenseOf(row: BankTransaction, householdId: string): BankExpense {
 }
 
 /**
- * Locks the bill with its live duplicates, then the linked operation that the
+ * Locks the bill, its original and its live duplicates, then the linked operation that the
  * bill shows, in the order of `readBillBankTransaction`.
  */
 async function lockLinked(
@@ -116,13 +117,16 @@ async function lockLinked(
       T[]
     >;
 
+  // The original first, as its delete locks them. A duplicate's original is
+  // needed too: the refused pair refers to it.
   const bills = await run<{ id: string }>(
     `select id from bills
      where  household_id = ? and deleted_at is null
-       and  (id = ? or (duplicate_of_id = ? and status = 'duplicate'))
-     order  by id
+       and  (id = ? or (duplicate_of_id = ? and status = 'duplicate')
+             or id = (select duplicate_of_id from bills where id = ?))
+     order  by duplicate_of_id is not null, id
      for    update`,
-    [householdId, billId, billId],
+    [householdId, billId, billId, billId],
   );
   if (!bills.some(({ id }) => id === billId)) {
     throw new NotFoundException(`Bill with ID ${billId} not found`);

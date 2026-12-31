@@ -1,7 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Currency } from '../../../types/currency.enum';
 
-/** What the bank statement says about a bill (HAN-280). */
+/** The household of a statement, for the members of it. */
 class StatementHouseholdDto {
   @ApiProperty({ type: String, format: 'uuid', nullable: true })
   id!: string | null;
@@ -10,6 +10,7 @@ class StatementHouseholdDto {
   name!: string | null;
 }
 
+/** What the bank statement says about a bill (HAN-280). */
 export class BillBankTransactionDto {
   @ApiProperty({
     example: '2026-06-05',

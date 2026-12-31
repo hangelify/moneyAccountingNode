@@ -32,18 +32,18 @@ A NestJS REST API for household financial management. Supports multi-user househ
 
 The application is organized into feature modules under `src/modules/`:
 
-| Module           | Responsibility                                                                                                                                                                    |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auth`           | Session-based authentication with JWT: registration, login, logout, access/refresh tokens backed by server-side sessions                                                          |
-| `user`           | User profile management                                                                                                                                                           |
-| `household`      | Multi-user households, member invites, household-scoped data access                                                                                                               |
+| Module | Responsibility |
+|---|---|
+| `auth` | Session-based authentication with JWT: registration, login, logout, access/refresh tokens backed by server-side sessions |
+| `user` | User profile management |
+| `household` | Multi-user households, member invites, household-scoped data access |
 | `category-limit` | Versioned spending limits of categories and category groups: `GET`/`POST /households/:hid/category-limits`, `PUT`/`DELETE …/:categoryId`, `POST`/`PUT`/`DELETE …/groups/:groupId` |
-| `category`       | Expense categories (per-user)                                                                                                                                                     |
-| `sub-category`   | Sub-categories under categories                                                                                                                                                   |
-| `bill`           | Bill CRUD, AI-assisted parsing from photos, draft/approval workflow, dashboard stats                                                                                              |
-| `market`         | Markets/stores referenced by bills                                                                                                                                                |
-| `storage`        | S3-compatible object storage (file upload, presigned URLs)                                                                                                                        |
-| `ai-gateway`     | Pluggable multi-provider AI gateway (Anthropic, OpenAI, DeepSeek)                                                                                                                 |
+| `category` | Expense categories (per-user) |
+| `sub-category` | Sub-categories under categories |
+| `bill` | Bill CRUD, AI-assisted parsing from photos, draft/approval workflow, dashboard stats |
+| `market` | Markets/stores referenced by bills |
+| `storage` | S3-compatible object storage (file upload, presigned URLs) |
+| `ai-gateway` | Pluggable multi-provider AI gateway (Anthropic, OpenAI, DeepSeek) |
 
 ### Infrastructure Services
 
@@ -72,12 +72,12 @@ All entities extend `BaseEntity` which provides a UUID primary key (`id`, genera
 
 The schema is split into four logical groups that roughly mirror the feature modules:
 
-| Group                | Entities                                                                                      | Scope                           |
-| -------------------- | --------------------------------------------------------------------------------------------- | ------------------------------- |
-| **Identity & Auth**  | `User`, `Session`, `RefreshToken`, `Log`                                                      | One user, cross-household       |
-| **Household**        | `Household`, `HouseholdMember`, `HouseholdInvite`                                             | Multi-user membership layer     |
-| **Finance**          | `Category`, `CategoryLimit`, `SubCategory`, `Market`, `MarketName`, `Bill`, `BillSubCategory` | Household-scoped financial data |
-| **AI Observability** | `AiRequest`, `AiRequestAttempt`                                                               | Per-user AI call audit trail    |
+| Group | Entities | Scope |
+|---|---|---|
+| **Identity & Auth** | `User`, `Session`, `RefreshToken`, `Log` | One user, cross-household |
+| **Household** | `Household`, `HouseholdMember`, `HouseholdInvite` | Multi-user membership layer |
+| **Finance** | `Category`, `CategoryLimit`, `SubCategory`, `Market`, `MarketName`, `Bill`, `BillSubCategory` | Household-scoped financial data |
+| **AI Observability** | `AiRequest`, `AiRequestAttempt` | Per-user AI call audit trail |
 
 ---
 
@@ -118,12 +118,12 @@ User ──► AiRequest ──► AiRequestAttempt
 
 **`User`** is the root identity. Every piece of data is either owned by a `User` directly (sessions, refresh tokens, AI requests) or indirectly through a `Household`.
 
-| Relationship               | Direction   | Notes                                                                  |
-| -------------------------- | ----------- | ---------------------------------------------------------------------- |
-| `Session` → `User`         | Many-to-one | Cascade delete — removing a user wipes all sessions                    |
-| `RefreshToken` → `User`    | Many-to-one | Cascade delete                                                         |
+| Relationship | Direction | Notes |
+|---|---|---|
+| `Session` → `User` | Many-to-one | Cascade delete — removing a user wipes all sessions |
+| `RefreshToken` → `User` | Many-to-one | Cascade delete |
 | `RefreshToken` → `Session` | Many-to-one | Cascade delete — revoking a session invalidates all its refresh tokens |
-| `Log` → `User`             | Many-to-one | Set null on delete — logs are retained after user removal              |
+| `Log` → `User` | Many-to-one | Set null on delete — logs are retained after user removal |
 
 **`Session`** represents one browser/device login. Each session carries `ip_address`, `user_agent`, `absolute_expires_at`, and an `is_active` flag. Logging out deactivates the session and revokes all its refresh tokens.
 
@@ -139,13 +139,13 @@ Rotation is atomic: revoking the old token and storing the new one happen in one
 
 **`Household`** is the organisational unit that all financial data belongs to. A user can be a member of multiple households.
 
-| Relationship                              | Direction        | Notes                     |
-| ----------------------------------------- | ---------------- | ------------------------- |
-| `Household` → `User` (`created_by`)       | Many-to-one      | Who created the household |
-| `HouseholdMember` → `Household`           | Many-to-one (PK) | Cascade delete            |
-| `HouseholdMember` → `User`                | Many-to-one (PK) | Cascade delete            |
-| `HouseholdInvite` → `Household`           | Many-to-one      | Cascade delete            |
-| `HouseholdInvite` → `User` (`invited_by`) | Many-to-one      | Who sent the invite       |
+| Relationship | Direction | Notes |
+|---|---|---|
+| `Household` → `User` (`created_by`) | Many-to-one | Who created the household |
+| `HouseholdMember` → `Household` | Many-to-one (PK) | Cascade delete |
+| `HouseholdMember` → `User` | Many-to-one (PK) | Cascade delete |
+| `HouseholdInvite` → `Household` | Many-to-one | Cascade delete |
+| `HouseholdInvite` → `User` (`invited_by`) | Many-to-one | Who sent the invite |
 
 **`HouseholdMember`** has a composite primary key of `(household_id, user_id)`. Each member has a `role`: `owner` or `member`. The creator of a household is automatically its first owner.
 
@@ -184,41 +184,41 @@ Household
 
 **`Bill`** is the central transaction record. Key fields:
 
-| Field             | Description                                                                                              |
-| ----------------- | -------------------------------------------------------------------------------------------------------- |
-| `amount`          | Total bill amount                                                                                        |
-| `bill_date`       | Date of purchase (not necessarily today)                                                                 |
-| `status`          | `DRAFT` (AI-created, pending review) or `CONFIRMED` (approved by user)                                   |
-| `currency`        | Per-bill currency override                                                                               |
+| Field | Description |
+|---|---|
+| `amount` | Total bill amount |
+| `bill_date` | Date of purchase (not necessarily today) |
+| `status` | `DRAFT` (AI-created, pending review) or `CONFIRMED` (approved by user) |
+| `currency` | Per-bill currency override |
 | `market_name_raw` | The market as printed on the receipt or typed by the user ("Linella 222"), next to the group in `market` |
-| `created_by`      | User who submitted the bill (set null if user deleted)                                                   |
+| `created_by` | User who submitted the bill (set null if user deleted) |
 
 **`BillSubCategory`** is the line-item table on a bill. Each row records:
 
-| Field                                        | Description                                              |
-| -------------------------------------------- | -------------------------------------------------------- |
-| `raw_name`                                   | Original product name as parsed from the receipt         |
-| `amount`                                     | Line-item total                                          |
-| `product_count`                              | Quantity                                                 |
-| `product_weight` / `unit` / `price_per_unit` | Detailed unit info when available                        |
-| `sub_category`                               | Resolved `SubCategory` (nullable — AI may fail to match) |
-| `category_confidence`                        | AI confidence score 0–1                                  |
-| `category_reasoning`                         | Free-text explanation from the AI                        |
+| Field | Description |
+|---|---|
+| `raw_name` | Original product name as parsed from the receipt |
+| `amount` | Line-item total |
+| `product_count` | Quantity |
+| `product_weight` / `unit` / `price_per_unit` | Detailed unit info when available |
+| `sub_category` | Resolved `SubCategory` (nullable — AI may fail to match) |
+| `category_confidence` | AI confidence score 0–1 |
+| `category_reasoning` | Free-text explanation from the AI |
 
 **`BankImport`** is one uploaded bank statement (the file itself is never stored) and **`BankTransaction`** is one of its rows. A transaction that a confirmed import of the household already holds gets the status `already_imported` and points at the original (`duplicate_of`), so overlapping statements add nothing twice. It is recognized by the bank's own id or, without one, by a fingerprint of the account mask, dates, amount, currency and its number among identical rows. Unique indexes also keep one transaction from becoming two bills. When a shared budget is deleted, each member's copy takes its confirmed imports, so a statement uploaded again adds nothing there either; descriptions, balances and the text of anything but spending are left out. A single-bill response shows the row behind the bill as `bank_transaction`, also when the row belongs to a bill marked as its duplicate; another household sees no account mask or bank text, and the bank text is shown only for expenses. `linked: true` there means that the operation was linked to a bill that existed before and can be unlinked; `false`, that a bank expense was made from it. `other_household` is `null` unless the bill was moved away from the household of its statement; then it is `{ id, name }` of that household, both `null` for a user who is not a member of it and when it is deleted.
 
 An import goes `processing` → `pending` or `failed`, and a `pending` one is confirmed by the user. Until then any member can cancel it, which deletes its rows. A file is imported once per household: a repeated one is refused with 409 (`reason: file_already_imported`, `import_id`, `status`) unless its import was cancelled or failed.
 
-| Endpoint                                                  | Purpose                                                                                                                               |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /households/:hid/bank-imports`                      | Upload a statement (`multipart/form-data`, field `file`); answers with its preview                                                    |
-| `GET /households/:hid/bank-imports`                       | Imports with row counts, newest first, without cancelled ones                                                                         |
-| `GET /households/:hid/bank-imports/:id`                   | One import in any status with its rows and `warnings`                                                                                 |
-| `GET /households/:hid/bank-imports/:id/preview`           | What a `pending` import holds: warnings, and its rows in groups with sums; otherwise 409 (`reason: not_pending`)                      |
-| `POST /households/:hid/bank-imports/:id/categorize`       | Ask the AI for the categories of the new shops of a `pending` import; answers with its preview, otherwise 409 (`reason: not_pending`) |
-| `POST /households/:hid/bank-imports/:id/confirm`          | Turn a `pending` import into bills by the user's decisions; otherwise 409 (`reason: not_pending`)                                     |
-| `POST /households/:hid/bills/:id/unlink-bank-transaction` | Undo a link of an operation to a bill: the operation becomes a bank expense of its own; answers with the bill                         |
-| `DELETE /households/:hid/bank-imports/:id`                | Cancel a `processing` or `pending` import; otherwise 409 (`reason: not_cancellable`)                                                  |
+| Endpoint | Purpose |
+|----------|---------|
+| `POST /households/:hid/bank-imports` | Upload a statement (`multipart/form-data`, field `file`); answers with its preview |
+| `GET /households/:hid/bank-imports` | Imports with row counts, newest first, without cancelled ones |
+| `GET /households/:hid/bank-imports/:id` | One import in any status with its rows and `warnings` |
+| `GET /households/:hid/bank-imports/:id/preview` | What a `pending` import holds: warnings, and its rows in groups with sums; otherwise 409 (`reason: not_pending`) |
+| `POST /households/:hid/bank-imports/:id/categorize` | Ask the AI for the categories of the new shops of a `pending` import; answers with its preview, otherwise 409 (`reason: not_pending`) |
+| `POST /households/:hid/bank-imports/:id/confirm` | Turn a `pending` import into bills by the user's decisions; otherwise 409 (`reason: not_pending`) |
+| `POST /households/:hid/bills/:id/unlink-bank-transaction` | Undo a link of an operation to a bill: the operation becomes a bank expense of its own; answers with the bill |
+| `DELETE /households/:hid/bank-imports/:id` | Cancel a `processing` or `pending` import; otherwise 409 (`reason: not_cancellable`) |
 
 An upload is one PDF of maib, at most 5 MB, 10 a minute per IP. It is read within the request, in a separate process that is stopped after 10 seconds or at 600 MB of memory, and each server process reads one file at a time: a second upload gets 503 (`reason: busy`) with `Retry-After`. A file that cannot be read is a 422 (`reason: unsupported_file` or `parse_failed`, `import_id`), and its import stays in the list as `failed`; the same file can be uploaded again. `bank` is `null` until the file is read and when it is not a statement of a known bank. Lines that were not understood and totals that do not add up are `warnings`, not errors: in the preview and, whatever the status, in `GET :id`.
 
@@ -255,16 +255,16 @@ Every call routed through the AI gateway is persisted for auditing and cost trac
 
 **`AiRequestAttempt`** records each individual provider call within that job. A request can have multiple attempts (retries or provider fallback). Fields:
 
-| Field                                | Description                                   |
-| ------------------------------------ | --------------------------------------------- |
-| `provider_name`                      | `anthropic`, `openai`, `deepseek`             |
-| `model`                              | Exact model ID used                           |
-| `status`                             | `SUCCESS` or `FAILED`                         |
-| `error_code`                         | `TIMEOUT`, `RATE_LIMIT`, `SERVER_ERROR`, etc. |
-| `input_tokens` / `output_tokens`     | Token counts                                  |
-| `input_cost_usd` / `output_cost_usd` | Per-attempt cost                              |
-| `latency_ms`                         | Wall-clock time for the provider call         |
-| `raw_response_text` / `parsed_json`  | Full response for debugging                   |
+| Field | Description |
+|---|---|
+| `provider_name` | `anthropic`, `openai`, `deepseek` |
+| `model` | Exact model ID used |
+| `status` | `SUCCESS` or `FAILED` |
+| `error_code` | `TIMEOUT`, `RATE_LIMIT`, `SERVER_ERROR`, etc. |
+| `input_tokens` / `output_tokens` | Token counts |
+| `input_cost_usd` / `output_cost_usd` | Per-attempt cost |
+| `latency_ms` | Wall-clock time for the provider call |
+| `raw_response_text` / `parsed_json` | Full response for debugging |
 
 `AiRequest.chosen_attempt_id` points to the attempt whose output was used as the final result.
 
@@ -272,19 +272,19 @@ Every call routed through the AI gateway is persisted for auditing and cost trac
 
 ## Tech Stack
 
-| Layer            | Technology                                                                                                                                           |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Framework        | NestJS 11 (Node 24, TypeScript 5)                                                                                                                    |
-| ORM              | MikroORM 6 with PostgreSQL driver                                                                                                                    |
-| Auth             | Session-based authentication with JWT (Passport.js; access + refresh token rotation). Not OAuth: there is no authorization server, clients or scopes |
-| Validation       | `class-validator` + `class-transformer`                                                                                                              |
-| Rate limiting    | `@nestjs/throttler` + Redis storage                                                                                                                  |
-| AI providers     | Anthropic Claude, OpenAI, DeepSeek (pluggable gateway)                                                                                               |
-| Object storage   | AWS S3 SDK v3 / MinIO                                                                                                                                |
-| API docs         | `@nestjs/swagger` (Swagger UI)                                                                                                                       |
-| Testing          | Jest 30, Supertest (e2e against a throw-away PostgreSQL database)                                                                                    |
-| Linting          | ESLint 9 + Prettier, enforced via Husky pre-commit                                                                                                   |
-| Containerization | Docker multi-stage build, Docker Compose                                                                                                             |
+| Layer | Technology |
+|---|---|
+| Framework | NestJS 11 (Node 24, TypeScript 5) |
+| ORM | MikroORM 6 with PostgreSQL driver |
+| Auth | Session-based authentication with JWT (Passport.js; access + refresh token rotation). Not OAuth: there is no authorization server, clients or scopes |
+| Validation | `class-validator` + `class-transformer` |
+| Rate limiting | `@nestjs/throttler` + Redis storage |
+| AI providers | Anthropic Claude, OpenAI, DeepSeek (pluggable gateway) |
+| Object storage | AWS S3 SDK v3 / MinIO |
+| API docs | `@nestjs/swagger` (Swagger UI) |
+| Testing | Jest 30, Supertest (e2e against a throw-away PostgreSQL database) |
+| Linting | ESLint 9 + Prettier, enforced via Husky pre-commit |
+| Containerization | Docker multi-stage build, Docker Compose |
 
 ---
 
@@ -314,24 +314,24 @@ cp .env.example .env
 
 ### Database
 
-| Variable      | Required | Default      | Description              |
-| ------------- | -------- | ------------ | ------------------------ |
-| `DB_HOST`     | yes      | `localhost`  | PostgreSQL host          |
-| `DB_PORT`     | yes      | `5432`       | PostgreSQL port          |
-| `DB_USER`     | yes      | `postgres`   | PostgreSQL user          |
-| `DB_PASSWORD` | yes      | `postgres`   | PostgreSQL password      |
-| `DB_NAME`     | yes      | `accounting` | PostgreSQL database name |
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `DB_HOST` | yes | `localhost` | PostgreSQL host |
+| `DB_PORT` | yes | `5432` | PostgreSQL port |
+| `DB_USER` | yes | `postgres` | PostgreSQL user |
+| `DB_PASSWORD` | yes | `postgres` | PostgreSQL password |
+| `DB_NAME` | yes | `accounting` | PostgreSQL database name |
 
 ### Server
 
-| Variable          | Required | Default                                          | Description                                                                                                                                                                                                                                                                                           |
-| ----------------- | -------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PORT`            | no       | `3000`                                           | HTTP port the API listens on                                                                                                                                                                                                                                                                          |
-| `NODE_ENV`        | no       | `development` (`production` in the Docker image) | `development`, `test`, or `production`                                                                                                                                                                                                                                                                |
-| `SWAGGER_ENABLED` | no       | `false` in production, `true` otherwise          | Serve Swagger UI at `/api` (`true` / `false`; any other value stops startup). See [Swagger API Docs](#swagger-api-docs)                                                                                                                                                                               |
-| `FRONTEND_URL`    | no       | `http://localhost:5173`                          | Frontend origin: CORS allowed origin and the `Origin` accepted by web-mode `/auth` endpoints (see [Authentication](#authentication-web-and-mobile-clients))                                                                                                                                           |
-| `LOG_LEVEL`       | no       | —                                                | Logger verbosity: `debug`, `log`, `warn`, `error`                                                                                                                                                                                                                                                     |
-| `TRUST_PROXY`     | no       | off                                              | Which proxies may set `X-Forwarded-For`. Unset/`false`: header ignored. Hop count (`1` for production behind a single reverse proxy) or a comma-separated list of addresses/subnets (`loopback, 10.0.0.0/8`). `true` is rejected; an invalid value stops startup. See [Rate Limiting](#rate-limiting) |
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `PORT` | no | `3000` | HTTP port the API listens on |
+| `NODE_ENV` | no | `development` (`production` in the Docker image) | `development`, `test`, or `production` |
+| `SWAGGER_ENABLED` | no | `false` in production, `true` otherwise | Serve Swagger UI at `/api` (`true` / `false`; any other value stops startup). See [Swagger API Docs](#swagger-api-docs) |
+| `FRONTEND_URL` | no | `http://localhost:5173` | Frontend origin: CORS allowed origin and the `Origin` accepted by web-mode `/auth` endpoints (see [Authentication](#authentication-web-and-mobile-clients)) |
+| `LOG_LEVEL` | no | — | Logger verbosity: `debug`, `log`, `warn`, `error` |
+| `TRUST_PROXY` | no | off | Which proxies may set `X-Forwarded-For`. Unset/`false`: header ignored. Hop count (`1` for production behind a single reverse proxy) or a comma-separated list of addresses/subnets (`loopback, 10.0.0.0/8`). `true` is rejected; an invalid value stops startup. See [Rate Limiting](#rate-limiting) |
 
 ### JWT
 
@@ -339,61 +339,61 @@ Both secrets must be at least 32 bytes long and must differ, otherwise the app r
 
 Tokens are signed with HS256 only and carry `iss`, `aud` and an explicit `typ` header (`at+jwt` for access, `rt+jwt` for refresh); verification pins all three. The claims hold no personal data, only `sub`, `sid`, `jti` and `type`. Changing `JWT_ISSUER` or `JWT_AUDIENCE` invalidates every issued token. Token responses are sent with `Cache-Control: no-store`, and a `401` from a protected endpoint carries `WWW-Authenticate: Bearer realm="api"` (plus `error="invalid_token"` when a token was sent but refused).
 
-| Variable                       | Required | Description                                                                                                                                                                                    |
-| ------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `JWT_SECRET`                   | yes      | Secret for signing access tokens                                                                                                                                                               |
-| `JWT_EXPIRES_IN_MS`            | yes      | Access token TTL in milliseconds (e.g. `900000` = 15 min)                                                                                                                                      |
-| `JWT_REFRESH_SECRET`           | yes      | Secret for signing refresh tokens                                                                                                                                                              |
-| `JWT_REFRESH_EXPIRES_IN_MS`    | yes      | Refresh token TTL in milliseconds (e.g. `604800000` = 7 days)                                                                                                                                  |
-| `JWT_ISSUER`                   | no       | `iss` claim of issued tokens, required on verification. Default `accounting-api`                                                                                                               |
-| `JWT_AUDIENCE`                 | no       | `aud` claim of issued tokens, required on verification. Default `accounting-api`                                                                                                               |
-| `REFRESH_REUSE_GRACE_SECONDS`  | no       | Seconds after a rotation during which reusing the old refresh token gets `401` without revoking the session (for clients retrying after a timeout). Default `0`: any reuse revokes the session |
-| `LOGIN_MAX_FAILURES`           | no       | Failed logins for one email (from any IP) after which its logins get `429` with `Retry-After`. Default `5`                                                                                     |
-| `LOGIN_FAILURE_WINDOW_SECONDS` | no       | Window in which failures are counted; a successful login resets the count. Default `900`                                                                                                       |
-| `LOGIN_LOCKOUT_SECONDS`        | no       | First lock; each further failure doubles it. Default `60`                                                                                                                                      |
-| `LOGIN_LOCKOUT_MAX_SECONDS`    | no       | Upper bound of the lock. Default `900`                                                                                                                                                         |
+| Variable | Required | Description |
+|---|---|---|
+| `JWT_SECRET` | yes | Secret for signing access tokens |
+| `JWT_EXPIRES_IN_MS` | yes | Access token TTL in milliseconds (e.g. `900000` = 15 min) |
+| `JWT_REFRESH_SECRET` | yes | Secret for signing refresh tokens |
+| `JWT_REFRESH_EXPIRES_IN_MS` | yes | Refresh token TTL in milliseconds (e.g. `604800000` = 7 days) |
+| `JWT_ISSUER` | no | `iss` claim of issued tokens, required on verification. Default `accounting-api` |
+| `JWT_AUDIENCE` | no | `aud` claim of issued tokens, required on verification. Default `accounting-api` |
+| `REFRESH_REUSE_GRACE_SECONDS` | no | Seconds after a rotation during which reusing the old refresh token gets `401` without revoking the session (for clients retrying after a timeout). Default `0`: any reuse revokes the session |
+| `LOGIN_MAX_FAILURES` | no | Failed logins for one email (from any IP) after which its logins get `429` with `Retry-After`. Default `5` |
+| `LOGIN_FAILURE_WINDOW_SECONDS` | no | Window in which failures are counted; a successful login resets the count. Default `900` |
+| `LOGIN_LOCKOUT_SECONDS` | no | First lock; each further failure doubles it. Default `60` |
+| `LOGIN_LOCKOUT_MAX_SECONDS` | no | Upper bound of the lock. Default `900` |
 
 ### AI Gateway
 
 All AI provider keys are **optional**. An adapter is silently skipped at boot if its key is absent. At least one provider capable of the `vision` + `json` capabilities must be configured if you use bill photo parsing. Categories for the shops of a bank statement need only `text` + `json`, so any configured provider may get the names of the shops, DeepSeek included.
 
-| Variable                        | Required | Default             | Description                                                                                                                      |
-| ------------------------------- | -------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY`             | no       | —                   | Anthropic API key                                                                                                                |
-| `ANTHROPIC_MODEL`               | no\*     | `claude-sonnet-4-6` | Model ID. Required when `ANTHROPIC_API_KEY` is set                                                                               |
-| `OPENAI_API_KEY`                | no       | —                   | OpenAI API key                                                                                                                   |
-| `OPENAI_MODEL`                  | no\*     | `gpt-4o`            | Model ID. Required when `OPENAI_API_KEY` is set                                                                                  |
-| `DEEPSEEK_API_KEY`              | no       | —                   | DeepSeek API key                                                                                                                 |
-| `DEEPSEEK_MODEL`                | no\*     | `deepseek-chat`     | Model ID. Required when `DEEPSEEK_API_KEY` is set                                                                                |
-| `AI_CALL_TIMEOUT_MS`            | no       | `60000`             | Per-call timeout in milliseconds; the HTTP request is aborted and not retried on the same provider                               |
-| `AI_TRANSIENT_RETRY_ATTEMPTS`   | no       | `2`                 | Retry attempts on transient errors (connection, 408, 409, 429, 5xx)                                                              |
-| `AI_TRANSIENT_RETRY_BACKOFF_MS` | no       | `500`               | Base of exponential backoff with full jitter; `retry-after` on 429 is honoured (capped at 10 s)                                  |
-| `AI_TASK_DEADLINE_MS`           | no       | `90000`             | Total budget of one AI task across all providers (min `5000`); a further provider is skipped when less than 5 s remain           |
-| `AI_USER_LIMIT_PER_MINUTE`      | no       | `10`                | AI requests (e.g. `parse-photo`, `categorize`) one user may make per minute; see [Rate Limiting](#rate-limiting)                 |
-| `AI_USER_LIMIT_PER_DAY`         | no       | `100`               | AI requests one user may make per 24 hours                                                                                       |
-| `AI_DAILY_BUDGET_USD`           | no       | `1`                 | Spend of one user on AI over the last 24 hours (sum of `ai_requests.total_cost_usd`) after which AI calls are refused with `429` |
-| `AI_MAX_CONCURRENCY`            | no       | `4`                 | AI calls running at once **per API instance**; further calls get `503` with `Retry-After`                                        |
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `ANTHROPIC_API_KEY` | no | — | Anthropic API key |
+| `ANTHROPIC_MODEL` | no* | `claude-sonnet-4-6` | Model ID. Required when `ANTHROPIC_API_KEY` is set |
+| `OPENAI_API_KEY` | no | — | OpenAI API key |
+| `OPENAI_MODEL` | no* | `gpt-4o` | Model ID. Required when `OPENAI_API_KEY` is set |
+| `DEEPSEEK_API_KEY` | no | — | DeepSeek API key |
+| `DEEPSEEK_MODEL` | no* | `deepseek-chat` | Model ID. Required when `DEEPSEEK_API_KEY` is set |
+| `AI_CALL_TIMEOUT_MS` | no | `60000` | Per-call timeout in milliseconds; the HTTP request is aborted and not retried on the same provider |
+| `AI_TRANSIENT_RETRY_ATTEMPTS` | no | `2` | Retry attempts on transient errors (connection, 408, 409, 429, 5xx) |
+| `AI_TRANSIENT_RETRY_BACKOFF_MS` | no | `500` | Base of exponential backoff with full jitter; `retry-after` on 429 is honoured (capped at 10 s) |
+| `AI_TASK_DEADLINE_MS` | no | `90000` | Total budget of one AI task across all providers (min `5000`); a further provider is skipped when less than 5 s remain |
+| `AI_USER_LIMIT_PER_MINUTE` | no | `10` | AI requests (e.g. `parse-photo`, `categorize`) one user may make per minute; see [Rate Limiting](#rate-limiting) |
+| `AI_USER_LIMIT_PER_DAY` | no | `100` | AI requests one user may make per 24 hours |
+| `AI_DAILY_BUDGET_USD` | no | `1` | Spend of one user on AI over the last 24 hours (sum of `ai_requests.total_cost_usd`) after which AI calls are refused with `429` |
+| `AI_MAX_CONCURRENCY` | no | `4` | AI calls running at once **per API instance**; further calls get `503` with `Retry-After` |
 
 ### Object Storage (S3 / MinIO)
 
-| Variable              | Required | Description                                                                                                                                                                |
-| --------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `S3_REGION`           | yes      | AWS region or any string for MinIO (e.g. `us-east-1`)                                                                                                                      |
-| `S3_BUCKET`           | yes      | Bucket name for uploads                                                                                                                                                    |
-| `S3_ACCESS_KEY`       | yes      | Access key ID                                                                                                                                                              |
-| `S3_SECRET_KEY`       | yes      | Secret access key                                                                                                                                                          |
-| `S3_ENDPOINT`         | no       | Custom endpoint URL — set to MinIO URL for local dev (e.g. `http://localhost:9000`)                                                                                        |
-| `S3_PUBLIC_ENDPOINT`  | no       | Endpoint used only to sign presigned URLs, when browsers cannot reach `S3_ENDPOINT` (e.g. the API talks to `http://minio:9000`, browsers use `https://budget.example.com`) |
-| `S3_FORCE_PATH_STYLE` | no       | `false`                                                                                                                                                                    | Set to `true` for MinIO and other path-style S3 servers |
+| Variable | Required | Description |
+|---|---|---|
+| `S3_REGION` | yes | AWS region or any string for MinIO (e.g. `us-east-1`) |
+| `S3_BUCKET` | yes | Bucket name for uploads |
+| `S3_ACCESS_KEY` | yes | Access key ID |
+| `S3_SECRET_KEY` | yes | Secret access key |
+| `S3_ENDPOINT` | no | Custom endpoint URL — set to MinIO URL for local dev (e.g. `http://localhost:9000`) |
+| `S3_PUBLIC_ENDPOINT` | no | Endpoint used only to sign presigned URLs, when browsers cannot reach `S3_ENDPOINT` (e.g. the API talks to `http://minio:9000`, browsers use `https://budget.example.com`) |
+| `S3_FORCE_PATH_STYLE` | no | `false` | Set to `true` for MinIO and other path-style S3 servers |
 
 ### Redis
 
-| Variable         | Required | Default     | Description                                                                                                                                                        |
-| ---------------- | -------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `REDIS_HOST`     | yes      | `localhost` | Redis host                                                                                                                                                         |
-| `REDIS_PORT`     | yes      | `6379`      | Redis port                                                                                                                                                         |
-| `REDIS_PASSWORD` | no       | —           | Redis password (omit if none)                                                                                                                                      |
-| `REDIS_DB`       | no       | `0`         | Redis database number. Anything but an integer ≥ 0 stops startup. The server must have it (0–15 by default): otherwise the connection logs an error and stays on 0 |
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `REDIS_HOST` | yes | `localhost` | Redis host |
+| `REDIS_PORT` | yes | `6379` | Redis port |
+| `REDIS_PASSWORD` | no | — | Redis password (omit if none) |
+| `REDIS_DB` | no | `0` | Redis database number. Anything but an integer ≥ 0 stops startup. The server must have it (0–15 by default): otherwise the connection logs an error and stays on 0 |
 
 ---
 
@@ -498,6 +498,7 @@ npm run seed
 
 ---
 
+
 ### Schema drift
 
 CI runs `npm run migration:drift` after `migration:fresh` (locally: point `DB_*` at a throw-away database, run `npm run migration:fresh`, then `npm run migration:drift`). It fails when
@@ -561,13 +562,13 @@ Run it after the first deploy of market names, and after every change of `mercha
 
 Login returns a short-lived access token (send it as `Authorization: Bearer <token>`) and a refresh token. How the refresh token travels depends on the client mode, which the server picks for `POST /auth/login`, `/auth/register`, `/auth/refresh` and `/auth/logout`:
 
-| Request                                                              | Mode       |
-| -------------------------------------------------------------------- | ---------- |
-| `Origin` equals `FRONTEND_URL`, or the API's own origin (Swagger UI) | **web**    |
-| `X-Client-Type: mobile` and no `Origin` header                       | **mobile** |
-| `X-Client-Type: mobile` with an `Origin` header                      | `403`      |
-| no `X-Client-Type`, foreign or missing `Origin`                      | `403`      |
-| `X-Client-Type` with any value other than `mobile`                   | `400`      |
+| Request | Mode |
+|---|---|
+| `Origin` equals `FRONTEND_URL`, or the API's own origin (Swagger UI) | **web** |
+| `X-Client-Type: mobile` and no `Origin` header | **mobile** |
+| `X-Client-Type: mobile` with an `Origin` header | `403` |
+| no `X-Client-Type`, foreign or missing `Origin` | `403` |
+| `X-Client-Type` with any value other than `mobile` | `400` |
 
 ### Web mode (SPA)
 
@@ -623,14 +624,14 @@ Swagger UI is served from the API's own origin, so it uses web mode. When the ac
 
 Rate limits are enforced globally and stored in Redis so they work correctly across multiple API instances.
 
-| Scope                                                                                                                           | Limit                           | Window              |
-| ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ------------------- |
-| All endpoints (global)                                                                                                          | 100 requests                    | 60 seconds per IP   |
-| `POST /auth/register`                                                                                                           | 10 requests                     | 60 seconds per IP   |
-| `POST /auth/login`                                                                                                              | 10 requests                     | 60 seconds per IP   |
-| `POST /auth/refresh`                                                                                                            | 10 requests                     | 60 seconds per IP   |
+| Scope | Limit | Window |
+|---|---|---|
+| All endpoints (global) | 100 requests | 60 seconds per IP |
+| `POST /auth/register` | 10 requests | 60 seconds per IP |
+| `POST /auth/login` | 10 requests | 60 seconds per IP |
+| `POST /auth/refresh` | 10 requests | 60 seconds per IP |
 | AI endpoints (`POST /households/:hid/bills/parse-photo`, `POST /households/:hid/bank-imports/:id/categorize`), counted together | `AI_USER_LIMIT_PER_MINUTE` (10) | 60 seconds per user |
-| AI endpoints                                                                                                                    | `AI_USER_LIMIT_PER_DAY` (100)   | 24 hours per user   |
+| AI endpoints | `AI_USER_LIMIT_PER_DAY` (100) | 24 hours per user |
 
 Exceeding a limit returns `429 Too Many Requests` with `Retry-After`. Once the per-day AI limit is hit, the user is blocked for a full 24 hours from that moment, not until the window rolls over.
 
@@ -652,15 +653,15 @@ needed. Every batch (5000 rows) runs in its own transaction under a
 PostgreSQL advisory lock (`pg_try_advisory_xact_lock`), so with several app
 instances only one does the work and the others skip.
 
-| Data                                                                                                                                                                                      | Rule                                                                                                                                                                                        | Variable                                 | Default |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- |
-| `refresh_tokens`                                                                                                                                                                          | deleted N days after `expires_at`                                                                                                                                                           | `REFRESH_TOKEN_RETENTION_DAYS`           | 7       |
-| `sessions`                                                                                                                                                                                | deleted N days after `absolute_expires_at`, or once revoked and unused for N days (their refresh tokens go with them)                                                                       | `SESSION_RETENTION_DAYS`                 | 30      |
-| `ai_requests.prompt`, `ai_requests.final_output`, `ai_request_attempts.raw_response_text`, `ai_request_attempts.parsed_json`                                                              | set to `NULL` N days after the request (PENDING requests are left to the stale-request sweeper)                                                                                             | `AI_AUDIT_RAW_RETENTION_DAYS`            | 30      |
-| `bank_imports` not confirmed (`processing`, `pending`)                                                                                                                                    | cancelled N days after the upload and their `bank_transactions` and the text of unread rows in `bank_imports.warnings` deleted, as when a user cancels; the same file can be uploaded again | `UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS` | 7       |
-| `bank_transactions.raw_description`, `bank_transactions.balance_after`, and `bank_transactions.raw_merchant` of anything but spending; the text of unread rows in `bank_imports.warnings` | set to `NULL` (`raw_merchant` emptied, `text` of a warning removed) N days after the import is confirmed                                                                                    | `BANK_TRANSACTION_RAW_RETENTION_DAYS`    | 30      |
-| Unconfirmed AI draft bills                                                                                                                                                                | soft-deleted N days after creation (03:00 UTC job)                                                                                                                                          | `DRAFT_RETENTION_DAYS`                   | 30      |
-| Receipt images in S3                                                                                                                                                                      | expired by a bucket lifecycle rule (below)                                                                                                                                                  | —                                        | 31 days |
+| Data | Rule | Variable | Default |
+|---|---|---|---|
+| `refresh_tokens` | deleted N days after `expires_at` | `REFRESH_TOKEN_RETENTION_DAYS` | 7 |
+| `sessions` | deleted N days after `absolute_expires_at`, or once revoked and unused for N days (their refresh tokens go with them) | `SESSION_RETENTION_DAYS` | 30 |
+| `ai_requests.prompt`, `ai_requests.final_output`, `ai_request_attempts.raw_response_text`, `ai_request_attempts.parsed_json` | set to `NULL` N days after the request (PENDING requests are left to the stale-request sweeper) | `AI_AUDIT_RAW_RETENTION_DAYS` | 30 |
+| `bank_imports` not confirmed (`processing`, `pending`) | cancelled N days after the upload and their `bank_transactions` and the text of unread rows in `bank_imports.warnings` deleted, as when a user cancels; the same file can be uploaded again | `UNCONFIRMED_BANK_IMPORT_RETENTION_DAYS` | 7 |
+| `bank_transactions.raw_description`, `bank_transactions.balance_after`, and `bank_transactions.raw_merchant` of anything but spending; the text of unread rows in `bank_imports.warnings` | set to `NULL` (`raw_merchant` emptied, `text` of a warning removed) N days after the import is confirmed | `BANK_TRANSACTION_RAW_RETENTION_DAYS` | 30 |
+| Unconfirmed AI draft bills | soft-deleted N days after creation (03:00 UTC job) | `DRAFT_RETENTION_DAYS` | 30 |
+| Receipt images in S3 | expired by a bucket lifecycle rule (below) | — | 31 days |
 
 Kept indefinitely: `logs`, the AI audit metadata (status, provider, model,
 tokens, cost, latency), which is small once the payloads are gone, and the
@@ -762,10 +763,10 @@ npm run verify
 
 A green run is remembered for that exact code (files, installed packages, Node major): running it again without changes finishes at once, also after committing the same files. Git-ignored files such as `.env` are not compared. CI always runs everything; `npm run verify -- --force` does too.
 
-| Where                                  | What runs                                                                                                                 |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `git commit` (husky)                   | `prettier --check` and `eslint --max-warnings 0` on staged `.ts` files, then `npm run type-check`. Nothing is auto-fixed. |
-| GitHub CI (`.github/workflows/ci.yml`) | `npm run verify`, then build, migrations, e2e and integration tests, smoke test, Docker image.                            |
+| Where | What runs |
+|---|---|
+| `git commit` (husky) | `prettier --check` and `eslint --max-warnings 0` on staged `.ts` files, then `npm run type-check`. Nothing is auto-fixed. |
+| GitHub CI (`.github/workflows/ci.yml`) | `npm run verify`, then build, migrations, e2e and integration tests, smoke test, Docker image. |
 
 `--no-verify` skips the commit hook, so CI is the gate that matters.
 
@@ -826,30 +827,30 @@ CI only blocks a merge when the branch requires it. In **Settings → Branches �
 
 ## Useful Scripts
 
-| Script                     | Description                                                                                 |
-| -------------------------- | ------------------------------------------------------------------------------------------- |
-| `npm run build`            | Compile TypeScript to `dist/`                                                               |
-| `npm run start`            | Start compiled app (requires build)                                                         |
-| `npm run start:dev`        | Start in watch mode (recompiles on change)                                                  |
-| `npm run start:debug`      | Start in debug + watch mode                                                                 |
-| `npm run start:prod`       | Run production build (`node dist/main`)                                                     |
-| `npm run lint`             | Run ESLint and auto-fix                                                                     |
-| `npm run lint:check`       | Run ESLint without fixing (baseline applied, 0 warnings allowed)                            |
-| `npm run lint:prune`       | Drop baseline entries for violations that were fixed                                        |
-| `npm run verify`           | type-check, lint, architecture, copy-paste, dead code and unit tests: the same gate CI runs |
-| `npm run verify:run`       | The same checks without the "already passed" shortcut                                       |
-| `npm run dup`              | Copy-paste check (jscpd)                                                                    |
-| `npm run arch`             | Module boundaries and import cycles (dependency-cruiser)                                    |
-| `npm run knip`             | Unused files, exports and dependencies                                                      |
-| `npm run format`           | Format all source files with Prettier                                                       |
-| `npm run type-check`       | TypeScript type check without emitting                                                      |
-| `npm test`                 | Run unit tests                                                                              |
-| `npm run test:e2e`         | Run e2e and integration tests (needs PostgreSQL and Redis)                                  |
-| `npm run test:cov`         | Run tests with coverage report                                                              |
-| `npm run migration:up`     | Apply pending migrations                                                                    |
-| `npm run migration:down`   | Roll back latest migration                                                                  |
-| `npm run migration:create` | Generate migration from entity diff                                                         |
-| `npm run migration:list`   | List all migrations with status                                                             |
-| `npm run migration:fresh`  | Drop schema and reapply all migrations                                                      |
-| `npm run markets:names`    | List duplicate markets; `-- --apply` merges them (see [Market names](#market-names))        |
-| `npm run seed`             | Run the default database seeder                                                             |
+| Script | Description |
+|---|---|
+| `npm run build` | Compile TypeScript to `dist/` |
+| `npm run start` | Start compiled app (requires build) |
+| `npm run start:dev` | Start in watch mode (recompiles on change) |
+| `npm run start:debug` | Start in debug + watch mode |
+| `npm run start:prod` | Run production build (`node dist/main`) |
+| `npm run lint` | Run ESLint and auto-fix |
+| `npm run lint:check` | Run ESLint without fixing (baseline applied, 0 warnings allowed) |
+| `npm run lint:prune` | Drop baseline entries for violations that were fixed |
+| `npm run verify` | type-check, lint, architecture, copy-paste, dead code and unit tests: the same gate CI runs |
+| `npm run verify:run` | The same checks without the "already passed" shortcut |
+| `npm run dup` | Copy-paste check (jscpd) |
+| `npm run arch` | Module boundaries and import cycles (dependency-cruiser) |
+| `npm run knip` | Unused files, exports and dependencies |
+| `npm run format` | Format all source files with Prettier |
+| `npm run type-check` | TypeScript type check without emitting |
+| `npm test` | Run unit tests |
+| `npm run test:e2e` | Run e2e and integration tests (needs PostgreSQL and Redis) |
+| `npm run test:cov` | Run tests with coverage report |
+| `npm run migration:up` | Apply pending migrations |
+| `npm run migration:down` | Roll back latest migration |
+| `npm run migration:create` | Generate migration from entity diff |
+| `npm run migration:list` | List all migrations with status |
+| `npm run migration:fresh` | Drop schema and reapply all migrations |
+| `npm run markets:names` | List duplicate markets; `-- --apply` merges them (see [Market names](#market-names)) |
+| `npm run seed` | Run the default database seeder |

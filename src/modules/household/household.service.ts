@@ -9,12 +9,8 @@ import {
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@mikro-orm/nestjs';
-import {
-  DeadlockException,
-  EntityRepository,
-  EntityManager,
-  LockMode,
-} from '@mikro-orm/core';
+import { EntityRepository, EntityManager, LockMode } from '@mikro-orm/core';
+import { withRetries } from '../../common/utils/deadlock';
 import { createHash, randomBytes } from 'crypto';
 import { Household } from '../../entities/household.entity';
 import { HouseholdRevision } from '../../entities/household-revision.entity';
@@ -45,19 +41,6 @@ import {
 } from './dto/delete-household-response.dto';
 import { buildCopyMaps, copyHouseholdForMember } from './household-copy';
 import { CategoryDefaultsService } from '../category';
-
-/** Attempts of a household delete that Postgres picked as a deadlock victim. */
-const DELETE_ATTEMPTS = 3;
-
-/** ORM calls throw DeadlockException; raw `execute` throws the pg error. */
-function isDeadlock(err: unknown): boolean {
-  return (
-    err instanceof DeadlockException ||
-    (typeof err === 'object' &&
-      err !== null &&
-      (err as { code?: unknown }).code === '40P01')
-  );
-}
 
 @Injectable()
 export class HouseholdService {
@@ -260,20 +243,17 @@ export class HouseholdService {
    * A writer locking several bills out of id order can deadlock with the
    * copy snapshot; Postgres aborts one side, and the delete is retried.
    */
-  async softDeleteHousehold(
+  softDeleteHousehold(
     hid: string,
     ownerId: string,
   ): Promise<DeleteHouseholdResponseDto> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await this.deleteOnce(hid, ownerId);
-      } catch (err) {
-        if (attempt >= DELETE_ATTEMPTS || !isDeadlock(err)) throw err;
+    return withRetries(() => this.deleteOnce(hid, ownerId), {
+      onRetry: (attempt, max) => {
         this.logger.warn(
-          `Deleting household ${hid} deadlocked (attempt ${String(attempt)} of ${String(DELETE_ATTEMPTS)}), retrying`,
+          `Deleting household ${hid} deadlocked (attempt ${String(attempt)} of ${String(max)}), retrying`,
         );
-      }
-    }
+      },
+    });
   }
 
   private deleteOnce(

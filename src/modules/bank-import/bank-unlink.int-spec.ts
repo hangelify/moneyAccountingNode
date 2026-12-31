@@ -6,12 +6,8 @@ import { MikroORM } from '@mikro-orm/postgresql';
 import { defined } from '../../common/testing/defined';
 import { Market } from '../../entities/market.entity';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
-import {
-  BankBillService,
-  BankLinkService,
-  BillDuplicatesService,
-  BillMoveService,
-} from '../bill';
+import { BankBillService, BankLinkService } from '../bill';
+import { BillDuplicatesService, BillMoveService } from '../bill/testing';
 import { ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';
@@ -541,6 +537,82 @@ describe('BankUnlinkService (PostgreSQL)', () => {
       statusCode: 404,
     });
     expect(await billCount()).toBe(1);
+  });
+
+  describe('with a duplicate whose id is lower', () => {
+    let original = '';
+    let duplicate = '';
+
+    beforeEach(async () => {
+      const tail = randomUUID().slice(1);
+      original = await addBill({ id: `f${tail}` });
+      duplicate = await addBill({
+        id: `0${tail}`,
+        status: 'duplicate',
+        duplicate_of_id: original,
+      });
+    });
+
+    /** Deletes the original as `softDeleteBill` does, while `id` is unlinked. */
+    const unlinkDuringDelete = async (
+      id: string,
+    ): Promise<() => Promise<void>> => {
+      let waiting: Promise<void> | undefined;
+      await inTransaction(async (_em, run) => {
+        // In a deadlock the delete would be the one to fail.
+        await run(`set local deadlock_timeout = '50ms'`);
+        await run('update bills set deleted_at = now() where id = ?', [
+          original,
+        ]);
+        waiting = unlink(id);
+        waiting.catch(() => undefined);
+        await somebodyWaits();
+        await run('select 1 from bills where id = ? for update', [duplicate]);
+        await run(
+          `update bills set status = 'confirmed', duplicate_of_id = null
+           where id = ?`,
+          [duplicate],
+        );
+      });
+      return () => defined(waiting);
+    };
+
+    it('does not find the original after its delete', async () => {
+      const row = await addRow(duplicate);
+      const unlinking = await unlinkDuringDelete(original);
+      expect(await refusalOf(unlinking())).toMatchObject({
+        statusCode: 404,
+      });
+      expect(await rowOf(row)).toMatchObject({
+        status: 'linked',
+        bill_id: duplicate,
+      });
+    });
+
+    it('unlinks the duplicate after the delete of its original', async () => {
+      const row = await addRow(duplicate);
+      const unlinking = await unlinkDuringDelete(duplicate);
+      await unlinking();
+      const { id } = await billOf(row);
+      expect(await dismissals()).toEqual([dismissed(id, duplicate)]);
+    });
+
+    it('tries again after a deadlock', async () => {
+      const row = await addRow(original);
+      let unlinking: Promise<void> | undefined;
+      await inTransaction(async (_em, run) => {
+        // So unlinking is the one that finds the deadlock and is ended.
+        await run(`set local deadlock_timeout = '1min'`);
+        await run('select 1 from bills where id = ? for update', [duplicate]);
+        unlinking = unlink(original);
+        unlinking.catch(() => undefined);
+        await somebodyWaits();
+        await run('select 1 from bills where id = ? for update', [original]);
+      });
+      await unlinking;
+      expect(await rowOf(row)).toMatchObject({ status: 'created' });
+      expect(await billCount()).toBe(3);
+    });
   });
 
   it('keeps the bank text out of the error and the log', async () => {

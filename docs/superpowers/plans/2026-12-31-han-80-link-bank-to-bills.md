@@ -12,10 +12,10 @@
 
 ## Global Constraints
 
-- **Before Task 1:** the open questions О1–О6 of the spec need the owner's answers. The plan follows the proposals; steps that depend on one name it. Another answer changes the spec first, then those steps.
 - No migration, no entity change. The row status stays `new` until the import is confirmed.
 - The preview makes at most one extra query whatever the number of rows, none without `new` rows.
 - At most `200_000` pairs of a row and a bill are looked at; names are read up to 255 characters.
+- Another household's statement: `account_mask` and `raw_merchant` stay hidden in the bill's household; its id and name go only to a member of it, and the query itself hides them.
 - Tips: at most 15%, on the day of the operation, in the same shop, counted from the purchase sum, always doubtful.
 - A linked bill changes only in `updated_at`.
 - Lock order: household, import, bills by id, categories and groups, market names, rows.
@@ -46,7 +46,7 @@ DB_HOST=127.0.0.1 DB_PORT=55480 DB_USER=postgres DB_PASSWORD=postgres E2E_DB_NAM
 2. **The bill is deleted, marked a duplicate or linked by another statement while the import is being confirmed:** no lost bill and no second operation on it. Pinned in Task 3.
 3. **The operation is on a duplicate of the bill the user sees:** such a bill is not offered, and unlinking works from it. Pinned in Tasks 2 and 6.
 4. **One name linked to bills of two shops, or next to a `shops` entry:** one shop remembers it, no twin shop appears. Pinned in Task 4.
-5. **Unlink is sent twice at once:** one new expense. Pinned in Task 6.
+5. **Unlink is sent twice at once, or for a bill moved to another budget whose statement the user cannot open:** one new expense, in the bill's budget. Pinned in Task 6.
 
 ## Files
 
@@ -209,7 +209,7 @@ export function planConfirm(args: {
 | `makes a bill of a doubtful row` | in `expenses` |
 | `links by a decision` | a doubtful bill, and a bill with another sum and day |
 | `gives a bill to its explicit link first` | row 1 sure of B, row 2 links B: row 2 has it, row 1 takes its next bill, else becomes an expense |
-| `passes a refused bill on` (О4) | two equal rows, one bill, `create` on the first: the second is linked; the same for `skip` |
+| `passes a refused bill on` | two equal rows, one bill, `create` on the first: the second is linked; the same for `skip` |
 | `leaves a row found again alone` | `already_imported` after the second search with `link`: neither link nor error, and its bill can go to another row |
 | `refuses a link` (`it.each`) | no `bill_id`; a bill not in `bills`; a second link to one bill (`index` of the second); a row that was `skipped` or `already_imported` (`action`); `category_id`, `sub_category_id`, `group_id`, `split`, `no_category: true`, `name` (that field) |
 | `refuses bill_id with another action` | `create`, `skip`, `restore`: `bill_id` |
@@ -268,7 +268,7 @@ export function planLinkNames(args: {
 moveNames(em: EntityManager, householdId: string, links: NameLink[]): Promise<void>
 ```
 
-- [ ] **Step 1: Write the failing tests of `moveNames`** in `market-names.int-spec.ts`: `LINELA SRL` of the market `Linela` moves to `Linella`, and `LINELA 5` then leads there too; every name of the key moves, other names of `Linela` stay; bills of `Linela` are untouched; a text equal to the market's own name (`LINELA`) still leads to `Linela` (О6); a name nobody recorded is recorded; `[]` makes no query; 1 and 20 names make the same number.
+- [ ] **Step 1: Write the failing tests of `moveNames`** in `market-names.int-spec.ts`: `LINELA SRL` of the market `Linela` moves to `Linella`, and `LINELA 5` then leads there too; every name of the key moves, other names of `Linela` stay; bills of `Linela` are untouched; a text equal to the market's own name (`LINELA`) still leads to `Linela`; a name nobody recorded is recorded; `[]` makes no query; 1 and 20 names make the same number.
 - [ ] **Step 2: Write the failing unit tests of `planLinkNames`:** an unknown name is in `record`, one of another market in `move`, one of the bill's market in neither; a link with `index: null`, a bill without a market or with a deleted one, a shop in `chosen` give nothing; two links of one shop to two markets: the later operation, on one day the lower row.
 - [ ] **Step 3: Write the failing plan tests:** `refused_bill_id` goes with its expense; with `skip`, `restore`, `link` it is an error on that field; an id not in `refusable` too.
 - [ ] **Step 4: Write the failing int tests:**
@@ -322,7 +322,7 @@ replace(em: EntityManager, householdId: string, pairs: { billId: string; bankBil
 | `makes the bank expense the main one` | receipt 5000, debited 5005: a bank bill of 5005 `confirmed`, the receipt `duplicate` of it with its sum and lines unchanged; the row is `created` with the bank bill; the dashboard counts 5005 |
 | `does the same for tips` | receipt 500, debited 550 |
 | `takes the category of the request` | `split` summing to 5005; without one the category the preview showed |
-| `puts the bank expense in the shop of the bill` (О5) | the name leads to `Old`: the bill is in `Casa`, its category is the one of `Old` |
+| `puts the bank expense in the shop of the bill` | the name leads to `Old`: the bill is in `Casa`, its category is the one of `Old` |
 | `takes the bill's own duplicates along` | they point at the bank bill |
 | `is undone by unmark-duplicate` | both bills are `confirmed` |
 
@@ -337,7 +337,7 @@ replace(em: EntityManager, householdId: string, pairs: { billId: string; bankBil
 
 **Files:**
 - Create: `src/modules/bank-import/bank-unlink.service.ts`, `src/modules/bank-import/bank-unlink.controller.ts`, `src/modules/bank-import/lock-household.ts`
-- Modify: `src/modules/bank-import/bank-import.module.ts`, `confirm-plan.ts` (export `toExpense`), `bank-import-confirm.service.ts` (`lockHousehold` moves out), `decorators/api-responses.decorator.ts`, `src/modules/bill/bill-bank-transaction.ts`, `src/modules/bill/dto/bill-bank-transaction.dto.ts`
+- Modify: `src/modules/bank-import/bank-import.module.ts`, `confirm-plan.ts` (export `toExpense`), `bank-import-confirm.service.ts` (`lockHousehold` moves out), `decorators/api-responses.decorator.ts`, `src/modules/bill/bill-bank-transaction.ts`, `src/modules/bill/dto/bill-bank-transaction.dto.ts`, `src/modules/bill/bill-crud.service.ts`, `src/modules/bill/bill.controller.ts`, `src/modules/household/household-copy.ts` (a comment)
 - Test: `src/modules/bank-import/bank-unlink.int-spec.ts` (new), `test/bank-unlink.e2e-spec.ts` (new), `src/modules/bill/bill-bank-transaction.int-spec.ts`, `test/bill-bank-transaction.e2e-spec.ts`
 
 **Interfaces:**
@@ -349,9 +349,16 @@ replace(em: EntityManager, householdId: string, pairs: { billId: string; bankBil
 /** Makes the operation linked to the bill, or to its live duplicate, a bank expense of its own. */
 unlink(args: { householdId: string; userId: string; billId: string }): Promise<void>
 // BankUnlinkController: POST households/:hid/bills/:id/unlink-bank-transaction, 200 BillDetailResponseDto
-// BillBankTransactionDto (О3)
+// BillBankTransactionDto
 /** Whether the operation was linked to a bill that existed before. */
 linked!: boolean;
+/** The budget of the statement when it is not the bill's; both null for a user who is not a member of it, or when it is deleted. */
+other_household!: { id: string | null; name: string | null } | null;
+// readBillBankTransaction: a fourth parameter; without a reader the id and the name are null
+readBillBankTransaction(conn, householdId, billId, readerId?: string)
+// BillCrudService
+getBill(id: string, householdId: string, readerId?: string)
+updateBill(id: string, householdId: string, dto: UpdateBillDto, readerId?: string)
 ```
 
 - [ ] **Step 1: Write the failing int tests:**
@@ -364,19 +371,30 @@ linked!: boolean;
 | `works from the bill that shows the operation` | it is on a duplicate D of M: unlinking M frees it, D stays a duplicate, dismissals with both |
 | `takes the category the shop remembers now` | the rule, else the row's suggestion, else none |
 | `works after the bank text is cleared` | after `RetentionService` cleared it: the shop is found by the kept name |
-| `keeps the name remembered` (О2) | an explicit link moved it: the new expense is in the shop of the bill |
+| `keeps the name remembered` | an explicit link moved it: the new expense is in the shop of the bill |
 | `refuses without a link` (`it.each`) | no operation; a bank bill's own `created` one; one on a bank duplicate; a repeat: 400, `everything()` unchanged |
-| `refuses an operation of another budget` (О1) | the bill was moved: 409, unchanged |
 | `does not find a bill` | a random id, a deleted one, another household's: 404 |
 | `unlinks once when asked twice at once` | one new bill, one 400 |
 | `waits for a delete of the bill` | 404, no new bill |
 
-`linked` in `bill-bank-transaction.int-spec.ts`: `true` for `linked`, `false` for `created`, also through a duplicate and in another budget.
+In `describe('a bill moved to another budget')`: the statement is of `A`, the bill was moved to `B` by `BillMoveService`.
 
-- [ ] **Step 2: Write the failing e2e tests:** link by confirming, unlink: 200, the answer has `bank_transaction: null`, the list has two bills, a second request is 400; any member may, a stranger and a member of a deleted budget get 403, a bad uuid 400, no token 401; Swagger documents the route and `linked`.
+| Test | Assertion |
+|---|---|
+| `makes the expense in the budget of the bill` | the new bill, its shop and the dismissal are in `B`; the row stays in `A`'s import, `created`, with the new bill; `A` has no new bill or shop |
+| `takes the category from the budget of the bill` | the rule of the shop in `B`; without one the line has none, though the row has a suggestion of `A` |
+| `raises the revision of that budget only` | `B` grew by 1, `A` did not change |
+| `works without access to the statement's budget` (`it.each`) | the caller is not a member of `A`; `A` is deleted |
+| `hides the account` | `bank_transaction` of the new bill in `B` has no `account_mask` and `raw_merchant` |
+| `keeps the operation spent in its budget` | the same row in a new statement of `A` becomes `already_imported`; after the new bill is deleted the row is `skipped_by_user` |
+| `does not wait for an upload in the statement's budget` | another transaction holds a key share lock on the row: unlink finishes |
+
+In `bill-bank-transaction.int-spec.ts`: `linked` is `true` for `linked`, `false` for `created`, also through a duplicate and in another budget. `other_household` is `null` in the same budget; `{ id, name }` for a member of the statement's budget; `{ id: null, name: null }` for another user, for a deleted budget and without a reader; the account and the text stay hidden from the member too.
+
+- [ ] **Step 2: Write the failing e2e tests:** link by confirming, unlink: 200, the answer has `bank_transaction: null`, the list has two bills, a second request is 400; any member may, a stranger and a member of a deleted budget get 403, a bad uuid 400, no token 401; a moved bill shows `other_household` with the name in the answers of `GET`, `PUT` and `unmark-duplicate`, and to a user who is only in the new budget without it; Swagger documents the route, `linked` and `other_household`.
 - [ ] **Step 3: Run them.** `E2E src/modules/bank-import/bank-unlink.int-spec.ts test/bank-unlink.e2e-spec.ts src/modules/bill/bill-bank-transaction.int-spec.ts test/bill-bank-transaction.e2e-spec.ts`. Expected: FAIL.
-- [ ] **Step 4: Implement.** In one transaction on a fork: `lockHousehold`; lock the bill and its live duplicates by id, 404 without the bill; the first `linked` row of these bills, own first, in the order of `readBillBankTransaction`, `for update`; 400 or 409; `check` and `create` with one expense without a decision; the row's `status`, `bill`; `touch`; `refuse` with the holder and, when that is a duplicate, its original. A database error is logged by `errorLabel` and answered as in confirm, without its message. Rates are saved after the commit, unawaited.
-- [ ] **Step 5: Check.** The commands of step 3, `E2E src/modules/bank-import/bank-import-confirm.int-spec.ts test/uuid-params.e2e-spec.ts test/household-isolation.e2e-spec.ts`.
+- [ ] **Step 4: Implement.** In one transaction on a fork: `lockHousehold`; lock the bill and its live duplicates by id, 404 without the bill; the first `linked` row of these bills, own first, by the order of `readBillBankTransaction`, `for no key update` and without a filter by household; 400 without one; `toExpense` without the row's suggestion when the row is of another household; `check` and `create` in the bill's household with one expense without a decision; the row's `status`, `bill`; `touch`; `refuse` with the holder and, when that is a duplicate, its original. A database error is logged by `errorLabel` and answered as in confirm, without its message. Rates are saved after the commit, unawaited. `other_household` comes from the query of `readBillBankTransaction`: a left join to the live household in which the reader is a member. The controllers pass the user's id to `getBill` and `updateBill`; `createBill` and `confirmBill` have it. The comment on the copied categories in `household-copy.ts` says «only while an import is pending»: unlinking reads them too, so correct it; a copy still leaves them out.
+- [ ] **Step 5: Check.** The commands of step 3, `E2E src/modules/bank-import/bank-import-confirm.int-spec.ts test/uuid-params.e2e-spec.ts test/household-isolation.e2e-spec.ts src/modules/bill/bill-move.int-spec.ts`, `UNIT bill-crud bill.controller`.
 - [ ] **Step 6: Commit** `feat(bank-import): undo a link of an operation to a bill (HAN-288)`
 
 ---
@@ -398,6 +416,6 @@ linked!: boolean;
 | `documents links` | Swagger: `link` in `action`; `bill_id`, `main`, `refused_bill_id` not required |
 
 - [ ] **Step 2: Run them.** `E2E test/bank-import-confirm.e2e-spec.ts`. Expected: only `documents links` may fail. Any other failure is a bug of an earlier task: fix it there, with a test at that level.
-- [ ] **Step 3: Document.** Swagger of confirm: what happens without a decision to a sure and a doubtful row, `main`, the 400 on `bill_id`. `README.md`: the unlink route in the table of bank imports; in the preview paragraphs, `linked`, `maybe_linked`, `candidate_bill`, which sums are compared, the limit; in the confirm paragraphs, `link`, `main`, `refused_bill_id`, the shop's name and when it does not move; «A name that already leads to another shop is not moved» now speaks of `shops` only; the paragraph about `BankTransaction` says `linked` and unlinking; the `markets:names` section says that a moved name may make it offer a merge.
+- [ ] **Step 3: Document.** Swagger of confirm: what happens without a decision to a sure and a doubtful row, `main`, the 400 on `bill_id`. `README.md`: the unlink route in the table of bank imports; in the preview paragraphs, `linked`, `maybe_linked`, `candidate_bill`, which sums are compared, the limit; in the confirm paragraphs, `link`, `main`, `refused_bill_id`, the shop's name and when it does not move; «A name that already leads to another shop is not moved» now speaks of `shops` only; the paragraph about `BankTransaction` says `linked`, `other_household` and unlinking, also of a bill moved to another budget; the `markets:names` section says that a moved name may make it offer a merge.
 - [ ] **Step 4: Check.** The command of step 2, `E2E test/bank-import-preview.e2e-spec.ts test/bank-unlink.e2e-spec.ts`; ESLint on every changed file.
 - [ ] **Step 5: Commit** `docs(bank-import): describe links to bills and undoing them (HAN-288)`, then `docker stop han80_postgres`.

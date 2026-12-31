@@ -407,6 +407,35 @@ export class BillDuplicatesService {
   }
 
   /**
+   * Makes the bank expense the user named a duplicate of the flushed,
+   * confirmed bill, whatever its sum, day and shop; the caller flushes.
+   */
+  async replaceBankBill(
+    em: EntityManager,
+    bill: Bill,
+    bankBillId: string,
+    householdId: string,
+  ): Promise<void> {
+    const expense = await em.findOne(
+      Bill,
+      { id: bankBillId, household: { id: householdId }, deleted_at: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    );
+    if (!expense) {
+      throw new NotFoundException(`Bill with ID ${bankBillId} not found`);
+    }
+    if (
+      expense.source !== BillSource.BANK ||
+      expense.status !== BillStatus.CONFIRMED
+    ) {
+      throw new BadRequestException(
+        `Bill with ID ${bankBillId} is not a confirmed bank expense`,
+      );
+    }
+    await this.linkAsDuplicate(em, expense, bill.id, householdId);
+  }
+
+  /**
    * The live bank expense marked as a duplicate of the bill, in the order of
    * `readBillBankTransaction`. Null for a bill that is not a counted receipt.
    */

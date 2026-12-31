@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { defined } from '../../common/testing/defined';
 import { Bill } from '../../entities/bill.entity';
@@ -566,6 +570,174 @@ describe('a photo replaces a bank expense (PostgreSQL)', () => {
       const { data } = await crud().listDrafts(householdId, {});
       expect(data).toHaveLength(1);
       expect(data[0]).not.toHaveProperty('replaced_bill');
+    });
+  });
+
+  describe('replaces_bill_id', () => {
+    it.each<[string, () => Promise<string>]>([
+      [
+        'of another shop',
+        () => addExpense({ market_id: kaufland }, { raw_merchant: 'KFC' }),
+      ],
+      [
+        'with a tip',
+        () => addExpense({ amount: '60.00' }, { amount: '-60.00' }),
+      ],
+      ['with an edited sum', () => addExpense({ amount: '56.00' })],
+      [
+        'of another sum and date',
+        () =>
+          addExpense(
+            { amount: '7.00', bill_date: '2026-01-01' },
+            { amount: '-7.00', operation_date: '2026-01-01' },
+          ),
+      ],
+    ])('replaces the named expense: %s', async (_name, prepare) => {
+      const expense = await prepare();
+      const draft = await addDraft();
+      const answer = await confirm(draft, { replaces_bill_id: expense });
+      expect(await stateOf(expense)).toBe(draft);
+      expect(answer).toMatchObject({
+        status: 'confirmed',
+        duplicate_of: null,
+        replaced_bill: { id: expense },
+      });
+    });
+
+    it('replaces an expense of a dismissed pair', async () => {
+      const expense = await addExpense();
+      const draft = await addDraft();
+      await dismiss(draft, expense);
+      await confirm(draft, { replaces_bill_id: expense });
+      expect(await stateOf(expense)).toBe(draft);
+    });
+
+    it('replaces only the named one', async () => {
+      const sure = await addExpense();
+      const named = await addExpense({ amount: '7.00' }, { amount: '-7.00' });
+      const draft = await addDraft();
+      await confirm(draft, { replaces_bill_id: named });
+      expect(await stateOf(named)).toBe(draft);
+      await bothCount(sure, draft);
+    });
+
+    it('takes null for no field', async () => {
+      const expense = await addExpense();
+      const draft = await addDraft();
+      await confirm(draft, { replaces_bill_id: null });
+      expect(await stateOf(expense)).toBe(draft);
+    });
+
+    it('takes its duplicates along', async () => {
+      const expense = await addExpense();
+      const copy = await addBill({
+        status: 'duplicate',
+        duplicate_of_id: expense,
+      });
+      const draft = await addDraft();
+      await confirm(draft, { replaces_bill_id: expense });
+      expect(await stateOf(expense)).toBe(draft);
+      expect(await stateOf(copy)).toBe(draft);
+    });
+
+    it.each<[string, () => Promise<string>, unknown]>([
+      ['a photo', () => addBill(), BadRequestException],
+      [
+        'a manual bill',
+        () => addBill({ source: 'manual' }),
+        BadRequestException,
+      ],
+      [
+        'a bank duplicate',
+        async () =>
+          addExpense({
+            status: 'duplicate',
+            duplicate_of_id: await addBill({ amount: '1.00' }),
+          }),
+        BadRequestException,
+      ],
+      [
+        'an unknown bill',
+        () => Promise.resolve(randomUUID()),
+        NotFoundException,
+      ],
+      [
+        'a deleted one',
+        () => addExpense({ deleted_at: '2026-06-09T10:00:00Z' }),
+        NotFoundException,
+      ],
+      [
+        "another budget's",
+        () =>
+          addExpense(
+            { household_id: otherId, market_id: null },
+            { household_id: otherId },
+          ),
+        NotFoundException,
+      ],
+    ])('refuses %s', async (_name, prepare, error) => {
+      const named = await prepare();
+      await addExpense();
+      const draft = await addDraft();
+      const before = await everything();
+      await expect(
+        confirm(draft, {
+          replaces_bill_id: named,
+          market_id: undefined,
+          new_market: { name: 'Nr1' },
+        }),
+      ).rejects.toThrow(error as typeof BadRequestException);
+      expect(await everything()).toEqual(before);
+    });
+
+    it('refuses the draft itself', async () => {
+      const draft = await addDraft();
+      const before = await everything();
+      await expect(confirm(draft, { replaces_bill_id: draft })).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(await everything()).toEqual(before);
+    });
+
+    it.each(['the same bill', 'another bill'])(
+      'refuses it with duplicate_of_id: %s',
+      async (which) => {
+        const [one, two] = [await addExpense(), await addExpense()];
+        const draft = await addDraft();
+        const before = await everything();
+        await expect(
+          confirm(draft, {
+            replaces_bill_id: one,
+            duplicate_of_id: which === 'the same bill' ? one : two,
+          }),
+        ).rejects.toThrow(BadRequestException);
+        expect(await everything()).toEqual(before);
+      },
+    );
+
+    it('answers 409 for a confirmed bill first', async () => {
+      const confirmed = await addBill();
+      for (const replaces_bill_id of [
+        randomUUID(),
+        confirmed,
+        await addExpense(),
+      ]) {
+        await expect(confirm(confirmed, { replaces_bill_id })).rejects.toThrow(
+          ConflictException,
+        );
+      }
+    });
+
+    it('waits for a delete of the expense', async () => {
+      const expense = await addExpense();
+      const draft = await addDraft();
+      const refused = inTheWayOf(
+        (run) =>
+          run('update bills set deleted_at = now() where id = ?', [expense]),
+        () => confirm(draft, { replaces_bill_id: expense }),
+      );
+      await expect(refused).rejects.toThrow(NotFoundException);
+      expect(await stateOf(draft)).toBe('draft');
     });
   });
 

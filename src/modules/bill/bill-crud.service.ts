@@ -955,6 +955,11 @@ export class BillCrudService {
   ): Promise<BillDetailResponseDto> {
     // Validate before touching the draft: a rejected confirm keeps its items.
     this.checkLineIds(dto.items);
+    if (dto.duplicate_of_id && dto.replaces_bill_id) {
+      throw new BadRequestException(
+        'Send either duplicate_of_id or replaces_bill_id, not both',
+      );
+    }
     const confirmed = await withRetries(() =>
       this.confirmOnce(id, householdId, userId, dto),
     );
@@ -983,11 +988,12 @@ export class BillCrudService {
 
     return own.transactional(async (em) => {
       await lockHousehold(em, householdId);
+      const named = dto.duplicate_of_id ?? dto.replaces_bill_id;
       const locked = await this.duplicates.lockForConfirm(
         em,
         householdId,
-        dto.duplicate_of_id ? [id, dto.duplicate_of_id] : [id],
-        dto.duplicate_of_id
+        named ? [id, named] : [id],
+        named
           ? undefined
           : { amount: dto.total_amount, bill_date: dto.bill_date },
       );
@@ -1026,20 +1032,33 @@ export class BillCrudService {
         bill.status = BillStatus.CONFIRMED;
         // An original must be confirmed in the database too.
         await em.flush();
-        if (bill.source === BillSource.PHOTO) {
-          await this.duplicates.replaceSureBankBill(
-            em,
-            bill,
-            householdId,
-            locked,
-          );
-        }
+        await this.replaceBankBill(em, bill, dto, locked);
       }
       await em.flush();
       // A kept draft line's manual group is a bare reference.
       await em.populate(bscEntities, [...LINE_REFS]);
       return { bill, dto: this.toDetailDto(bill, bscEntities) };
     });
+  }
+
+  /** The bank expense the user named, else the sure one of a photo. */
+  private async replaceBankBill(
+    em: EntityManager,
+    bill: Bill,
+    { replaces_bill_id }: ConfirmBillDto,
+    locked: ReadonlySet<string>,
+  ): Promise<void> {
+    const householdId = bill.household.id;
+    if (replaces_bill_id) {
+      await this.duplicates.replaceBankBill(
+        em,
+        bill,
+        replaces_bill_id,
+        householdId,
+      );
+    } else if (bill.source === BillSource.PHOTO) {
+      await this.duplicates.replaceSureBankBill(em, bill, householdId, locked);
+    }
   }
 
   /** The statement row behind a bill of the household; runs after the write. */

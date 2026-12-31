@@ -1,5 +1,6 @@
 import { Currency } from '../../types/currency.enum';
 import {
+  billedSum,
   matchBankToBill,
   type BankBillMatch,
   type BankCharge,
@@ -24,6 +25,13 @@ const inEur: Partial<BankCharge> = {
   amount: '-831.16',
   original_amount: '-40.70',
   original_currency: Currency.EUR,
+};
+
+/** The bank took 5 MDL for a purchase of 5000. */
+const withFee: Partial<BankCharge> = {
+  amount: '-5005.00',
+  original_amount: '-5000.00',
+  original_currency: Currency.MDL,
 };
 
 type Rating = Pick<BankBillMatch, 'level' | 'reasons'>;
@@ -141,6 +149,12 @@ const sums: Case[] = [
   ['charged a cent less', { amount: '-99.99' }, {}, none],
   ['a zero bill', {}, { amount: 0 }, none],
   ['money received', { amount: '100.00' }, {}, none],
+  ['a fee, a bill of the purchase', withFee, { amount: 5000 }, sure],
+  ['a fee, a bill of the debited sum', withFee, { amount: 5005 }, sure],
+  ['a fee, a sum in between', withFee, { amount: 5002 }, none],
+  ['a fee and a tip', withFee, { amount: 4500 }, tip],
+  ['a fee, 15% of the purchase only', withFee, { amount: 4350 }, tip],
+  ['a fee, a tip over 15%', withFee, { amount: 4347 }, none],
 ];
 
 const currencies: Case[] = [
@@ -186,5 +200,15 @@ describe('matchBankToBill', () => {
       (c) => matchBankToBill(c, bill).level,
     );
     expect(levels).toEqual(['strong', 'strong']);
+  });
+});
+
+describe('billedSum', () => {
+  it.each<[string, Partial<BankCharge>, number, Currency]>([
+    ['the debited sum, fee included', withFee, 5005, Currency.MDL],
+    ['the purchase abroad', inEur, 40.7, Currency.EUR],
+    ['the amount without an original', {}, 100, Currency.MDL],
+  ])('is %s', (_name, over, amount, currency) => {
+    expect(billedSum({ ...charge, ...over })).toEqual({ amount, currency });
   });
 });

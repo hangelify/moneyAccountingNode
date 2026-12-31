@@ -3,8 +3,10 @@ import { Category } from '../../entities/category.entity';
 import { SubCategory } from '../../entities/sub-category.entity';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import { BankTransactionType } from '../../types/bank-transaction-type.enum';
+import { BillSource } from '../../types/bill-source.enum';
 import { Currency } from '../../types/currency.enum';
 import { MarketCategorySource } from '../../types/market-category-source.enum';
+import type { BankMatch } from '../bill';
 import { type KnownShops, toPreviewGroups } from './bank-import-preview';
 
 type Refs = Parameters<typeof toPreviewGroups>[2];
@@ -32,11 +34,12 @@ const skipped = (type: BankTransactionType, amount: string): BankTransaction =>
 
 const NO_SHOPS: KnownShops = new Map();
 const NO_REFS: Refs = { categories: new Map(), subCats: new Map() };
+const NO_MATCHES = new Map<string, BankMatch>();
 
 describe('toPreviewGroups', () => {
   it('answers all five groups for no rows', () => {
     const empty = { count: 0, sum_out: '0.00', sum_in: '0.00', rows: [] };
-    expect(toPreviewGroups([], NO_SHOPS, NO_REFS)).toEqual({
+    expect(toPreviewGroups([], NO_SHOPS, NO_REFS, NO_MATCHES)).toEqual({
       new: empty,
       linked: empty,
       maybe_linked: empty,
@@ -50,6 +53,7 @@ describe('toPreviewGroups', () => {
       ['-0.05', '-60000.00', '90000.10'].map((sum) => skipped(TRANSFER, sum)),
       NO_SHOPS,
       NO_REFS,
+      NO_MATCHES,
     );
     expect(groups.skipped).toMatchObject({
       count: 3,
@@ -64,6 +68,7 @@ describe('toPreviewGroups', () => {
       [row({ amount }), row({ amount })],
       NO_SHOPS,
       NO_REFS,
+      NO_MATCHES,
     );
     expect(groups.new.sum_out).toBe('-180143985094819.86');
   });
@@ -77,6 +82,7 @@ describe('toPreviewGroups', () => {
       ],
       NO_SHOPS,
       NO_REFS,
+      NO_MATCHES,
     );
     expect(groups.skipped.by_type).toEqual([
       { type: INCOME, count: 1, sum_out: '0.00', sum_in: '3.00' },
@@ -89,6 +95,7 @@ describe('toPreviewGroups', () => {
       [row({ status: SKIPPED_BY_USER })],
       NO_SHOPS,
       NO_REFS,
+      NO_MATCHES,
     );
     expect(groups.skipped.count).toBe(1);
   });
@@ -96,7 +103,9 @@ describe('toPreviewGroups', () => {
   it('keeps the order of the statement', () => {
     const rows = [row(), row(), row()];
     expect(
-      toPreviewGroups(rows, NO_SHOPS, NO_REFS).new.rows.map(({ id }) => id),
+      toPreviewGroups(rows, NO_SHOPS, NO_REFS, NO_MATCHES).new.rows.map(
+        ({ id }) => id,
+      ),
     ).toEqual(rows.map(({ id }) => id));
   });
 
@@ -105,7 +114,8 @@ describe('toPreviewGroups', () => {
       fields: Partial<BankTransaction>,
       shops = NO_SHOPS,
     ): unknown => {
-      const [first] = toPreviewGroups([row(fields)], shops, NO_REFS).new.rows;
+      const [first] = toPreviewGroups([row(fields)], shops, NO_REFS, NO_MATCHES)
+        .new.rows;
       return { merchant: first?.merchant, category: first?.category };
     };
 
@@ -174,7 +184,8 @@ describe('toPreviewGroups', () => {
       shops = NO_SHOPS,
       known = refs,
     ): unknown =>
-      toPreviewGroups([row(fields)], shops, known).new.rows[0]?.category;
+      toPreviewGroups([row(fields)], shops, known, NO_MATCHES).new.rows[0]
+        ?.category;
 
     it('is the one the shop remembers', () => {
       const category = {
@@ -231,6 +242,105 @@ describe('toPreviewGroups', () => {
 
     it('is null for anything but an expense', () => {
       expect(categoryOf({ ...suggested, type: TRANSFER })).toBeNull();
+    });
+  });
+
+  describe('a matched bill (HAN-80)', () => {
+    const match = (level: BankMatch['level']): BankMatch => ({
+      level,
+      reasons: ['same_amount', 'same_market'],
+      bill: {
+        id: 'bill',
+        amount: 55.69,
+        currency: Currency.MDL,
+        bill_date: '2026-06-05',
+        market_id: 'market',
+        market_name: 'Linella',
+        source: BillSource.PHOTO,
+        created_by_name: 'Ana',
+      },
+    });
+
+    it('moves the row to its group', () => {
+      const [sure, doubtful, alone] = [
+        row({ amount: '-1.00' }),
+        row({ amount: '-2.00' }),
+        row({ amount: '-4.00' }),
+      ];
+      const groups = toPreviewGroups(
+        [sure, doubtful, alone],
+        NO_SHOPS,
+        NO_REFS,
+        new Map([
+          [sure.id, match('strong')],
+          [doubtful.id, match('weak')],
+        ]),
+      );
+      expect(groups).toMatchObject({
+        linked: { count: 1, sum_out: '-1.00', rows: [{ id: sure.id }] },
+        maybe_linked: {
+          count: 1,
+          sum_out: '-2.00',
+          rows: [{ id: doubtful.id }],
+        },
+        new: {
+          count: 1,
+          sum_out: '-4.00',
+          rows: [{ id: alone.id, candidate_bill: null }],
+        },
+      });
+    });
+
+    it('is shown without its market id', () => {
+      const bought = row();
+      const { linked } = toPreviewGroups(
+        [bought],
+        NO_SHOPS,
+        NO_REFS,
+        new Map([[bought.id, match('strong')]]),
+      );
+      expect(linked.rows[0]?.candidate_bill).toEqual({
+        id: 'bill',
+        bill_date: '2026-06-05',
+        total_amount: 55.69,
+        currency: 'MDL',
+        market_name: 'Linella',
+        created_by_name: 'Ana',
+        source: 'photo',
+        reasons: ['same_amount', 'same_market'],
+      });
+    });
+
+    it('does not change the category', () => {
+      const bought = row();
+      const category = {
+        category_id: 'food',
+        sub_category_id: null,
+        source: MarketCategorySource.USER,
+      };
+      const shops: KnownShops = new Map([
+        ['LINELLA 222', { market_id: 'market', name: 'Linella', category }],
+      ]);
+      const { linked } = toPreviewGroups(
+        [bought],
+        shops,
+        NO_REFS,
+        new Map([[bought.id, match('strong')]]),
+      );
+      expect(linked.rows[0]?.category).toEqual({
+        ...category,
+        confidence: null,
+      });
+    });
+
+    it('is not looked for behind a row imported before', () => {
+      const { already_imported } = toPreviewGroups(
+        [row({ status: BankTransactionStatus.ALREADY_IMPORTED })],
+        NO_SHOPS,
+        NO_REFS,
+        NO_MATCHES,
+      );
+      expect(already_imported.rows).toMatchObject([{ candidate_bill: null }]);
     });
   });
 });

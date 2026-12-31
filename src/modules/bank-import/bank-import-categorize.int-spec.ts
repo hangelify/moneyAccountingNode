@@ -7,7 +7,7 @@ import { Market } from '../../entities/market.entity';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { MarketCategorySource } from '../../types/market-category-source.enum';
 import { type AiGatewayService, NoCapableProviderError } from '../ai-gateway';
-import { BankBillService } from '../bill';
+import { BankBillService, BankLinkService } from '../bill';
 import { ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';
@@ -122,10 +122,11 @@ describe('BankImportCategorizeService (PostgreSQL)', () => {
 
   const unasked = async (importId: string): Promise<number> =>
     (
-      await new BankImportPreviewService(orm.em, markets).get(
-        householdId,
-        importId,
-      )
+      await new BankImportPreviewService(
+        orm.em,
+        markets,
+        new BankLinkService(),
+      ).get(householdId, importId)
     ).unasked_shops;
 
   /** Answers about the shops by name; `otherwise` about the rest. */
@@ -244,7 +245,7 @@ describe('BankImportCategorizeService (PostgreSQL)', () => {
     service = new BankImportCategorizeService(
       orm.em,
       markets,
-      new BankImportPreviewService(orm.em, markets),
+      new BankImportPreviewService(orm.em, markets, new BankLinkService()),
       new ShopCategorizer(
         { run } as unknown as AiGatewayService,
         new ShopCategorizeTask(),

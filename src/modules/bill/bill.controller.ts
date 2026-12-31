@@ -515,6 +515,10 @@ export class BillController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Confirm a draft bill — applies user edits and saves permanently',
+    description:
+      'With neither id a photo bill replaces the bank expense that is surely the same purchase: the same sum, with or without the fee, the same shop and close days, when nothing else looks the same. ' +
+      'replaces_bill_id names the bank expense to replace, whatever its sum, day and shop, and only that one. ' +
+      'duplicate_of_id does the reverse: the named bill stays counted and this one becomes its duplicate.',
   })
   @ApiParam({
     name: 'id',
@@ -570,7 +574,7 @@ export class BillController {
     @CurrentHousehold() ctx: HouseholdContext,
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<BillDetailResponseDto> {
-    await this.billDuplicates.unmarkDuplicate(id, ctx.householdId);
+    await this.billDuplicates.unmarkDuplicate(id, ctx.householdId, user.id);
     return this.billCrud.getBill(id, ctx.householdId, user.id);
   }
 

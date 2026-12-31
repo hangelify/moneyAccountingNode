@@ -2,3 +2,4 @@
 
 export { BillDuplicatesService } from './bill-duplicates.service';
 export { BillMoveService } from './bill-move.service';
+export { BillConversionService } from './household-conversion';

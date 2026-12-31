@@ -142,7 +142,7 @@ export class ParsePhotoResponseDto extends ParsedBillResponseDto {
   @ApiProperty({
     type: [PossibleDuplicateDto],
     description:
-      'Confirmed bills of the household that may be the same purchase as this draft (same fiscal receipt, or same amount, currency and date); empty when the receipt has no read date. Informational: nothing is blocked',
+      'Confirmed bills of the household that may be the same purchase as this draft (same fiscal receipt, or same amount, currency and date; a bank expense also days apart, with a fee or a tip on top); empty when the receipt has no read date. Informational: nothing is blocked',
   })
   possible_duplicates!: PossibleDuplicateDto[];
 }

@@ -4,12 +4,14 @@ import { HttpException, Logger } from '@nestjs/common';
 import { DriverException } from '@mikro-orm/core';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { defined } from '../../common/testing/defined';
+import { Bill } from '../../entities/bill.entity';
 import { Market } from '../../entities/market.entity';
+import { SubCategory } from '../../entities/sub-category.entity';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { BankCode } from '../../types/bank-code.enum';
 import { Currency } from '../../types/currency.enum';
-import { BankBillService, BankLinkService } from '../bill';
-import { BillDuplicatesService } from '../bill/testing';
+import { BankBillService, BankLinkService, BillCrudService } from '../bill';
+import { BillConversionService, BillDuplicatesService } from '../bill/testing';
 import { ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';
@@ -1037,6 +1039,74 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       [id],
     );
 
+  describe('with a photo of the same purchase confirmed meanwhile (HAN-83)', () => {
+    const confirmPhoto = async (draft: string): Promise<unknown> => {
+      const em = orm.em.fork();
+      const rates = new ExchangeRateService(em, new StubProvider('TEST-PHOTO'));
+      return new BillCrudService(
+        em.getRepository(Bill),
+        em.getRepository(Market),
+        em.getRepository(SubCategory),
+        em,
+        rates,
+        new BillConversionService(em, rates),
+        new BillDuplicatesService(em),
+        new MarketService(em.getRepository(Market), em),
+      ).confirmBill(draft, householdId, userId, {
+        new_market: { name: 'Linella' },
+        bill_date: DAY,
+        currency: Currency.MDL,
+        total_amount: 55.69,
+        items: [{ raw_name: 'Bread', product_count: 1, amount: 55.69 }],
+      });
+    };
+
+    it.each([
+      ['the photo', 'linked'],
+      ['the statement', 'created'],
+    ])('counts it once: %s first', async (first, status) => {
+      const draft = await insert('bills', {
+        household_id: householdId,
+        created_by_user_id: userId,
+        amount: '55.69',
+        currency: 'MDL',
+        bill_date: DAY,
+        status: 'draft',
+        source: 'photo',
+      });
+      const june = await statement([PURCHASE]);
+      const photo = (): Promise<unknown> => confirmPhoto(draft);
+      const bank = (): Promise<unknown> => confirm(june);
+      const photoFirst = first === 'the photo';
+      const [one, two] = photoFirst ? [photo, bank] : [bank, photo];
+
+      // The first one holds the household and waits for its own row.
+      let both: Promise<unknown> | undefined;
+      await inTransaction(async (run) => {
+        await run(
+          `select 1 from ${photoFirst ? 'bills' : 'bank_imports'}
+           where id = ? for update`,
+          [photoFirst ? draft : june.id],
+        );
+        const leading = one();
+        await somebodyWaits();
+        both = Promise.all([leading, two()]);
+        both.catch(() => undefined);
+        await somebodyWaits(2);
+      });
+      await defined(both);
+
+      expect(
+        await sql(
+          `select id from bills
+           where household_id = ? and status = 'confirmed'`,
+          [householdId],
+        ),
+      ).toEqual([{ id: draft }]);
+      expect(await rowsOf(june)).toMatchObject([{ status }]);
+    });
+  });
+
   it('tries again after a deadlock', async () => {
     // Confirming locks `first` and waits for `last`, held here.
     const tail = randomUUID().slice(1);
@@ -1264,6 +1334,7 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       await new BillDuplicatesService(orm.em.fork()).unmarkDuplicate(
         receipt,
         householdId,
+        userId,
       );
       expect((await billsOf()).map(({ status }) => status)).toEqual([
         'confirmed',

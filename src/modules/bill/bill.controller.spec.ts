@@ -622,7 +622,11 @@ describe('BillController', () => {
 
       const res = await controller.unmarkDuplicate(user, ctx, 'bill-1');
 
-      expect(unmarkDuplicate).toHaveBeenCalledWith('bill-1', 'household-1');
+      expect(unmarkDuplicate).toHaveBeenCalledWith(
+        'bill-1',
+        'household-1',
+        'user-1',
+      );
       expect(res).toBe(detail);
     });
   });

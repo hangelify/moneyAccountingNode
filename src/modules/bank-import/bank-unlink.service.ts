@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { EntityManager } from '@mikro-orm/core';
 import { withRetries } from '../../common/utils/deadlock';
+import { lockHousehold } from '../../common/utils/lock-household';
 import { BankTransaction } from '../../entities/bank-transaction.entity';
 import type { Bill } from '../../entities/bill.entity';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
@@ -14,7 +15,6 @@ import type { Currency } from '../../types/currency.enum';
 import { BankBillService, type BankExpense, BankLinkService } from '../bill';
 import { hiddenError } from './bank-import.errors';
 import { toExpense } from './confirm-plan';
-import { lockHousehold } from './lock-household';
 
 interface UnlinkArgs {
   householdId: string;

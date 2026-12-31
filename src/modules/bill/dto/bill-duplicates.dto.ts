@@ -1,9 +1,18 @@
 import { IsOptional, IsUUID } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { IsCalendarDate } from '../../../common/validators/is-calendar-date';
+import { BillSource } from '../../../types/bill-source.enum';
 import { Currency } from '../../../types/currency.enum';
-import type { DuplicateMatch } from '../bill-duplicates';
+import type { DuplicateMatch, MatchReason } from '../bill-duplicates';
+
+const MATCH_REASONS: MatchReason[] = [
+  'same_amount',
+  'amount_above_bill',
+  'same_market',
+  'other_market',
+  'unknown_market',
+];
 
 export class PossibleDuplicateDto {
   @ApiProperty({ format: 'uuid' })
@@ -24,13 +33,34 @@ export class PossibleDuplicateDto {
   @ApiProperty({ example: 'Ana', nullable: true })
   created_by_name!: string | null;
 
+  @ApiProperty({
+    enum: BillSource,
+    description: 'bank: made from an operation of a bank statement',
+  })
+  source!: BillSource;
+
   @ApiPropertyOptional({
     enum: ['fiscal', 'strong', 'weak'],
     description:
-      'fiscal: same receipt ids; strong: same amount, date and market or time; weak: same amount and date',
+      'fiscal: same receipt ids; strong: same amount, date and market or time; weak: same amount and date. ' +
+      'With a bank expense the dates may be days apart, from the day before the operation to the day after its booking, and the sum may differ by the fee (strong with the same market) or by a tip (weak)',
   })
   match?: DuplicateMatch;
+
+  @ApiPropertyOptional({
+    isArray: true,
+    enum: MATCH_REASONS,
+    description:
+      'What was compared: the sum, then the shop. same_amount: the same sum, for a bank expense the one of the purchase or the debited one; amount_above_bill: the bank debited up to 15% more, as with a tip. Without a sum when only the receipt ids are the same',
+  })
+  reasons?: MatchReason[];
 }
+
+/** A bank expense that a receipt stands for (HAN-83). */
+export class ReplacedBillDto extends OmitType(PossibleDuplicateDto, [
+  'match',
+  'reasons',
+] as const) {}
 
 export class MarkDuplicateDto {
   @ApiProperty({
@@ -94,6 +124,14 @@ export class DuplicatePairDto {
 
   @ApiProperty({ enum: ['fiscal', 'strong', 'weak'] })
   match!: DuplicateMatch;
+
+  @ApiProperty({
+    isArray: true,
+    enum: MATCH_REASONS,
+    description:
+      'What was compared, as in possible_duplicates; the bills themselves have no reasons',
+  })
+  reasons!: MatchReason[];
 }
 
 export class DuplicateSuggestionsResponseDto {

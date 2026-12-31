@@ -55,6 +55,8 @@ export class PreviewCategoryDto {
 /** A bill of the household that seems to be the same purchase (HAN-80). */
 export class CandidateBillDto extends OmitType(PossibleDuplicateDto, [
   'match',
+  'source',
+  'reasons',
 ] as const) {
   @ApiProperty({
     enum: BillSource,

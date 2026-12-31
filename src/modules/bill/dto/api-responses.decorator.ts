@@ -362,11 +362,13 @@ export const ApiConfirmBillResponses = () =>
       status: 200,
       type: BillDetailResponseDto,
       description:
-        'Bill confirmed; possible_duplicates lists other confirmed bills that may be the same purchase (the bill is confirmed regardless)',
+        'Bill confirmed; possible_duplicates lists other confirmed bills that may be the same purchase (the bill is confirmed regardless). ' +
+        'A photo bill also replaces the bank expense that is surely the same purchase: replaced_bill names it, unmark-duplicate of it undoes that',
     }),
     ApiResponse({
       status: 404,
-      description: 'Draft bill not found, or duplicate_of_id names no bill',
+      description:
+        'Draft bill not found, or duplicate_of_id or replaces_bill_id names no bill of the household',
     }),
     ApiResponse({
       status: 409,
@@ -375,7 +377,8 @@ export const ApiConfirmBillResponses = () =>
     ApiResponse({
       status: 400,
       description:
-        'Invalid market or sub-category reference, or a duplicate_of_id that is the bill itself, would make a cycle, or names an original that is not confirmed',
+        'Invalid market or sub-category reference, or a duplicate_of_id that is the bill itself, would make a cycle, or names an original that is not confirmed; ' +
+        'a replaces_bill_id that is not a confirmed bank expense, or both ids at once',
     }),
     ApiResponse({ status: 401, description: 'Unauthorized' }),
   );
@@ -410,7 +413,8 @@ export const ApiUnmarkDuplicateResponses = (): MethodDecorator &
     ApiResponse({
       status: 200,
       type: BillDetailResponseDto,
-      description: 'Bill is confirmed again and counts in totals',
+      description:
+        'Bill is confirmed again and counts in totals. A bank expense that was a duplicate of a photo bill is remembered as another purchase: the two are not suggested as duplicates again',
     }),
     ApiResponse({ status: 400, description: 'Bill is not a duplicate' }),
     ApiResponse({ status: 404, description: 'Bill not found' }),

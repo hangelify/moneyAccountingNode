@@ -6,41 +6,42 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { EntityManager, LockMode } from '@mikro-orm/core';
+import { withRetries } from '../../common/utils/deadlock';
 import { Bill } from '../../entities/bill.entity';
 import { BillStatus } from '../../types/bill-status.enum';
-import type { Currency } from '../../types/currency.enum';
-import { dismissPairs } from './bill-dismissals';
+import { BillSource } from '../../types/bill-source.enum';
 import {
+  type BankHit,
+  type BankPair,
+  findBankBills,
+  findBankPairs,
+  findReceipts,
+  lockWithBankBills,
+} from './bank-pairs';
+import { dismissPairs, isNotDismissed } from './bill-dismissals';
+import {
+  betterMatch,
+  mergeCandidates,
   rankCandidates,
   type CandidateRow,
   type DuplicateProbe,
+  type RankedCandidate,
 } from './bill-duplicates';
+import {
+  CANDIDATE_SELECT,
+  type RawCandidate,
+  runSql,
+  toCandidateRow,
+} from './candidate-rows';
 import {
   DuplicateSuggestionsResponseDto,
   PossibleDuplicateDto,
+  type ReplacedBillDto,
   type DuplicatePairDto,
 } from './dto/bill-duplicates.dto';
 
 const MAX_SUGGESTIONS = 100;
 const MATCH_ORDER = { fiscal: 0, strong: 1, weak: 2 } as const;
-
-/** A bill (`b`) as a `CandidateRow`; the caller adds the WHERE. */
-const CANDIDATE_SELECT = `SELECT b.id, b.amount::text AS amount, b.currency::text AS currency,
-              b.bill_date::text AS bill_date, b.market_id,
-              COALESCE(m.name, b.market_name_raw) AS market_name,
-              b.fiscal_register_id, b.fiscal_receipt_number,
-              to_char(b.purchase_time, 'HH24:MI') AS purchase_time,
-              to_char(b.created_at AT TIME ZONE 'UTC',
-                      'YYYY-MM-DD"T"HH24:MI:SS.US') AS created_at,
-              u.first_name AS created_by_name
-         FROM bills b
-         LEFT JOIN markets m ON m.id = b.market_id
-         LEFT JOIN users u ON u.id = b.created_by_user_id`;
-
-const toCandidateRow = (r: RawCandidate): CandidateRow => ({
-  ...r,
-  amount: Number(r.amount),
-});
 
 const toPossibleDuplicate = (row: CandidateRow): PossibleDuplicateDto => ({
   id: row.id,
@@ -49,26 +50,15 @@ const toPossibleDuplicate = (row: CandidateRow): PossibleDuplicateDto => ({
   currency: row.currency,
   market_name: row.market_name,
   created_by_name: row.created_by_name,
+  source: row.source,
 });
 
-interface RawCandidate {
-  id: string;
-  amount: string;
-  currency: Currency | null;
-  bill_date: string;
-  market_id: string | null;
-  market_name: string | null;
-  fiscal_register_id: string | null;
-  fiscal_receipt_number: string | null;
-  purchase_time: string | null;
-  created_at: string;
-  created_by_name: string | null;
-}
-
-type RawOriginal = Pick<
-  RawCandidate,
-  'id' | 'amount' | 'currency' | 'bill_date' | 'market_name' | 'created_by_name'
->;
+const toRanked = ({ row, match }: BankHit): RankedCandidate => ({
+  row,
+  match: match.level,
+  reasons: match.reasons,
+  distance: match.day_distance,
+});
 
 @Injectable()
 export class BillDuplicatesService {
@@ -80,7 +70,10 @@ export class BillDuplicatesService {
    * Live confirmed bills of the household that may be the same purchase as
    * `probe`. Pairs the user dismissed are left out when `excludeBillId` names
    * the bill being looked at. `fiscalOnly` keeps receipt identity matches
-   * only, for probes whose date or total is not reliable.
+   * only, for probes whose date or total is not reliable. Otherwise the
+   * operations of bank expenses are compared too (HAN-83); `isBankExpense`:
+   * the excluded bill is one, and its operation is compared with the others.
+   * `receiptsOnly` leaves bank expenses out. `em`: to read in its transaction.
    */
   async findCandidates(
     householdId: string,
@@ -90,11 +83,15 @@ export class BillDuplicatesService {
       dateToleranceDays?: number;
       limit?: number;
       fiscalOnly?: boolean;
+      isBankExpense?: boolean;
+      receiptsOnly?: boolean;
+      em?: EntityManager;
     } = {},
   ): Promise<PossibleDuplicateDto[]> {
     const dateToleranceDays = opts.dateToleranceDays ?? 0;
     const limit = opts.limit ?? 5;
     const fiscalOnly = opts.fiscalOnly ?? false;
+    const em = opts.em ?? this.em;
     // Same normalization as the ranking: trimmed, case-insensitive.
     const register = probe.fiscal_register_id ?? '';
     const receipt = probe.fiscal_receipt_number ?? '';
@@ -107,10 +104,7 @@ export class BillDuplicatesService {
     let exclude = '';
     if (opts.excludeBillId) {
       exclude = `AND b.id <> ?
-          AND NOT EXISTS (
-            SELECT 1 FROM bill_duplicate_dismissals d
-             WHERE d.bill_id = least(?::uuid, b.id)
-               AND d.other_bill_id = greatest(?::uuid, b.id))`;
+          AND ${isNotDismissed('?::uuid', 'b.id')}`;
       params.push(opts.excludeBillId, opts.excludeBillId, opts.excludeBillId);
     }
     params.push(register, receipt, register, receipt);
@@ -129,11 +123,13 @@ export class BillDuplicatesService {
       );
     }
 
-    const raw = (await this.em.getConnection().execute(
+    const raw = await runSql<RawCandidate>(
+      em,
       `${CANDIDATE_SELECT}
         WHERE b.household_id = ?
           AND b.status = 'confirmed'
           AND b.deleted_at IS NULL
+          ${opts.receiptsOnly ? `AND b.source <> 'bank'` : ''}
           ${exclude}
           AND (
             (nullif(trim(?), '') IS NOT NULL
@@ -143,13 +139,37 @@ export class BillDuplicatesService {
             ${weak}
           )`,
       params,
-    )) as RawCandidate[];
-
-    return rankCandidates(ranked, raw.map(toCandidateRow), {
+    );
+    const ordinary = rankCandidates(ranked, raw.map(toCandidateRow), {
       dateToleranceDays,
-      limit,
+      limit: raw.length,
       fiscalOnly,
-    }).map(({ row, match }) => ({ ...toPossibleDuplicate(row), match }));
+    });
+    const bank =
+      fiscalOnly || opts.receiptsOnly
+        ? []
+        : await this.findBankHits(em, householdId, ranked, opts);
+    return mergeCandidates(ordinary, bank.map(toRanked), limit).map(
+      ({ row, match, reasons }) => ({
+        ...toPossibleDuplicate(row),
+        match,
+        reasons,
+      }),
+    );
+  }
+
+  /** The other side of a bank operation, whichever side the probe is. */
+  private async findBankHits(
+    em: EntityManager,
+    householdId: string,
+    probe: DuplicateProbe,
+    opts: { excludeBillId?: string; isBankExpense?: boolean },
+  ): Promise<BankHit[]> {
+    // An operation always has a currency.
+    if (probe.currency === null) return [];
+    return opts.isBankExpense && opts.excludeBillId
+      ? findReceipts(em, householdId, opts.excludeBillId)
+      : findBankBills(em, householdId, probe, opts.excludeBillId);
   }
 
   /**
@@ -157,6 +177,7 @@ export class BillDuplicatesService {
    * not dismissed. SQL only prefilters (a superset of what the ranker
    * accepts); the ranker decides and rates each pair. Two equi-joins (same
    * amount, currency and day; same receipt) keep it from comparing every pair.
+   * The operations of bank expenses are compared apart (HAN-83).
    */
   async suggestions(
     householdId: string,
@@ -177,7 +198,7 @@ export class BillDuplicatesService {
       range += ' AND bill_date <= ?';
       rangeParams.push(query.date_to);
     }
-    const pairs = (await conn.execute(
+    const ordinary = (await conn.execute(
       `WITH live AS (
          SELECT id, amount, currency::text AS currency, bill_date,
                 nullif(lower(trim(fiscal_register_id)), '') AS register,
@@ -198,11 +219,20 @@ export class BillDuplicatesService {
        )
        SELECT c.a_id, c.b_id
          FROM candidate c
-        WHERE NOT EXISTS (
-          SELECT 1 FROM bill_duplicate_dismissals d
-           WHERE d.bill_id = c.a_id AND d.other_bill_id = c.b_id)`,
+        WHERE ${isNotDismissed('c.a_id', 'c.b_id')}`,
       [householdId, ...rangeParams],
-    )) as { a_id: string; b_id: string }[];
+    )) as PairIds[];
+    const bank = new Map(
+      (await findBankPairs(this.em, householdId, query)).map((pair) => {
+        const ids = idsOf(pair);
+        return [keyOf(ids), { ...ids, match: pair.match }] as const;
+      }),
+    );
+    // Those found both ways are listed once.
+    const pairs = [
+      ...ordinary.filter((pair) => !bank.has(keyOf(pair))),
+      ...bank.values(),
+    ];
     if (pairs.length === 0) return { pairs: [] };
 
     const ids = [...new Set(pairs.flatMap((p) => [p.a_id, p.b_id]))];
@@ -213,16 +243,20 @@ export class BillDuplicatesService {
     const byId = new Map(raw.map((r) => [r.id, toCandidateRow(r)]));
 
     const ranked: DuplicatePairDto[] = [];
-    for (const { a_id, b_id } of pairs) {
+    for (const pair of pairs) {
+      const { a_id, b_id } = pair;
       const a = byId.get(a_id);
       const b = byId.get(b_id);
       if (!a || !b) continue;
       const [hit] = rankCandidates(a, [b], { dateToleranceDays: 0, limit: 1 });
-      if (!hit) continue;
+      const operation = bank.get(keyOf(pair))?.match;
+      const match = betterMatch(hit?.match, operation?.level);
+      if (!match) continue;
       ranked.push({
         bill: toPossibleDuplicate(a),
         other: toPossibleDuplicate(b),
-        match: hit.match,
+        match,
+        reasons: operation?.reasons ?? hit?.reasons ?? [],
       });
     }
     ranked.sort(
@@ -266,18 +300,15 @@ export class BillDuplicatesService {
     householdId: string,
     duplicateOfId: string,
   ): Promise<PossibleDuplicateDto> {
-    const [row] = await this.fetchOriginal(householdId, duplicateOfId);
+    const [row] = await runSql<RawCandidate>(
+      this.em,
+      `${CANDIDATE_SELECT} WHERE b.id = ? AND b.household_id = ?`,
+      [duplicateOfId, householdId],
+    );
     if (!row) {
       throw new NotFoundException(`Bill with ID ${duplicateOfId} not found`);
     }
-    return {
-      id: row.id,
-      bill_date: row.bill_date,
-      total_amount: Number(row.amount),
-      currency: row.currency,
-      market_name: row.market_name,
-      created_by_name: row.created_by_name,
-    };
+    return toPossibleDuplicate(toCandidateRow(row));
   }
 
   /**
@@ -314,21 +345,156 @@ export class BillDuplicatesService {
     });
   }
 
-  async unmarkDuplicate(id: string, householdId: string): Promise<void> {
-    await this.em.transactional(async (em) => {
-      const bill = await em.findOne(
-        Bill,
-        { id, household: { id: householdId }, deleted_at: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
-      );
-      if (!bill) throw new NotFoundException(`Bill with ID ${id} not found`);
-      if (bill.status !== BillStatus.DUPLICATE) {
-        throw new BadRequestException(`Bill with ID ${id} is not a duplicate`);
-      }
-      bill.status = BillStatus.CONFIRMED;
-      bill.duplicate_of = null;
-      await em.flush();
+  /**
+   * Counts a duplicate again. A bank expense taken off a photo is refused as
+   * its purchase by that, so the pair is not suggested any more (HAN-83);
+   * whether the photo replaced it by itself or by hand is not known here.
+   */
+  async unmarkDuplicate(
+    id: string,
+    householdId: string,
+    userId: string,
+  ): Promise<void> {
+    await withRetries(() =>
+      this.em.fork().transactional(async (em) => {
+        // The original first, as its delete locks them. What the bills are is
+        // read after the lock, which does not see what it waited for.
+        await runSql(
+          em,
+          `select id from bills
+            where household_id = ? and deleted_at is null
+              and (id = ? or id = (select duplicate_of_id from bills where id = ?))
+            order by duplicate_of_id is not null, id
+              for update`,
+          [householdId, id, id],
+        );
+        const bill = await em.findOne(
+          Bill,
+          { id, household: { id: householdId }, deleted_at: null },
+          { populate: ['duplicate_of'] },
+        );
+        if (!bill) throw new NotFoundException(`Bill with ID ${id} not found`);
+        const original = bill.duplicate_of;
+        if (bill.status !== BillStatus.DUPLICATE || !original) {
+          throw new BadRequestException(
+            `Bill with ID ${id} is not a duplicate`,
+          );
+        }
+        bill.status = BillStatus.CONFIRMED;
+        bill.duplicate_of = null;
+        await em.flush();
+        if (
+          bill.source === BillSource.BANK &&
+          original.source === BillSource.PHOTO
+        ) {
+          await dismissPairs(em, { householdId, userId }, [[id, original.id]]);
+        }
+      }),
+    );
+  }
+
+  /**
+   * Locks by id the bills of `ids` and, with `purchase`, the bank expenses
+   * that may be it; returns the locked ones. The household is locked already.
+   */
+  lockForConfirm(
+    em: EntityManager,
+    householdId: string,
+    ids: string[],
+    purchase?: { amount: number; bill_date: string },
+  ): Promise<Set<string>> {
+    return lockWithBankBills(em, householdId, ids, purchase);
+  }
+
+  /**
+   * Makes the sure bank expense of a flushed, confirmed photo bill its
+   * duplicate; the caller flushes. Any doubt leaves both for the user: an
+   * expense edited by hand or with a duplicate, or another counted receipt
+   * that looks the same and may be the one of this expense. Only `locked`
+   * expenses are taken: another one has just been changed by somebody.
+   */
+  async replaceSureBankBill(
+    em: EntityManager,
+    bill: Bill,
+    householdId: string,
+    locked: ReadonlySet<string>,
+  ): Promise<void> {
+    const probe = this.probeOf(bill);
+    if (probe.currency === null) return;
+    const receipts = await this.findCandidates(householdId, probe, {
+      excludeBillId: bill.id,
+      receiptsOnly: true,
+      em,
     });
+    if (receipts.some(({ match }) => match !== 'weak')) return;
+
+    const hits = await findBankBills(em, householdId, probe, bill.id);
+    const sure = hits.find(
+      ({ row, match, untouched }) =>
+        match.level === 'strong' && untouched && locked.has(row.id),
+    );
+    if (!sure) return;
+    const expense = await em.findOneOrFail(Bill, sure.row.id);
+    await this.linkAsDuplicate(em, expense, bill.id, householdId);
+  }
+
+  /**
+   * Makes the bank expense the user named a duplicate of the flushed,
+   * confirmed bill, whatever its sum, day and shop; the caller flushes.
+   */
+  async replaceBankBill(
+    em: EntityManager,
+    bill: Bill,
+    bankBillId: string,
+    householdId: string,
+  ): Promise<void> {
+    const expense = await em.findOne(
+      Bill,
+      { id: bankBillId, household: { id: householdId }, deleted_at: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    );
+    if (!expense) {
+      throw new NotFoundException(`Bill with ID ${bankBillId} not found`);
+    }
+    if (
+      expense.source !== BillSource.BANK ||
+      expense.status !== BillStatus.CONFIRMED
+    ) {
+      throw new BadRequestException(
+        `Bill with ID ${bankBillId} is not a confirmed bank expense`,
+      );
+    }
+    await this.linkAsDuplicate(em, expense, bill.id, householdId);
+  }
+
+  /**
+   * The live bank expense marked as a duplicate of the bill, in the order of
+   * `readBillBankTransaction`. Null for a bill that is not a counted receipt.
+   */
+  async replacedBy(
+    householdId: string,
+    bill: Bill,
+  ): Promise<ReplacedBillDto | null> {
+    if (
+      bill.source === BillSource.BANK ||
+      bill.status !== BillStatus.CONFIRMED
+    ) {
+      return null;
+    }
+    const [row] = await runSql<RawCandidate>(
+      this.em,
+      `${CANDIDATE_SELECT}
+         LEFT JOIN bank_transactions t
+           ON t.bill_id = b.id AND t.status IN ('created', 'linked')
+        WHERE b.duplicate_of_id = ? AND b.household_id = ?
+          AND b.source = 'bank' AND b.status = 'duplicate'
+          AND b.deleted_at IS NULL
+        ORDER BY t.id IS NULL, (t.household_id = b.household_id) DESC,
+                 t.operation_date, t.row_index, t.id
+        LIMIT 1`,
+      [bill.id, householdId],
+    );
+    return row ? toPossibleDuplicate(toCandidateRow(row)) : null;
   }
 
   /**
@@ -417,23 +583,6 @@ export class BillDuplicatesService {
     bill.duplicate_of = original;
   }
 
-  private fetchOriginal(
-    householdId: string,
-    id: string,
-  ): Promise<RawOriginal[]> {
-    return this.em.getConnection().execute(
-      `SELECT b.id, b.amount::text AS amount, b.currency::text AS currency,
-              b.bill_date::text AS bill_date,
-              COALESCE(m.name, b.market_name_raw) AS market_name,
-              u.first_name AS created_by_name
-         FROM bills b
-         LEFT JOIN markets m ON m.id = b.market_id
-         LEFT JOIN users u ON u.id = b.created_by_user_id
-        WHERE b.id = ? AND b.household_id = ?`,
-      [id, householdId],
-    );
-  }
-
   /**
    * Candidates for one saved bill. Never throws: callers answer without
    * suggestions if the look-up fails. A draft whose date was inferred has no
@@ -452,6 +601,7 @@ export class BillDuplicatesService {
           (bill.status === BillStatus.DRAFT ||
             bill.status === BillStatus.FAILED) &&
           bill.bill_date_inferred,
+        ...(bill.source === BillSource.BANK && { isBankExpense: true }),
         ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
       });
     } catch (err) {
@@ -482,4 +632,20 @@ function newest(p: DuplicatePairDto): string {
   return p.bill.bill_date > p.other.bill_date
     ? p.bill.bill_date
     : p.other.bill_date;
+}
+
+interface PairIds {
+  a_id: string;
+  b_id: string;
+}
+
+/** The smaller id first, as Postgres compares them. */
+function idsOf({ bankBillId, otherId }: BankPair): PairIds {
+  return bankBillId < otherId
+    ? { a_id: bankBillId, b_id: otherId }
+    : { a_id: otherId, b_id: bankBillId };
+}
+
+function keyOf({ a_id, b_id }: PairIds): string {
+  return `${a_id}|${b_id}`;
 }

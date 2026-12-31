@@ -1,8 +1,12 @@
+import { BillSource } from '../../types/bill-source.enum';
 import { Currency } from '../../types/currency.enum';
 import {
+  mergeCandidates,
   rankCandidates,
   type CandidateRow,
   type DuplicateProbe,
+  type MatchReason,
+  type RankedCandidate,
 } from './bill-duplicates';
 
 const probe: DuplicateProbe = {
@@ -22,6 +26,7 @@ const row = (over: Partial<CandidateRow> = {}): CandidateRow => ({
   id: `row-${++seq}`,
   created_at: '2026-10-03T10:00:00.000000',
   created_by_name: 'Ana',
+  source: BillSource.PHOTO,
   ...over,
 });
 
@@ -165,5 +170,95 @@ describe('rankCandidates', () => {
     expect(
       rankCandidates(probe, rows, { dateToleranceDays: 0, limit: 2 }),
     ).toHaveLength(2);
+  });
+});
+
+describe('the reasons of rankCandidates', () => {
+  const reasonsOf = (
+    p: DuplicateProbe,
+    r: CandidateRow,
+  ): MatchReason[] | undefined => rankCandidates(p, [r], opts)[0]?.reasons;
+
+  it.each<[string, Partial<DuplicateProbe>, Partial<CandidateRow>, string]>([
+    ['the same name', {}, { market_name: 'LINELLA ' }, 'same_market'],
+    [
+      'the same shop',
+      { market_id: 'm1' },
+      { market_id: 'm1', market_name: 'Renamed' },
+      'same_market',
+    ],
+    ['another name', {}, { market_name: 'Kaufland' }, 'other_market'],
+    ['no name', {}, { market_name: null }, 'unknown_market'],
+    ['no name read', { market_name: ' ' }, {}, 'unknown_market'],
+  ])('names the sum and the shop: %s', (_name, p, r, market) => {
+    expect(reasonsOf({ ...probe, ...p }, row(r))).toEqual([
+      'same_amount',
+      market,
+    ]);
+  });
+
+  it.each([
+    ['sum', { amount: 55 }],
+    ['currency', { currency: Currency.EUR }],
+  ])('names only the shop of one receipt with another %s', (_name, over) => {
+    const receipt = {
+      fiscal_register_id: 'J4030',
+      fiscal_receipt_number: '0042',
+    };
+    expect(
+      reasonsOf({ ...probe, ...receipt }, row({ ...receipt, ...over })),
+    ).toEqual(['same_market']);
+  });
+});
+
+describe('mergeCandidates', () => {
+  const ranked = (over: Partial<RankedCandidate> = {}): RankedCandidate => ({
+    row: row(),
+    match: 'weak',
+    reasons: ['same_amount', 'other_market'],
+    distance: 0,
+    ...over,
+  });
+
+  it('lists a bill once, with the better match and the reasons of the bank', () => {
+    const both = row();
+    const only = ranked();
+    const bank = ranked({
+      row: both,
+      match: 'strong',
+      reasons: ['same_amount', 'same_market'],
+    });
+    expect(mergeCandidates([ranked({ row: both }), only], [bank], 5)).toEqual([
+      bank,
+      only,
+    ]);
+    expect(
+      mergeCandidates(
+        [ranked({ row: both, match: 'fiscal' })],
+        [{ ...bank, match: 'weak' }],
+        5,
+      ),
+    ).toEqual([{ ...bank, match: 'fiscal' }]);
+  });
+
+  it('puts a sure bank expense a day away before a doubt of the day', () => {
+    const doubt = ranked();
+    const sure = ranked({ match: 'strong', distance: 1 });
+    expect(mergeCandidates([doubt], [sure], 5)).toEqual([sure, doubt]);
+  });
+
+  it('puts the nearest day, then the newest bill first', () => {
+    const far = ranked({ distance: 2 });
+    const old = ranked({ distance: 1, row: row({ created_at: '2026-10-01' }) });
+    const fresh = ranked({
+      distance: 1,
+      row: row({ created_at: '2026-10-02' }),
+    });
+    expect(mergeCandidates([far, old], [fresh], 5)).toEqual([fresh, old, far]);
+  });
+
+  it('cuts after merging', () => {
+    const sure = ranked({ match: 'strong' });
+    expect(mergeCandidates([ranked(), ranked()], [sure], 1)).toEqual([sure]);
   });
 });

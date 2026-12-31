@@ -1,5 +1,11 @@
 import type { EntityManager } from '@mikro-orm/core';
 
+/** SQL: the user has not said that `a` and `b` are two purchases. */
+export const isNotDismissed = (a: string, b: string): string => `not exists (
+            select 1 from bill_duplicate_dismissals d
+             where d.bill_id = least(${a}, ${b})
+               and d.other_bill_id = greatest(${a}, ${b}))`;
+
 /**
  * Keeps the bills of each pair apart: they stop being suggested as
  * duplicates. In the transaction of `em`, when it has one. Idempotent.

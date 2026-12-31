@@ -37,6 +37,27 @@ describe('ConfirmBillDto', () => {
     expect(await errorProps(body)).toContain('bill_date');
   });
 
+  it.each([[randomUUID()], [null], [undefined]])(
+    'accepts replaces_bill_id %s',
+    async (replaces_bill_id) => {
+      expect(await errorProps({ ...valid, replaces_bill_id })).toEqual([]);
+    },
+  );
+
+  it('refuses a replaces_bill_id that is not a uuid', async () => {
+    const errors = await validate(
+      plainToInstance(ConfirmBillDto, { ...valid, replaces_bill_id: 'x' }),
+    );
+    expect(
+      errors.map(({ property, constraints }) => ({ property, constraints })),
+    ).toEqual([
+      {
+        property: 'replaces_bill_id',
+        constraints: { isUuid: expect.any(String) as string },
+      },
+    ]);
+  });
+
   describe('items', () => {
     async function itemErrors(item: object) {
       const errors = await validate(

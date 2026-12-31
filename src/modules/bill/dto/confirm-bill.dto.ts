@@ -165,6 +165,17 @@ export class ConfirmBillDto {
   @IsOptional()
   duplicate_of_id?: string;
 
+  @ApiPropertyOptional({
+    type: String,
+    format: 'uuid',
+    nullable: true,
+    description:
+      'The confirmed bank expense that is the same purchase: it becomes a duplicate of this bill, and no other expense is replaced. Not with duplicate_of_id',
+  })
+  @IsUUID()
+  @IsOptional()
+  replaces_bill_id?: string | null;
+
   @ApiProperty({
     type: [ConfirmBillItemDto],
     minItems: 1,

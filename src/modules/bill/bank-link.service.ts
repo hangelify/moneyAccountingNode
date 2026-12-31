@@ -11,25 +11,8 @@ import {
 import { DATE_SLACK_DAYS } from './bank-bill-match';
 import { dismissPairs } from './bill-dismissals';
 import { BillDuplicatesService } from './bill-duplicates.service';
-
-const IS_CONFIRMED = `b.status = 'confirmed' and b.deleted_at is null`;
-
-/**
- * A bill `b` that may get a bank operation: a live confirmed one with no
- * operation on it or on a live duplicate of it, whichever household's
- * statement that came with.
- */
-const IS_FREE = `${IS_CONFIRMED}
-   and not exists (
-     select 1 from bank_transactions t
-     where  t.bill_id = b.id and t.status in ('created', 'linked')
-   )
-   and not exists (
-     select 1 from bills d
-     join   bank_transactions t on t.bill_id = d.id
-     where  d.duplicate_of_id = b.id and d.deleted_at is null
-       and  t.status in ('created', 'linked')
-   )`;
+import { runSql } from './candidate-rows';
+import { IS_CONFIRMED, IS_FREE } from './free-bills';
 
 /** A bill `b` the charges may match; needs the parameters of `daysOf`. */
 const IS_LIKELY = `b.source in ('photo', 'manual') and b.bill_date between ?::date - ${String(DATE_SLACK_DAYS)}
@@ -71,7 +54,7 @@ export class BankLinkService {
     billIds: string[],
   ): Promise<CandidateBill[]> {
     if (charges.length === 0 && billIds.length === 0) return [];
-    const locked = await run<{ id: string }>(
+    const locked = await runSql<{ id: string }>(
       em,
       `select b.id from bills b
        where  b.household_id = ? and ${IS_CONFIRMED}
@@ -91,7 +74,7 @@ export class BankLinkService {
   async touch(em: EntityManager, billIds: string[]): Promise<void> {
     if (billIds.length === 0) return;
     // Not now(): the transaction may have waited for an edit of the bill.
-    await run(
+    await runSql(
       em,
       'update bills set updated_at = clock_timestamp() where id = any(?::uuid[])',
       [uuids(billIds)],
@@ -105,7 +88,7 @@ export class BankLinkService {
     billIds: string[],
   ): Promise<Map<string, boolean>> {
     if (billIds.length === 0) return new Map();
-    const rows = await run<{ id: string; live: boolean }>(
+    const rows = await runSql<{ id: string; live: boolean }>(
       em,
       `select id, deleted_at is null as live from bills
        where  household_id = ? and id = any(?::uuid[])`,
@@ -148,7 +131,7 @@ export class BankLinkService {
     condition: string,
     params: unknown[],
   ): Promise<CandidateBill[]> {
-    const rows = await run<RawBill>(
+    const rows = await runSql<RawBill>(
       em,
       `select b.id, b.amount::text as amount, b.currency::text as currency,
               b.bill_date::text as bill_date, b.market_id,
@@ -174,15 +157,4 @@ function daysOf(charges: ChargeToMatch[]): [string, string] | undefined {
     }
   }
   return days;
-}
-
-/** In the transaction of `em`, when it has one. */
-async function run<T>(
-  em: EntityManager,
-  query: string,
-  params: unknown[],
-): Promise<T[]> {
-  return (await em
-    .getConnection()
-    .execute(query, params, 'all', em.getTransactionContext())) as T[];
 }

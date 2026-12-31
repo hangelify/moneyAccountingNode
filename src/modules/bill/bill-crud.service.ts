@@ -26,6 +26,8 @@ import { User } from '../../entities/user.entity';
 import { Household } from '../../entities/household.entity';
 import { AiRequest } from '../../entities/ai-request.entity';
 import { isCalendarDate, todayIsoDate } from '../../common/utils/calendar-date';
+import { withRetries } from '../../common/utils/deadlock';
+import { lockHousehold } from '../../common/utils/lock-household';
 import { MarketCategorySource } from '../../types/market-category-source.enum';
 import { MarketNameSource } from '../../types/market-name-source.enum';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
@@ -175,6 +177,20 @@ function toDraftItem(it: ParsedBillItemResponseDto) {
     category_confidence:
       confidence !== undefined && confidence >= 0 ? confidence : undefined,
   };
+}
+
+/** What the user confirmed instead of what was read off the photo. */
+function applyOverrides(bill: Bill, dto: ConfirmBillDto): void {
+  bill.bill_date = dto.bill_date;
+  bill.bill_date_inferred = false;
+  bill.amount = dto.total_amount;
+  if (dto.currency !== undefined) bill.currency = dto.currency;
+  if (dto.description !== undefined) bill.description = dto.description;
+  if (dto.fiscal_register_id !== undefined)
+    bill.fiscal_register_id = dto.fiscal_register_id;
+  if (dto.fiscal_receipt_number !== undefined)
+    bill.fiscal_receipt_number = dto.fiscal_receipt_number;
+  if (dto.purchase_time !== undefined) bill.purchase_time = dto.purchase_time;
 }
 
 @Injectable()
@@ -939,9 +955,48 @@ export class BillCrudService {
   ): Promise<BillDetailResponseDto> {
     // Validate before touching the draft: a rejected confirm keeps its items.
     this.checkLineIds(dto.items);
-    const found = await this.findLineCategories(householdId, dto.items);
+    if (dto.duplicate_of_id && dto.replaces_bill_id) {
+      throw new BadRequestException(
+        'Send either duplicate_of_id or replaces_bill_id, not both',
+      );
+    }
+    const confirmed = await withRetries(() =>
+      this.confirmOnce(id, householdId, userId, dto),
+    );
+    await this.warmRate(householdId, confirmed.bill);
+    return {
+      ...confirmed.dto,
+      ...(await this.conversion.forBills(householdId, [id])).get(id),
+      ...(await this.duplicateInfo(householdId, confirmed.bill)),
+      bank_transaction: await this.bankTransactionOf(householdId, id, userId),
+    };
+  }
 
-    const confirmed = await this.em.transactional(async (em) => {
+  /**
+   * One attempt to confirm, with an entity manager of its own: nothing of an
+   * attempt that ended in a deadlock gets into the next one. Locks the
+   * household first, so confirming a bank statement and other photos wait.
+   */
+  private async confirmOnce(
+    id: string,
+    householdId: string,
+    userId: string,
+    dto: ConfirmBillDto,
+  ): Promise<{ bill: Bill; dto: BillDetailResponseDto }> {
+    const own = this.em.fork();
+    const found = await this.findLineCategories(householdId, dto.items, own);
+
+    return own.transactional(async (em) => {
+      await lockHousehold(em, householdId);
+      const named = dto.duplicate_of_id ?? dto.replaces_bill_id;
+      const locked = await this.duplicates.lockForConfirm(
+        em,
+        householdId,
+        named ? [id, named] : [id],
+        named
+          ? undefined
+          : { amount: dto.total_amount, bill_date: dto.bill_date },
+      );
       // Not filtered by status: a concurrent confirm waits on the row lock,
       // then sees CONFIRMED here and gets 409 instead of writing its items.
       const bill = await em.findOne(
@@ -963,19 +1018,7 @@ export class BillCrudService {
 
       await this.setMarket(em, householdId, bill, dto);
 
-      // Apply overrides
-      bill.bill_date = dto.bill_date;
-      bill.bill_date_inferred = false;
-      bill.amount = dto.total_amount;
-      if (dto.currency !== undefined) bill.currency = dto.currency;
-      if (dto.description !== undefined) bill.description = dto.description;
-      if (dto.fiscal_register_id !== undefined)
-        bill.fiscal_register_id = dto.fiscal_register_id;
-      if (dto.fiscal_receipt_number !== undefined)
-        bill.fiscal_receipt_number = dto.fiscal_receipt_number;
-      if (dto.purchase_time !== undefined)
-        bill.purchase_time = dto.purchase_time;
-
+      applyOverrides(bill, dto);
       const bscEntities = await this.applyItems(em, bill, dto.items, found);
 
       if (dto.duplicate_of_id) {
@@ -987,19 +1030,35 @@ export class BillCrudService {
         );
       } else {
         bill.status = BillStatus.CONFIRMED;
+        // An original must be confirmed in the database too.
+        await em.flush();
+        await this.replaceBankBill(em, bill, dto, locked);
       }
       await em.flush();
       // A kept draft line's manual group is a bare reference.
       await em.populate(bscEntities, [...LINE_REFS]);
       return { bill, dto: this.toDetailDto(bill, bscEntities) };
     });
-    await this.warmRate(householdId, confirmed.bill);
-    return {
-      ...confirmed.dto,
-      ...(await this.conversion.forBills(householdId, [id])).get(id),
-      ...(await this.duplicateInfo(householdId, confirmed.bill)),
-      bank_transaction: await this.bankTransactionOf(householdId, id, userId),
-    };
+  }
+
+  /** The bank expense the user named, else the sure one of a photo. */
+  private async replaceBankBill(
+    em: EntityManager,
+    bill: Bill,
+    { replaces_bill_id }: ConfirmBillDto,
+    locked: ReadonlySet<string>,
+  ): Promise<void> {
+    const householdId = bill.household.id;
+    if (replaces_bill_id) {
+      await this.duplicates.replaceBankBill(
+        em,
+        bill,
+        replaces_bill_id,
+        householdId,
+      );
+    } else if (bill.source === BillSource.PHOTO) {
+      await this.duplicates.replaceSureBankBill(em, bill, householdId, locked);
+    }
   }
 
   /** The statement row behind a bill of the household; runs after the write. */
@@ -1017,14 +1076,18 @@ export class BillCrudService {
   }
 
   /**
-   * Candidates for a bill that is already saved, or its original when it was
-   * marked as a duplicate. Runs after the write has committed.
+   * Candidates for a bill that is already saved and the bank expense it
+   * replaced, or its original when it was marked as a duplicate. Runs after
+   * the write has committed.
    */
   private async duplicateInfo(
     householdId: string,
     bill: Bill,
   ): Promise<
-    Pick<BillDetailResponseDto, 'possible_duplicates' | 'duplicate_of'>
+    Pick<
+      BillDetailResponseDto,
+      'possible_duplicates' | 'duplicate_of' | 'replaced_bill'
+    >
   > {
     if (bill.status === BillStatus.DUPLICATE && bill.duplicate_of) {
       return {
@@ -1033,6 +1096,7 @@ export class BillCrudService {
           householdId,
           bill.duplicate_of.id,
         ),
+        replaced_bill: null,
       };
     }
     return {
@@ -1041,6 +1105,7 @@ export class BillCrudService {
         bill,
       ),
       duplicate_of: null,
+      replaced_bill: await this.duplicates.replacedBy(householdId, bill),
     };
   }
 
@@ -1075,6 +1140,7 @@ export class BillCrudService {
   private async findSubCategories(
     householdId: string,
     items: { sub_category_id?: string | null }[],
+    em: EntityManager,
   ): Promise<Map<string, SubCategory>> {
     const ids = new Set<string>();
     for (const { sub_category_id } of items) {
@@ -1082,7 +1148,7 @@ export class BillCrudService {
     }
     if (!ids.size) return new Map();
 
-    const found = await this.subCategoryRepository.find(
+    const found = await em.getRepository(SubCategory).find(
       {
         id: { $in: [...ids] },
         deleted_at: null,
@@ -1108,6 +1174,7 @@ export class BillCrudService {
   private async findCategories(
     householdId: string,
     items: { category_id?: string }[],
+    em: EntityManager,
   ): Promise<Map<string, Category>> {
     const ids = new Set<string>();
     for (const { category_id } of items) {
@@ -1115,7 +1182,7 @@ export class BillCrudService {
     }
     if (!ids.size) return new Map();
 
-    const found = await this.em.find(
+    const found = await em.find(
       Category,
       {
         id: { $in: [...ids] },
@@ -1138,14 +1205,16 @@ export class BillCrudService {
   /**
    * The sub-categories and categories the items name. Throws 400 on an
    * unknown id, or on an item whose sub-category is not of its category.
+   * `em` keeps them, so the lines must be written with it.
    */
   private async findLineCategories(
     householdId: string,
     items: { sub_category_id?: string | null; category_id?: string }[],
+    em: EntityManager = this.em,
   ): Promise<LineCategories> {
     const found: LineCategories = {
-      subCats: await this.findSubCategories(householdId, items),
-      categories: await this.findCategories(householdId, items),
+      subCats: await this.findSubCategories(householdId, items, em),
+      categories: await this.findCategories(householdId, items, em),
     };
     for (const item of items) {
       const { subCat, category } = lineCategoryOf(item, found);

@@ -59,11 +59,19 @@ interface Setup {
   before?: Record<string, BankTransactionStatus>;
   spent?: string[];
   bills?: CandidateBill[];
+  /** The household's bills to refuse; false for a deleted one. */
+  refusable?: Record<string, boolean>;
 }
 
 const plan = (
   decisions: ImportDecisionDto[],
-  { rows = ROWS, before = {}, spent = [], bills = [] }: Setup = {},
+  {
+    rows = ROWS,
+    before = {},
+    spent = [],
+    bills = [],
+    refusable = {},
+  }: Setup = {},
 ): ConfirmPlan =>
   planConfirm({
     rows,
@@ -72,6 +80,7 @@ const plan = (
     decisions,
     charges: chargesOf(rows, new Map()),
     bills,
+    refusable: new Map(Object.entries(refusable)),
   });
 
 const errorsOf = (
@@ -450,7 +459,7 @@ describe('planConfirm', () => {
     ): Record<string, unknown> => {
       const { links, expenses, errors } = plan(decisions, setup);
       return {
-        links: links.map(({ row: { id }, billId }) => [id, billId]),
+        links: links.map((made) => [made.row.id, made.bill.id]),
         created: expenses.map(({ row: { id } }) => id),
         errors: errors.map(({ index, field }) => [index, field]),
       };
@@ -458,7 +467,7 @@ describe('planConfirm', () => {
 
     it('links a sure row by default', () => {
       const { links, expenses } = plan([], { rows: [P], bills: [B] });
-      expect(links).toEqual([{ row: P, billId: 'B', index: null }]);
+      expect(links).toEqual([{ row: P, bill: B, index: null }]);
       expect(expenses).toEqual([]);
     });
 
@@ -479,7 +488,7 @@ describe('planConfirm', () => {
       });
       expect(
         plan([skipP, link('Q', 'B')], { rows: [P, Q], bills: [other] }).links,
-      ).toEqual([{ row: Q, billId: 'B', index: 1 }]);
+      ).toEqual([{ row: Q, bill: other, index: 1 }]);
     });
 
     it('gives a bill to its explicit link first', () => {
@@ -578,6 +587,41 @@ describe('planConfirm', () => {
       expect(errorsOf([decide('P', LINK, noBill)], TWO)).toEqual([
         [0, 'bill_id'],
       ]);
+    });
+
+    describe('a refused bill', () => {
+      const refuse = (
+        id: string,
+        action: ImportAction,
+        refused_bill_id = 'B',
+      ): ImportDecisionDto => decide(id, action, { refused_bill_id });
+      const setup = { ...TWO, refusable: { B: true, deleted: false } };
+
+      it('goes with its expense', () => {
+        const { expenses, errors } = plan([refuse('P', CREATE)], setup);
+        expect(errors).toEqual([]);
+        expect(expenses).toMatchObject([{ row: P, refusedBillId: 'B' }]);
+      });
+
+      it('is forgotten when it is deleted', () => {
+        const { expenses, errors } = plan(
+          [refuse('P', CREATE, 'deleted')],
+          setup,
+        );
+        expect(errors).toEqual([]);
+        expect(expenses[0]?.refusedBillId).toBeUndefined();
+      });
+
+      it.each([
+        ['with skip', refuse('P', SKIP)],
+        ['with restore', refuse('D', RESTORE)],
+        ['with link', link('P', 'B', { refused_bill_id: 'B' })],
+        ['of another household', refuse('P', CREATE, 'theirs')],
+      ])('is refused %s', (_name, decision) => {
+        expect(errorsOf([decision], { ...setup, rows: [P, D] })).toEqual([
+          [0, 'refused_bill_id'],
+        ]);
+      });
     });
   });
 });

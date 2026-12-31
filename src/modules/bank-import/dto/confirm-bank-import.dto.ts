@@ -58,6 +58,15 @@ export class ImportDecisionDto {
   @ApiPropertyOptional({
     format: 'uuid',
     description:
+      'With create only: the bill of the household this expense is not, as candidate_bill. The two are not suggested as duplicates any more',
+  })
+  @IsUUID()
+  @IsOptional()
+  refused_bill_id?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
       "The bill's category; without one the category the shop remembers, else the one suggested in the preview. Not with split, no_category or skip",
   })
   @IsUUID()

@@ -8,6 +8,7 @@ import {
   type ChargeToMatch,
 } from './bank-bill-assign';
 import { DATE_SLACK_DAYS } from './bank-bill-match';
+import { dismissPairs } from './bill-dismissals';
 
 const IS_CONFIRMED = `b.status = 'confirmed' and b.deleted_at is null`;
 
@@ -91,6 +92,31 @@ export class BankLinkService {
       'update bills set updated_at = clock_timestamp() where id = any(?::uuid[])',
       [uuids(billIds)],
     );
+  }
+
+  /** Which of these are bills of the household, by id; true for a live one. */
+  async ofHousehold(
+    em: EntityManager,
+    householdId: string,
+    billIds: string[],
+  ): Promise<Map<string, boolean>> {
+    if (billIds.length === 0) return new Map();
+    const rows = await run<{ id: string; live: boolean }>(
+      em,
+      `select id, deleted_at is null as live from bills
+       where  household_id = ? and id = any(?::uuid[])`,
+      [householdId, uuids(billIds)],
+    );
+    return new Map(rows.map(({ id, live }) => [id, live]));
+  }
+
+  /** The bills of each pair are not suggested as duplicates any more. */
+  refuse(
+    em: EntityManager,
+    by: { householdId: string; userId: string },
+    pairs: [string, string][],
+  ): Promise<void> {
+    return dismissPairs(em, by, pairs);
   }
 
   private async readFree(

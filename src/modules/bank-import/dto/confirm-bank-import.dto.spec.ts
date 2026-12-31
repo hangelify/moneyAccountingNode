@@ -84,6 +84,7 @@ describe('ConfirmBankImportDto', () => {
     ['a bad sub-category', { sub_category_id: 1 }, 'sub_category_id.isUuid'],
     ['a bad group', { group_id: '' }, 'group_id.isUuid'],
     ['an unknown action', { action: 'merge' }, 'action.isEnum'],
+    ['a bad refused bill', { refused_bill_id: 'x' }, 'refused_bill_id.isUuid'],
     ['a bad bill', { action: 'link', bill_id: 'x' }, 'bill_id.isUuid'],
     ['no action', { action: undefined }, 'action.isEnum'],
     ['1 part', { split: splitOf(1) }, 'split.arrayMinSize'],
@@ -144,6 +145,7 @@ describe('ConfirmBankImportDto', () => {
         split: null,
         name: null,
         bill_id: null,
+        refused_bill_id: null,
         remember_category: null,
       }),
     ).toEqual([]);

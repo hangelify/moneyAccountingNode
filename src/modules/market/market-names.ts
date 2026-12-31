@@ -277,3 +277,34 @@ export async function recordNames(
     [args.source, JSON.stringify(names), args.householdId],
   );
 }
+
+/**
+ * Gives these markets the recorded names of the same text or key, whichever
+ * market has them; needs `lockMarketNames`. A name nobody recorded is left to
+ * `recordNames`. Names of one key must go to one market.
+ */
+export async function moveRecordedNames(
+  tx: EntityManager,
+  householdId: string,
+  links: NameLink[],
+): Promise<void> {
+  if (links.length === 0) return;
+  await execRows(
+    tx,
+    `update market_names n
+     set    market_id = v.market_id, key = v.key
+     from   jsonb_to_recordset(?::jsonb)
+              as v(market_id uuid, name text, key text)
+     where  n.household_id = ?
+       and  (n.key = v.key or lower(n.name) = lower(v.name))`,
+    [
+      JSON.stringify(
+        links.map(({ marketId, name }) => ({
+          market_id: marketId,
+          ...toStoredName(name),
+        })),
+      ),
+      householdId,
+    ],
+  );
+}

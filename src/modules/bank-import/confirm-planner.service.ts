@@ -70,15 +70,25 @@ export class ConfirmPlanner {
       tx,
     );
     const charges = chargesOf(rows, shops);
-    const bills = await this.links.lockFree(
-      tx,
-      householdId,
-      charges,
-      decisions.flatMap(({ action, bill_id }) =>
-        action === ImportAction.LINK && bill_id != null ? [bill_id] : [],
-      ),
+    const linked = decisions.flatMap(({ bill_id }) => bill_id ?? []);
+    const refused = decisions.flatMap(
+      ({ refused_bill_id }) => refused_bill_id ?? [],
     );
-    return planConfirm({ rows, before, spent, decisions, charges, bills });
+    // The refused ones too: a delete or a move of them waits.
+    const bills = await this.links.lockFree(tx, householdId, charges, [
+      ...linked,
+      ...refused,
+    ]);
+    const refusable = await this.links.ofHousehold(tx, householdId, refused);
+    return planConfirm({
+      rows,
+      before,
+      spent,
+      decisions,
+      charges,
+      bills,
+      refusable,
+    });
   }
 }
 

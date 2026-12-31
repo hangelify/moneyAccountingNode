@@ -268,6 +268,10 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     jest.restoreAllMocks();
     for (const id of [householdId, otherId]) {
       await sql('delete from bank_imports where household_id = ?', [id]);
+      await sql(
+        'delete from bill_duplicate_dismissals where household_id = ?',
+        [id],
+      );
       await sql('delete from bills where household_id = ?', [id]);
       await sql('delete from markets where household_id = ?', [id]);
       await sql('delete from households where id = ?', [id]);
@@ -806,14 +810,14 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     return defined(found)['revision'] as number;
   };
 
-  describe('links (HAN-288)', () => {
-    const link = (
-      june: Statement,
-      index: number,
-      bill_id: string,
-      over: Partial<ImportDecisionDto> = {},
-    ): ImportDecisionDto => decide(june, index, LINK, { bill_id, ...over });
+  const link = (
+    june: Statement,
+    index: number,
+    bill_id: string,
+    over: Partial<ImportDecisionDto> = {},
+  ): ImportDecisionDto => decide(june, index, LINK, { bill_id, ...over });
 
+  describe('links (HAN-288)', () => {
     const [bill, lines, shops] = [
       `select to_jsonb(b) - 'updated_at' as v from bills b where id = ?`,
       'select * from bill_sub_categories where bill_id = ?',
@@ -1013,6 +1017,157 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       expect(
         (await confirm(july, [link(july, 0, receipt)])).counts,
       ).toMatchObject({ already_imported: 1, linked: 0 });
+    });
+  });
+
+  /** The bills of a statement's rows with the market of each. */
+  const marketsOf = ({ id }: Statement): Promise<Row[]> =>
+    sql(
+      `select t.status, m.name from bank_transactions t
+       left join bills b on b.id = t.bill_id
+       left join markets m on m.id = b.market_id
+       where t.import_id = ? order by t.row_index`,
+      [id],
+    );
+
+  describe('refused bills (HAN-288)', () => {
+    const dismissals = (): Promise<Row[]> =>
+      sql(
+        `select bill_id, other_bill_id, dismissed_by_user_id
+         from bill_duplicate_dismissals where household_id = ?`,
+        [householdId],
+      );
+
+    it('remembers a refused bill', async () => {
+      const receipt = await addBill();
+      const june = await statement([PURCHASE, OTHER_PURCHASE]);
+      await confirm(june, [
+        decide(june, 0, CREATE, { refused_bill_id: receipt }),
+        decide(june, 1, CREATE),
+      ]);
+      const [row] = await rowsOf(june);
+      const [bill_id, other_bill_id] = [
+        receipt,
+        defined(row)['bill_id'] as string,
+      ].toSorted((a, b) => (a < b ? -1 : 1));
+      expect(await dismissals()).toEqual([
+        { bill_id, other_bill_id, dismissed_by_user_id: userId },
+      ]);
+    });
+
+    it('ignores a refused bill deleted meanwhile', async () => {
+      const refused_bill_id = await addBill({
+        deleted_at: '2026-06-07T10:00:00Z',
+      });
+      const june = await statement([PURCHASE]);
+      await confirm(june, [decide(june, 0, CREATE, { refused_bill_id })]);
+      expect(await rowsOf(june)).toMatchObject([{ status: 'created' }]);
+      expect(await dismissals()).toEqual([]);
+    });
+
+    it('refuses a foreign bill to refuse', async () => {
+      const refused_bill_id = await addBill({ household_id: otherId });
+      const june = await statement([PURCHASE]);
+      const before = await everything();
+      expect(
+        await refusalOf(
+          confirm(june, [decide(june, 0, CREATE, { refused_bill_id })]),
+        ),
+      ).toMatchObject({
+        statusCode: 400,
+        errors: [{ index: 0, field: 'refused_bill_id' }],
+      });
+      expect(await everything()).toEqual(before);
+    });
+  });
+
+  describe('the shop of a linked bill (HAN-288)', () => {
+    const NEA = { amount: '-20.00', raw_merchant: 'NEA ODOS AE' };
+    const NEA_AGAIN = { ...NEA, amount: '-21.00' };
+    const NEA_JULY = { ...NEA, amount: '-22.00', raw_merchant: 'NEA ODOS 7' };
+    let casa = '';
+    let receipt = '';
+
+    const addMarket = (name: string): Promise<string> =>
+      insert('markets', { household_id: householdId, name });
+
+    const names = (): Promise<Row[]> =>
+      sql(
+        `select m.name as market, n.name from market_names n
+         join markets m on m.id = n.market_id
+         where n.household_id = ? order by n.name`,
+        [householdId],
+      );
+
+    beforeEach(async () => {
+      casa = await addMarket('Casa');
+      receipt = await addBill({ market_id: casa, amount: '20.00' });
+    });
+
+    it('remembers the shop of an explicit link', async () => {
+      const june = await statement([NEA, NEA_AGAIN]);
+      await confirm(june, [link(june, 0, receipt)]);
+      expect(await marketsOf(june)).toEqual([
+        { status: 'linked', name: 'Casa' },
+        { status: 'created', name: 'Casa' },
+      ]);
+      expect(await rules()).toHaveLength(1);
+
+      const july = await statement([NEA_JULY]);
+      await confirm(july);
+      expect(await marketsOf(july)).toEqual([
+        { status: 'created', name: 'Casa' },
+      ]);
+    });
+
+    it('remembers nothing for a link by default', async () => {
+      const lockNames = jest.spyOn(markets, 'lockNames');
+      const june = await statement([{ ...NEA, raw_merchant: 'CASA 5' }]);
+      await confirm(june);
+      expect(await rowsOf(june)).toMatchObject([
+        { status: 'linked', bill_id: receipt },
+      ]);
+      expect(await names()).toEqual([]);
+      expect(lockNames).not.toHaveBeenCalled();
+    });
+
+    it('moves a name for the next statements', async () => {
+      const old = await addMarket('Old');
+      await insert('market_names', {
+        household_id: householdId,
+        market_id: old,
+        name: 'NEA ODOS AE',
+        key: 'nea odos',
+        source: 'bank',
+      });
+      const older = await addBill({ market_id: old, amount: '1.00' });
+      const june = await statement([NEA, NEA_AGAIN]);
+
+      await confirm(june, [link(june, 0, receipt)]);
+
+      expect(await marketsOf(june)).toEqual([
+        { status: 'linked', name: 'Casa' },
+        { status: 'created', name: 'Old' },
+      ]);
+      expect(
+        await sql('select market_id from bills where id = ?', [older]),
+      ).toEqual([{ market_id: old }]);
+      const july = await statement([NEA_JULY]);
+      await confirm(july);
+      expect(await marketsOf(july)).toEqual([
+        { status: 'created', name: 'Casa' },
+      ]);
+    });
+
+    it('lets a shops entry win', async () => {
+      const metro = await addMarket('Metro');
+      const june = await statement([NEA, NEA_AGAIN]);
+      await confirm(
+        june,
+        [link(june, 0, receipt)],
+        [{ transaction_id: defined(june.rows[1]), market_id: metro }],
+      );
+      expect(await names()).toEqual([{ market: 'Metro', name: 'NEA ODOS AE' }]);
     });
   });
 

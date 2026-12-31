@@ -9,6 +9,7 @@ import { EntityManager, LockMode } from '@mikro-orm/core';
 import { Bill } from '../../entities/bill.entity';
 import { BillStatus } from '../../types/bill-status.enum';
 import type { Currency } from '../../types/currency.enum';
+import { dismissPairs } from './bill-dismissals';
 import {
   rankCandidates,
   type CandidateRow,
@@ -257,13 +258,7 @@ export class BillDuplicatesService {
         throw new NotFoundException(`Bill with ID ${billId} not found`);
       }
     }
-    await conn.execute(
-      `INSERT INTO bill_duplicate_dismissals
-              (household_id, bill_id, other_bill_id, dismissed_by_user_id)
-       VALUES (?, least(?::uuid, ?::uuid), greatest(?::uuid, ?::uuid), ?)
-       ON CONFLICT DO NOTHING`,
-      [householdId, id, otherBillId, id, otherBillId, userId],
-    );
+    await dismissPairs(this.em, { householdId, userId }, [[id, otherBillId]]);
   }
 
   /** The bill a duplicate was marked as a copy of, without a match rating. */

@@ -162,6 +162,14 @@ export class MarketService {
     });
   }
 
+  /** The live category each live market remembers, by the market's id. */
+  categoriesOf(
+    em: EntityManager,
+    householdId: string,
+  ): Promise<Map<string, MarketCategory>> {
+    return marketCategories(em, householdId);
+  }
+
   /**
    * Makes the bank's names, with all names of their keys, lead to these
    * markets, also from another live one (HAN-288); needs `lockNames` and live

@@ -1211,12 +1211,31 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       },
     );
 
-    it('leaves the rule of the user alone', async () => {
-      const casa = await addShop('Casa', home);
-      const bank = await replaceIn(casa);
-      expect(await linesOf(bank)).toMatchObject([{ category_id: food }]);
+    it.each([
+      ['user', 'leads nowhere'],
+      ['ai', 'leads nowhere'],
+      ['user', 'leads to a shop without a category'],
+      ['ai', 'leads to a shop without a category'],
+    ])(
+      'leaves the %s rule of the shop alone when the name %s',
+      async (source, state) => {
+        const casa = await addShop('Casa', home, source);
+        if (state !== 'leads nowhere') await addShop('Linella');
+        const before = await rules();
+        const bank = await replaceIn(casa);
+        expect(await linesOf(bank)).toMatchObject([{ category_id: food }]);
+        expect(await rules()).toEqual(before);
+      },
+    );
+
+    it('replaces a rule whose category is deleted', async () => {
+      const casa = await addShop('Casa', home, 'ai');
+      await sql('update categories set deleted_at = now() where id = ?', [
+        home,
+      ]);
+      await replaceIn(casa);
       expect(await rules()).toEqual([
-        { name: 'Casa', category_id: home, category_source: 'user' },
+        { name: 'Casa', category_id: food, category_source: 'ai' },
       ]);
     });
 

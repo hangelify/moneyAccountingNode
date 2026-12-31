@@ -73,6 +73,7 @@ function targetOf(
   const rule = liveTarget(remembered?.category, live);
   if (rule) return { target: rule };
   const suggestion = liveTarget(expense.suggested, live);
+  if (suggestion && shop?.has_category) return { target: suggestion };
   return suggestion
     ? { target: suggestion, source: MarketCategorySource.AI }
     : { target: {} };

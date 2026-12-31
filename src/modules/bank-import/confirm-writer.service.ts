@@ -67,10 +67,15 @@ export class ConfirmWriter {
     if (names.record.length > 0) {
       await this.markets.linkNames(tx, householdId, names.record);
     }
+    const categories = plan.expenses.some(
+      ({ replacedBillId }) => replacedBillId,
+    )
+      ? await this.markets.categoriesOf(tx, householdId)
+      : new Map<string, unknown>();
     const bills = await this.bills.create(
       tx,
       { householdId, userId, refused: plan.refused },
-      withReplacedShops(plan, names),
+      withReplacedShops(plan, names, categories),
       checked,
     );
     await this.writeRows(tx, args, plan, bills);
@@ -178,6 +183,8 @@ export class ConfirmWriter {
 function withReplacedShops(
   { expenses, links }: ConfirmPlan,
   { known, live }: PlannedNames,
+  /** Of the markets that have one, by id. */
+  categories: Map<string, unknown>,
 ): BankExpense[] {
   const markets = new Map(
     links.map(({ row, bill }) => [row.id, bill.market_id] as const),
@@ -186,6 +193,7 @@ function withReplacedShops(
     const market_id = markets.get(row.id);
     if (!replacedBillId || !market_id || !live.has(market_id)) return expense;
     const category = known.get(row.raw_merchant)?.category;
-    return { ...expense, shop: { market_id, category } };
+    const has_category = categories.has(market_id);
+    return { ...expense, shop: { market_id, category, has_category } };
   });
 }

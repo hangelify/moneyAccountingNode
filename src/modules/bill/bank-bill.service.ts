@@ -65,6 +65,8 @@ interface ReplacedShop {
   market_id: string;
   /** What the shop of `merchant` remembers: the bill keeps that category. */
   category?: { category_id: string; sub_category_id: string | null } | null;
+  /** The market has a live category of its own, which a suggestion leaves. */
+  has_category: boolean;
 }
 
 /** Whose bills are written. */

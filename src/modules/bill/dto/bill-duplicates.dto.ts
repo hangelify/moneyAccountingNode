@@ -42,7 +42,8 @@ export class PossibleDuplicateDto {
   @ApiPropertyOptional({
     enum: ['fiscal', 'strong', 'weak'],
     description:
-      'fiscal: same receipt ids; strong: same amount, date and market or time; weak: same amount and date',
+      'fiscal: same receipt ids; strong: same amount, date and market or time; weak: same amount and date. ' +
+      'With a bank expense the dates may be days apart, from the day before the operation to the day after its booking, and the sum may differ by the fee (strong with the same market) or by a tip (weak)',
   })
   match?: DuplicateMatch;
 

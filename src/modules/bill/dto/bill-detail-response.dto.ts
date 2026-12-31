@@ -119,7 +119,7 @@ export class BillDetailResponseDto extends BillResponseDto {
   @ApiPropertyOptional({
     type: [PossibleDuplicateDto],
     description:
-      'Other confirmed bills that may be the same purchase. Set on get, create, confirm and update of one bill; empty for a bill marked as a duplicate; absent in the draft list',
+      'Other confirmed bills that may be the same purchase; a bank expense may be days apart and have a fee or a tip on top. Set on get, create, confirm and update of one bill; empty for a bill marked as a duplicate; absent in the draft list',
   })
   possible_duplicates?: PossibleDuplicateDto[];
 

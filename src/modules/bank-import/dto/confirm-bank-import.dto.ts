@@ -15,6 +15,7 @@ import {
 import { ManualBatchPartDto } from '../../bill';
 
 const MAX_DECISIONS = 5000;
+const MAX_SHOPS = 5000;
 const MIN_PARTS = 2;
 const MAX_PARTS = 20;
 /** The length of a bill line's `raw_name`, where the name is kept. */
@@ -119,6 +120,24 @@ export class ImportDecisionDto {
   no_category?: boolean;
 }
 
+/** The shop of the household an unknown shop of the statement is (HAN-297). */
+export class ImportShopDto {
+  @ApiProperty({
+    format: 'uuid',
+    description:
+      'Any expense of the unknown shop; the choice is for all its expenses',
+  })
+  @IsUUID()
+  transaction_id!: string;
+
+  @ApiProperty({
+    format: 'uuid',
+    description: 'Any shop of the household, not only a similar one',
+  })
+  @IsUUID()
+  market_id!: string;
+}
+
 export class ConfirmBankImportDto {
   @ApiProperty({
     type: [ImportDecisionDto],
@@ -131,4 +150,18 @@ export class ConfirmBankImportDto {
   @ValidateNested({ each: true })
   @Type(() => ImportDecisionDto)
   decisions!: ImportDecisionDto[];
+
+  @ApiPropertyOptional({
+    type: [ImportShopDto],
+    maxItems: MAX_SHOPS,
+    nullable: true,
+    description:
+      'At most one per shop of unknown_shops. The bills go to the chosen shop, which remembers the name and its branches for the next statements. An unknown shop without an entry is created',
+  })
+  @IsArray()
+  @ArrayMaxSize(MAX_SHOPS)
+  @ValidateNested({ each: true })
+  @Type(() => ImportShopDto)
+  @IsOptional()
+  shops?: ImportShopDto[] | null;
 }

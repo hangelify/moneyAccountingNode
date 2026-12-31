@@ -239,6 +239,7 @@ describe('BankImportCategorizeService (PostgreSQL)', () => {
         new ExchangeRateService(em, new StubProvider('TEST-CATEGORIZE')),
       ),
       new BankTransactionDedupService(),
+      markets,
     );
     service = new BankImportCategorizeService(
       orm.em,

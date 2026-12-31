@@ -137,4 +137,44 @@ describe('ConfirmBankImportDto', () => {
       }),
     ).toEqual([]);
   });
+
+  describe('shops (HAN-297)', () => {
+    const shop = (over: Row = {}): Row => ({
+      transaction_id: randomUUID(),
+      market_id: randomUUID(),
+      ...over,
+    });
+    const shopFailures = (shops: unknown): string[] =>
+      failuresOf({ decisions: [], shops });
+
+    it.each([
+      ['none', undefined],
+      ['null', null],
+      ['an empty list', []],
+      ['5000', Array.from({ length: 5000 }, () => shop())],
+    ])('accepts %s', (_name, shops) => {
+      expect(shopFailures(shops)).toEqual([]);
+    });
+
+    it.each<[string, unknown, string]>([
+      [
+        '5001',
+        Array.from({ length: 5001 }, () => shop()),
+        'shops.arrayMaxSize',
+      ],
+      [
+        'a bad row',
+        [shop({ transaction_id: 'x' })],
+        'shops.0.transaction_id.isUuid',
+      ],
+      ['a bad market', [shop({ market_id: null })], 'shops.0.market_id.isUuid'],
+      [
+        'an unknown field',
+        [shop({ name: 'Linella' })],
+        'shops.0.name.whitelistValidation',
+      ],
+    ])('refuses %s', (_name, shops, failure) => {
+      expect(shopFailures(shops)).toEqual([failure]);
+    });
+  });
 });

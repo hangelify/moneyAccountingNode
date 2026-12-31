@@ -12,6 +12,7 @@ import { Household } from '../../entities/household.entity';
 import { MarketNameSource } from '../../types/market-name-source.enum';
 import { CreateMarketDto } from './dto/create-market.dto';
 import { UpdateMarketDto } from './dto/update-market.dto';
+import type { MarketListItemDto } from './dto/market-list-item.dto';
 import { MarketResponseDto } from './dto/market-response.dto';
 import {
   type MarketCategoryWrite,
@@ -21,12 +22,17 @@ import {
   execRows,
   type FoundMarket,
   holdLiveMarkets,
+  listNamedMarkets,
   lockMarketNames,
   lookupMarkets,
+  marketCategories,
   type MarketCategory,
+  type NameLink,
   recordName,
+  recordNames,
   toStoredName,
 } from './market-names';
+import { rankSimilar, type SimilarMarket } from './similar-markets';
 
 @Injectable()
 export class MarketService {
@@ -126,6 +132,37 @@ export class MarketService {
   }
 
   /**
+   * Up to 3 live markets similar to each name, best first (HAN-297); a name
+   * with none is absent. One query, none for no names; nothing is written.
+   */
+  async findSimilar(
+    householdId: string,
+    names: string[],
+    em: EntityManager = this.em,
+  ): Promise<Map<string, SimilarMarket[]>> {
+    if (names.length === 0) return new Map();
+    return rankSimilar(names, await listNamedMarkets(em, householdId));
+  }
+
+  /** Holds the household's names until `em`'s transaction ends: what `findByNames` finds in it stays true. */
+  lockNames(em: EntityManager, householdId: string): Promise<void> {
+    return lockMarketNames(em, householdId);
+  }
+
+  /** Records the bank's names for these markets; needs `lockNames` and live markets. */
+  linkNames(
+    em: EntityManager,
+    householdId: string,
+    links: NameLink[],
+  ): Promise<void> {
+    return recordNames(em, {
+      householdId,
+      links,
+      source: MarketNameSource.BANK,
+    });
+  }
+
+  /**
    * Remembers the category for the market's future bank expenses, in the
    * caller's transaction; false when nothing was written
    * (`writeMarketCategory` says when).
@@ -186,7 +223,8 @@ export class MarketService {
     return row.id;
   }
 
-  async listMarkets(householdId: string): Promise<MarketResponseDto[]> {
+  /** With the category each market remembers, most used first. */
+  async listMarkets(householdId: string): Promise<MarketListItemDto[]> {
     const markets = await this.marketRepository.find({
       household: { id: householdId },
       deleted_at: null,
@@ -202,14 +240,17 @@ export class MarketService {
     const countMap = new Map<string, number>(
       counts.map((r) => [r.market_id, Number(r.cnt)]),
     );
+    const categories = await marketCategories(this.em, householdId);
 
     return markets
-      .map(
-        (m): MarketResponseDto => ({
+      .map((m): MarketListItemDto => {
+        const category = categories.get(m.id);
+        return {
           ...this.toDto(m),
           bill_count: countMap.get(m.id) ?? 0,
-        }),
-      )
+          category: category ? { ...category, confidence: null } : null,
+        };
+      })
       .sort(
         (a, b) =>
           b.bill_count - a.bill_count ||

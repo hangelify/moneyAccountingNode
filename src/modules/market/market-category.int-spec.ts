@@ -305,4 +305,101 @@ describe('market category (PostgreSQL)', () => {
     expect(await ai).toBe(false);
     expect(await stored()).toEqual(foodShop());
   });
+
+  describe('the list of markets (HAN-297)', () => {
+    /** The category of each market in the list, by its name. */
+    const listed = async (): Promise<Map<string, unknown>> =>
+      new Map(
+        (await service().listMarkets(h)).map(({ name, category }) => [
+          name,
+          category,
+        ]),
+      );
+
+    it('gives the category each market remembers', async () => {
+      const cinema = await insert('markets', h, 'Cinema');
+      await insert('markets', h, 'Zara');
+      await remember();
+      await remember({ market: cinema, category: fun, sub: null, source: AI });
+
+      expect(await listed()).toEqual(
+        new Map([
+          ['Linella', { ...foodShop(), confidence: null }],
+          [
+            'Cinema',
+            {
+              category_id: fun,
+              sub_category_id: null,
+              source: AI,
+              confidence: null,
+            },
+          ],
+          ['Zara', null],
+        ]),
+      );
+    });
+
+    it('leaves out a deleted category', async () => {
+      await remember();
+      await softDelete('categories', food);
+
+      expect(await listed()).toEqual(new Map([['Linella', null]]));
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['deleted', () => softDelete('sub_categories', shop)],
+      [
+        'moved',
+        () =>
+          sql('update sub_categories set category_id = ? where id = ?', [
+            fun,
+            shop,
+          ]),
+      ],
+    ])(
+      'keeps the category when its sub-category is %s',
+      async (_name, lose) => {
+        await remember();
+        await lose();
+
+        expect((await listed()).get('Linella')).toEqual({
+          ...foodShop(),
+          sub_category_id: null,
+          confidence: null,
+        });
+      },
+    );
+
+    it('asks as often for any number of markets', async () => {
+      const queries = async (): Promise<number> => {
+        const execute = jest.spyOn(orm.em.getConnection(), 'execute');
+        try {
+          await service().listMarkets(h);
+          return execute.mock.calls.length;
+        } finally {
+          execute.mockRestore();
+        }
+      };
+      const one = await queries();
+      for (let i = 1; i < 20; i++) {
+        await insert('markets', h, `Shop ${String(i)}`);
+      }
+
+      expect(one).toBeGreaterThan(0);
+      expect(await queries()).toBe(one);
+    });
+
+    it('leaves other answers as they were', async () => {
+      await remember();
+
+      const answers = [
+        await service().getMarket(linella, h),
+        await service().updateMarket(linella, h, { city: 'Orhei' }),
+      ];
+
+      for (const answer of answers) {
+        expect(answer).not.toHaveProperty('category');
+      }
+    });
+  });
 });

@@ -1,5 +1,6 @@
 import { applyDecorators } from '@nestjs/common';
 import { ApiResponse } from '@nestjs/swagger';
+import { MarketListItemDto } from '../dto/market-list-item.dto';
 import { MarketResponseDto } from '../dto/market-response.dto';
 
 const ApiUnauthorized = () =>
@@ -31,7 +32,7 @@ export const ApiListMarketsResponses = () =>
   applyDecorators(
     ApiResponse({
       status: 200,
-      type: [MarketResponseDto],
+      type: [MarketListItemDto],
       description: 'Markets listed',
     }),
     ApiUnauthorized(),

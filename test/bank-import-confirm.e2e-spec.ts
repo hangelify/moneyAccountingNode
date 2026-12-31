@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import request from 'supertest';
 import type { Test } from 'supertest';
 import {
@@ -40,9 +41,13 @@ describe('Bank import confirm (e2e)', () => {
   const confirm = (
     id: string,
     decisions: unknown = [],
-    { as = user, hid = user.householdId } = {},
+    {
+      as = user,
+      hid = user.householdId,
+      shops,
+    }: { as?: TestUser; hid?: string; shops?: unknown } = {},
   ): Test =>
-    imports.send('post', `/${id}/confirm`, as, hid).send({ decisions });
+    imports.send('post', `/${id}/confirm`, as, hid).send({ decisions, shops });
 
   const confirmed = async (
     id: string,
@@ -259,6 +264,110 @@ describe('Bank import confirm (e2e)', () => {
     expect((res.body as { message: unknown }).message).toEqual([
       expect.stringContaining('decisions.0.action'),
     ]);
+  });
+
+  describe('similar shops (HAN-297)', () => {
+    const addMarket = (
+      name: string,
+      household_id = user.householdId,
+    ): Promise<string> => imports.insert('markets', { household_id, name });
+
+    /** A pending import of one purchase, with its preview. */
+    const bought = async (
+      raw_merchant: string,
+    ): Promise<{ id: string; row: string; preview: BankImportPreviewDto }> => {
+      const id = await imports.addImport(user.householdId);
+      const row = await imports.addRow(user.householdId, id, 0, {
+        raw_merchant,
+      });
+      return { id, row, preview: await read(`/bank-imports/${id}/preview`) };
+    };
+
+    const marketNames = async (): Promise<unknown[]> =>
+      (await read<{ name: string }[]>('/markets'))
+        .map(({ name }) => name)
+        .toSorted();
+
+    it('remembers a chosen shop for the next statement', async () => {
+      const linella = await addMarket('Linella');
+      const june = await bought('LINELA 5');
+      const [shop] = june.preview.unknown_shops;
+      expect(shop?.similar).toMatchObject([{ market_id: linella }]);
+
+      await confirm(june.id, [], {
+        shops: [
+          {
+            transaction_id: shop?.row_ids[0],
+            market_id: shop?.similar[0]?.market_id,
+          },
+        ],
+      }).expect(200);
+
+      const { preview } = await bought('LINELA 9');
+      expect(preview.unknown_shops).toEqual([]);
+      expect(preview.groups.new.rows).toMatchObject([{ merchant: 'Linella' }]);
+      expect(await marketNames()).toEqual(['Linella']);
+    });
+
+    it('keeps two pharmacies apart', async () => {
+      await addMarket('Farmacia Familiei');
+      const { id, preview } = await bought('FARMACIA FELICIA 3');
+      expect(preview.unknown_shops).toMatchObject([{ similar: [] }]);
+
+      await confirmed(id);
+
+      expect(await marketNames()).toEqual(['Farmacia Familiei', 'Felicia']);
+    });
+
+    it('refuses a shop of another household', async () => {
+      const other = await registerUser(app, 'other');
+      const market_id = await addMarket('Linella', other.householdId);
+      const { id, row } = await bought('LINELA 5');
+
+      const res = await confirm(id, [], {
+        shops: [{ transaction_id: row, market_id }],
+      }).expect(400);
+
+      expect(res.body).toMatchObject({
+        errors: [{ index: 0, field: 'shops.market_id' }],
+      });
+      expect(await statusOf(id)).toBe('pending');
+    });
+
+    it('refuses a malformed choice', async () => {
+      const { id, row } = await purchase();
+      const res = await confirm(id, [], {
+        shops: [{ transaction_id: row, market_id: 'x' }],
+      }).expect(400);
+      expect((res.body as { message: unknown }).message).toEqual([
+        expect.stringContaining('shops.0.market_id'),
+      ]);
+    });
+
+    it('documents the choice', () => {
+      const { components } = SwaggerModule.createDocument(
+        app,
+        new DocumentBuilder().build(),
+      );
+      expect(components?.schemas?.['ConfirmBankImportDto']).toMatchObject({
+        properties: {
+          shops: {
+            type: 'array',
+            items: { $ref: '#/components/schemas/ImportShopDto' },
+          },
+        },
+        required: ['decisions'],
+      });
+      expect(components?.schemas?.['BankImportPreviewDto']).toMatchObject({
+        properties: {
+          unknown_shops: {
+            type: 'array',
+            items: { $ref: '#/components/schemas/UnknownShopDto' },
+          },
+        },
+        required: expect.arrayContaining(['unknown_shops']) as string[],
+      });
+    });
   });
 
   it('does not bring a deleted bill back', async () => {

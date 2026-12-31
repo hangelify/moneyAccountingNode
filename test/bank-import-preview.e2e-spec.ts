@@ -1,4 +1,5 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { MikroORM } from '@mikro-orm/postgresql';
 import request from 'supertest';
 import {
   createTestApp,
@@ -72,6 +73,7 @@ describe('Bank import preview (e2e)', () => {
       warnings: shown,
       groups,
       unasked_shops,
+      unknown_shops,
       ...head
     } = await preview(id);
 
@@ -80,6 +82,9 @@ describe('Bank import preview (e2e)', () => {
     );
     expect(currency).toBe('MDL');
     expect(unasked_shops).toBe(1);
+    expect(unknown_shops).toEqual([
+      { name: 'Linella', row_ids: [bought], similar: [] },
+    ]);
     expect(shown).toEqual(warnings);
     const transfer = { count: 1, sum_out: '0.00', sum_in: '10.00' };
     expect(groups).toEqual({
@@ -224,6 +229,117 @@ describe('Bank import preview (e2e)', () => {
     });
   });
 
+  describe('unknown shops (HAN-297)', () => {
+    const addMarket = (name: string, over = {}): Promise<string> =>
+      imports.insert('markets', {
+        household_id: user.householdId,
+        name,
+        ...over,
+      });
+
+    /** A pending import with a purchase of each text; the ids of its rows. */
+    const bought = async (
+      ...texts: string[]
+    ): Promise<{ id: string; rows: string[] }> => {
+      const id = await imports.addImport(user.householdId);
+      const rows: string[] = [];
+      for (const [index, raw_merchant] of texts.entries()) {
+        rows.push(
+          await imports.addRow(user.householdId, id, index, { raw_merchant }),
+        );
+      }
+      return { id, rows };
+    };
+
+    it('offers similar shops, best first', async () => {
+      const category = await imports.insert('categories', {
+        household_id: user.householdId,
+        name: 'Preview food',
+      });
+      const group = await addMarket('Linela Grup');
+      const linella = await addMarket('Linella', {
+        category_id: category,
+        category_source: 'user',
+        category_set_at: '2026-06-01T00:00:00Z',
+      });
+      await addMarket('Zara');
+      const { id, rows } = await bought('LINELA 5');
+
+      const { unknown_shops, groups } = await preview(id);
+
+      expect(unknown_shops).toEqual([
+        {
+          name: 'Linela',
+          row_ids: rows,
+          similar: [
+            {
+              market_id: linella,
+              name: 'Linella',
+              score: 0.8,
+              category: {
+                category_id: category,
+                sub_category_id: null,
+                source: 'user',
+                confidence: null,
+              },
+            },
+            {
+              market_id: group,
+              name: 'Linela Grup',
+              score: 0.74,
+              category: null,
+            },
+          ],
+        },
+      ]);
+      // Nothing is chosen for the user.
+      expect(groups.new.rows).toMatchObject([
+        { merchant: 'Linela', category: null },
+      ]);
+    });
+
+    it('lists a shop without candidates', async () => {
+      const { id, rows } = await bought('LINELA 5');
+      expect((await preview(id)).unknown_shops).toEqual([
+        { name: 'Linela', row_ids: rows, similar: [] },
+      ]);
+    });
+
+    it('is empty when every shop is known', async () => {
+      await addMarket('Linella');
+      const { id } = await bought('LINELLA 222');
+      expect((await preview(id)).unknown_shops).toEqual([]);
+    });
+
+    it('reads with the same number of queries', async () => {
+      await addMarket('Linella');
+      const known = await bought('LINELLA 222');
+      const one = await bought('Shop A');
+      const many = await bought(
+        ...Array.from(
+          { length: 20 },
+          (_, i) => `Shop ${String.fromCharCode(65 + i)}`,
+        ),
+      );
+      const connection = app.get(MikroORM).em.getConnection();
+      const queries = async ({ id }: { id: string }): Promise<number> => {
+        const execute = jest.spyOn(connection, 'execute');
+        try {
+          await preview(id);
+          return execute.mock.calls.length;
+        } finally {
+          execute.mockRestore();
+        }
+      };
+      await preview(many.id);
+
+      const forOne = await queries(one);
+
+      expect(await queries(many)).toBe(forOne);
+      expect(forOne - (await queries(known))).toBe(1);
+    });
+  });
+
   it('keeps the order of the statement', async () => {
     const id = await imports.addImport(user.householdId);
     for (const [index, amount] of [
@@ -248,6 +364,7 @@ describe('Bank import preview (e2e)', () => {
       currency: null,
       warnings: [],
       unasked_shops: 0,
+      unknown_shops: [],
       groups: {
         new: EMPTY,
         linked: EMPTY,

@@ -20,6 +20,7 @@ import {
 import { MarketService } from './market.service';
 import { CreateMarketDto } from './dto/create-market.dto';
 import { UpdateMarketDto } from './dto/update-market.dto';
+import { MarketListItemDto } from './dto/market-list-item.dto';
 import { MarketResponseDto } from './dto/market-response.dto';
 import { JwtAuthGuard } from '../auth';
 import { HouseholdMemberGuard } from '../household';
@@ -56,7 +57,7 @@ export class MarketController {
   @ApiListMarketsResponses()
   async listMarkets(
     @CurrentHousehold() ctx: HouseholdContext,
-  ): Promise<MarketResponseDto[]> {
+  ): Promise<MarketListItemDto[]> {
     return this.marketService.listMarkets(ctx.householdId);
   }
 

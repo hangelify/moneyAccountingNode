@@ -3,6 +3,7 @@ import { BankImportStatus } from '../../../types/bank-import-status.enum';
 import { BankTransactionType } from '../../../types/bank-transaction-type.enum';
 import { Currency } from '../../../types/currency.enum';
 import { MarketCategorySource } from '../../../types/market-category-source.enum';
+import { MarketCategoryDto } from '../../market';
 import { BankImportDto } from './bank-import-response.dto';
 import { StatementWarningDto } from './statement-warning.dto';
 
@@ -154,6 +155,54 @@ export class PreviewGroupsDto {
   skipped!: SkippedPreviewGroupDto;
 }
 
+export class SimilarShopDto {
+  @ApiProperty({ format: 'uuid' })
+  market_id!: string;
+
+  @ApiProperty({ example: 'Linella' })
+  name!: string;
+
+  @ApiProperty({
+    minimum: 0.5,
+    maximum: 1,
+    example: 0.8,
+    description: 'How alike the names are, rounded to hundredths',
+  })
+  score!: number;
+
+  @ApiProperty({
+    type: MarketCategoryDto,
+    nullable: true,
+    description:
+      'The category the shop remembers, which its expenses get once it is chosen; null without a live one',
+  })
+  category!: MarketCategoryDto | null;
+}
+
+export class UnknownShopDto {
+  @ApiProperty({
+    example: 'Linela',
+    description: "The bank's text cleaned up, as merchant in its rows",
+  })
+  name!: string;
+
+  @ApiProperty({
+    type: [String],
+    format: 'uuid',
+    description:
+      'Its expenses in the statement, already_imported and skipped ones too',
+  })
+  row_ids!: string[];
+
+  @ApiProperty({
+    type: [SimilarShopDto],
+    maxItems: 3,
+    description:
+      'Shops of the household with a similar name, best first; may be empty. None is preselected',
+  })
+  similar!: SimilarShopDto[];
+}
+
 export class BankImportPreviewDto extends BankImportDto {
   @ApiProperty({
     enum: Currency,
@@ -175,6 +224,13 @@ export class BankImportPreviewDto extends BankImportDto {
       'New shops the AI was not asked about yet. Call POST :id/categorize while it is over 0, and stop at an error',
   })
   unasked_shops!: number;
+
+  @ApiProperty({
+    type: [UnknownShopDto],
+    description:
+      'Every shop the household does not know, in the order of the statement, those without similar ones too. Confirming creates each, unless its shops field links it to a shop of the household',
+  })
+  unknown_shops!: UnknownShopDto[];
 
   @ApiProperty({ type: PreviewGroupsDto })
   groups!: PreviewGroupsDto;

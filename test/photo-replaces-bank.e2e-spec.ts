@@ -335,6 +335,14 @@ describe('A photo replaces a bank expense (e2e)', () => {
     const described = (path: string): string =>
       JSON.stringify(paths[`/households/{hid}/bills/{id}/${path}`]?.post);
     expect(described('confirm')).toContain('replaces_bill_id');
+    expect(
+      paths['/households/{hid}/bills/{id}/confirm']?.post?.responses['400'],
+    ).toMatchObject({
+      description: expect.stringContaining('replaces_bill_id') as string,
+    });
+    expect(
+      JSON.stringify(paths['/households/{hid}/bills']?.post),
+    ).not.toContain('replaces_bill_id');
     expect(described('unmark-duplicate')).toContain('not suggested');
   });
 });

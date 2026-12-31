@@ -124,8 +124,7 @@ export const ApiCreateBillResponses = () =>
     ApiResponse({
       status: 400,
       description:
-        'Invalid market or sub-category reference, or a duplicate_of_id that is the bill itself, would make a cycle, or names an original that is not confirmed; ' +
-        'a replaces_bill_id that is not a confirmed bank expense, or both ids at once',
+        'Invalid market or sub-category reference, or a duplicate_of_id that is the bill itself, would make a cycle, or names an original that is not confirmed',
     }),
     ApiResponse({
       status: 404,
@@ -378,7 +377,8 @@ export const ApiConfirmBillResponses = () =>
     ApiResponse({
       status: 400,
       description:
-        'Invalid market or sub-category reference, or a duplicate_of_id that is the bill itself, would make a cycle, or names an original that is not confirmed',
+        'Invalid market or sub-category reference, or a duplicate_of_id that is the bill itself, would make a cycle, or names an original that is not confirmed; ' +
+        'a replaces_bill_id that is not a confirmed bank expense, or both ids at once',
     }),
     ApiResponse({ status: 401, description: 'Unauthorized' }),
   );

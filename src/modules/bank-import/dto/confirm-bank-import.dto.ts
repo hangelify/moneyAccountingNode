@@ -25,6 +25,7 @@ export enum ImportAction {
   CREATE = 'create',
   SKIP = 'skip',
   RESTORE = 'restore',
+  LINK = 'link',
 }
 
 export class ImportSplitPartDto extends OmitType(ManualBatchPartDto, [
@@ -40,10 +41,19 @@ export class ImportDecisionDto {
   @ApiProperty({
     enum: ImportAction,
     description:
-      'create: a new expense becomes a bill; skip: any row stays without one; restore: a charge that is skipped or already_imported becomes a bill',
+      'create: a new expense becomes a bill; skip: any row stays without one; restore: a charge that is skipped or already_imported becomes a bill; link: a new expense is a bill of the household already, bill_id',
   })
   @IsEnum(ImportAction)
   action!: ImportAction;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'With link, and required there: any confirmed bill of the household without a bank operation, not only the candidate_bill of the preview. One bill takes one row',
+  })
+  @IsUUID()
+  @IsOptional()
+  bill_id?: string;
 
   @ApiPropertyOptional({
     format: 'uuid',

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { MikroORM } from '@mikro-orm/postgresql';
 import request from 'supertest';
 import type { Test } from 'supertest';
 import {
@@ -13,6 +14,7 @@ import {
 } from './utils/app';
 import { BankImportsClient } from './utils/bank-imports';
 import { defined } from '../src/common/testing/defined';
+import { BankTransactionDedupService } from '../src/modules/bank-import';
 import type {
   BankImportDetailDto,
   BankImportDto,
@@ -159,8 +161,8 @@ describe('Bank import confirm (e2e)', () => {
       status: 'confirmed',
       source: 'photo',
     });
-    const { id } = await purchase();
-    await confirmed(id);
+    const { id, row } = await purchase();
+    await confirmed(id, [{ transaction_id: row, action: 'create' }]);
 
     const { pairs } = await read<DuplicateSuggestionsResponseDto>(
       '/bills/duplicate-suggestions',
@@ -169,6 +171,87 @@ describe('Bank import confirm (e2e)', () => {
     const { bill, other, match } = defined(pairs[0]);
     expect(match).toBe('strong');
     expect([bill.id, other.id]).toContain(photo);
+  });
+
+  /** The preview of a new statement that has the operation of `row` again. */
+  const nextWith = async (row: string): Promise<BankImportPreviewDto> => {
+    const id = await imports.addImport(user.householdId);
+    const [found] = await imports.sql(
+      'select fingerprint from bank_transactions where id = ?',
+      [row],
+    );
+    await imports.addRow(user.householdId, id, 0, defined(found));
+    await app
+      .get(MikroORM)
+      .em.fork()
+      .transactional((tx) =>
+        app.get(BankTransactionDedupService).markAlreadyImported(tx, id),
+      );
+    return read(`/bank-imports/${id}/preview`);
+  };
+
+  /** A receipt of `purchase`, in the budget already. */
+  const addPhoto = (over = {}): Promise<string> =>
+    imports.insert('bills', {
+      household_id: user.householdId,
+      market_name_raw: 'Linella',
+      amount: '55.69',
+      currency: 'MDL',
+      bill_date: '2026-06-05',
+      status: 'confirmed',
+      source: 'photo',
+      ...over,
+    });
+
+  it('counts a purchase with a receipt once (HAN-288)', async () => {
+    const photo = await addPhoto();
+    const { id, row } = await purchase();
+    const { groups } = await read<BankImportPreviewDto>(
+      `/bank-imports/${id}/preview`,
+    );
+    expect(groups.linked.rows).toMatchObject([
+      { id: row, candidate_bill: { id: photo } },
+    ]);
+    const before = await read<HouseholdRevisionDto>('/revision');
+
+    expect((await confirmed(id)).counts).toMatchObject({
+      linked: 1,
+      created: 0,
+    });
+
+    const { by_currency } = await read<BillDashboardResponseDto>(
+      '/bills/dashboard?type=month&year=2026&month=6',
+    );
+    const totals = by_currency.flatMap(({ period_totals }) => period_totals);
+    expect(totals.reduce((sum, { total }) => sum + total, 0)).toBe(55.69);
+    expect(
+      (await read<BillDetailResponseDto>(`/bills/${photo}`)).bank_transaction,
+    ).toMatchObject({ amount: '-55.69', raw_merchant: 'LINELLA 222' });
+    expect(
+      (await read<HouseholdRevisionDto>('/revision')).revision,
+    ).toBeGreaterThan(before.revision);
+  });
+
+  it('knows a linked operation in the next statement (HAN-288)', async () => {
+    await addPhoto();
+    const { id, row } = await purchase();
+    expect((await confirmed(id)).counts.linked).toBe(1);
+    const { groups } = await nextWith(row);
+    expect(groups.already_imported.count).toBe(1);
+    expect(groups.linked.count).toBe(0);
+  });
+
+  it('lets the operation go with the linked bill (HAN-288)', async () => {
+    const photo = await addPhoto();
+    const { id } = await purchase();
+    expect((await confirmed(id)).counts.linked).toBe(1);
+
+    await http('delete', `/bills/${photo}`).expect(204);
+
+    expect((await confirmed(id)).counts).toMatchObject({
+      linked: 0,
+      skipped_by_user: 1,
+    });
   });
 
   it('shows the operation behind a restored transfer', async () => {
@@ -259,7 +342,7 @@ describe('Bank import confirm (e2e)', () => {
   it('refuses a malformed decision', async () => {
     const { id, row } = await purchase();
     const res = await confirm(id, [
-      { transaction_id: row, action: 'link' },
+      { transaction_id: row, action: 'merge' },
     ]).expect(400);
     expect((res.body as { message: unknown }).message).toEqual([
       expect.stringContaining('decisions.0.action'),

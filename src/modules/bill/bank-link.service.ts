@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { EntityManager } from '@mikro-orm/core';
+import { uuids } from '../../common/utils/uuid-array';
 import {
   assignBills,
   type BankMatch,
@@ -8,13 +9,14 @@ import {
 } from './bank-bill-assign';
 import { DATE_SLACK_DAYS } from './bank-bill-match';
 
+const IS_CONFIRMED = `b.status = 'confirmed' and b.deleted_at is null`;
+
 /**
- * A bill `b` that may get a bank operation: a live confirmed one the user
- * entered, with no operation on it or on a live duplicate of it, whichever
- * household's statement that came with.
+ * A bill `b` that may get a bank operation: a live confirmed one with no
+ * operation on it or on a live duplicate of it, whichever household's
+ * statement that came with.
  */
-const IS_FREE = `b.status = 'confirmed' and b.deleted_at is null
-   and b.source in ('photo', 'manual')
+const IS_FREE = `${IS_CONFIRMED}
    and not exists (
      select 1 from bank_transactions t
      where  t.bill_id = b.id and t.status in ('created', 'linked')
@@ -26,8 +28,8 @@ const IS_FREE = `b.status = 'confirmed' and b.deleted_at is null
        and  t.status in ('created', 'linked')
    )`;
 
-/** The days a bill of the charges may have; needs the parameters of `daysOf`. */
-const IN_DAYS = `b.bill_date between ?::date - ${String(DATE_SLACK_DAYS)}
+/** A bill `b` the charges may match; needs the parameters of `daysOf`. */
+const IS_LIKELY = `b.source in ('photo', 'manual') and b.bill_date between ?::date - ${String(DATE_SLACK_DAYS)}
                        and ?::date + ${String(DATE_SLACK_DAYS)}`;
 
 type RawBill = Omit<CandidateBill, 'amount'> & { amount: string };
@@ -48,7 +50,46 @@ export class BankLinkService {
     if (!days) return new Map();
     return assignBills(
       charges,
-      await this.readFree(em, householdId, IN_DAYS, days),
+      await this.readFree(em, householdId, IS_LIKELY, days),
+    );
+  }
+
+  /**
+   * Locks, by id, the household's bills that may match `charges` and those of
+   * `billIds`, and returns the free ones. They stay so until `em`'s
+   * transaction ends.
+   */
+  async lockFree(
+    em: EntityManager,
+    householdId: string,
+    charges: ChargeToMatch[],
+    billIds: string[],
+  ): Promise<CandidateBill[]> {
+    if (charges.length === 0 && billIds.length === 0) return [];
+    const locked = await run<{ id: string }>(
+      em,
+      `select b.id from bills b
+       where  b.household_id = ? and ${IS_CONFIRMED}
+         and  ((${IS_LIKELY}) or b.id = any(?::uuid[]))
+       order  by b.id
+       for    update`,
+      [householdId, ...(daysOf(charges) ?? [null, null]), uuids(billIds)],
+    );
+    // Apart from the lock, which does not see what it waited for: another
+    // statement may have linked the bill or its duplicate.
+    return this.readFree(em, householdId, 'b.id = any(?::uuid[])', [
+      uuids(locked.map(({ id }) => id)),
+    ]);
+  }
+
+  /** Writes the bills that got an operation, which raises the budget's revision. */
+  async touch(em: EntityManager, billIds: string[]): Promise<void> {
+    if (billIds.length === 0) return;
+    // Not now(): the transaction may have waited for an edit of the bill.
+    await run(
+      em,
+      'update bills set updated_at = clock_timestamp() where id = any(?::uuid[])',
+      [uuids(billIds)],
     );
   }
 

@@ -8,7 +8,7 @@ import { Market } from '../../entities/market.entity';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { BankCode } from '../../types/bank-code.enum';
 import { Currency } from '../../types/currency.enum';
-import { BankBillService } from '../bill';
+import { BankBillService, BankLinkService } from '../bill';
 import { ExchangeRateService } from '../exchange-rate';
 import { StubProvider } from '../exchange-rate/testing';
 import { MarketService } from '../market';
@@ -16,6 +16,8 @@ import { RetentionService } from '../retention/testing';
 import { BankImportConfirmService } from './bank-import-confirm.service';
 import { BankImportService } from './bank-import.service';
 import { BankTransactionDedupService } from './bank-transaction-dedup.service';
+import { ConfirmPlanner } from './confirm-planner.service';
+import { ConfirmWriter } from './confirm-writer.service';
 import {
   ImportAction,
   type ImportDecisionDto,
@@ -38,7 +40,7 @@ interface Statement {
 
 jest.setTimeout(30_000);
 
-const { CREATE, SKIP, RESTORE } = ImportAction;
+const { CREATE, SKIP, RESTORE, LINK } = ImportAction;
 const DAY = '2026-06-05';
 
 const PURCHASE = { amount: '-55.69' };
@@ -253,11 +255,12 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       markets,
       new ExchangeRateService(em, new StubProvider('TEST-CONFIRM')),
     );
+    const links = new BankLinkService();
     service = new BankImportConfirmService(
       orm.em,
       bills,
-      new BankTransactionDedupService(),
-      markets,
+      new ConfirmPlanner(new BankTransactionDedupService(), markets, links),
+      new ConfirmWriter(bills, markets, links),
     );
   });
 
@@ -777,6 +780,239 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       expect(await rules()).toEqual([
         { name: 'Linella', category_id: null, category_source: null },
       ]);
+    });
+  });
+
+  /** A receipt of PURCHASE that is in the budget already. */
+  const addBill = (over: Row = {}): Promise<string> =>
+    insert('bills', {
+      household_id: householdId,
+      market_name_raw: 'Linella',
+      amount: '55.69',
+      currency: 'MDL',
+      bill_date: DAY,
+      status: 'confirmed',
+      source: 'photo',
+      updated_at: '2026-06-06T10:00:00Z',
+      ...over,
+    });
+
+  /** The household's budget revision. */
+  const revision = async (): Promise<number> => {
+    const [found] = await sql(
+      'select revision::int as revision from household_revisions where household_id = ?',
+      [householdId],
+    );
+    return defined(found)['revision'] as number;
+  };
+
+  describe('links (HAN-288)', () => {
+    const link = (
+      june: Statement,
+      index: number,
+      bill_id: string,
+      over: Partial<ImportDecisionDto> = {},
+    ): ImportDecisionDto => decide(june, index, LINK, { bill_id, ...over });
+
+    const [bill, lines, shops] = [
+      `select to_jsonb(b) - 'updated_at' as v from bills b where id = ?`,
+      'select * from bill_sub_categories where bill_id = ?',
+      'select * from markets where household_id = ?',
+    ];
+
+    it('links a sure row', async () => {
+      const market_id = await insert('markets', {
+        household_id: householdId,
+        name: 'Linella',
+      });
+      const receipt = await addBill({ market_id });
+      await insert('bill_sub_categories', {
+        bill_id: receipt,
+        amount: '55.69',
+        raw_name: 'Milk',
+      });
+      const state = async (): Promise<Row[][]> => [
+        await sql(bill, [receipt]),
+        await sql(lines, [receipt]),
+        await sql(shops, [householdId]),
+        await sql('select * from market_names where household_id = ?', [
+          householdId,
+        ]),
+      ];
+      const june = await statement([
+        { ...PURCHASE, category_id: food, category_confidence: '0.8' },
+      ]);
+      const [before, revisionBefore] = [await state(), await revision()];
+
+      const { counts } = await confirm(june);
+
+      expect(counts).toMatchObject({ new: 0, linked: 1, created: 0 });
+      expect(await rowsOf(june)).toMatchObject([
+        { status: 'linked', bill_id: receipt, duplicate_of_id: null },
+      ]);
+      expect(await billCount()).toBe(1);
+      expect(await state()).toEqual(before);
+      const [{ updated_at } = {}] = await sql(
+        `select updated_at > now() - interval '1 minute' as updated_at
+         from bills where id = ?`,
+        [receipt],
+      );
+      expect(updated_at).toBe(true);
+      expect(await revision()).toBe(revisionBefore + 1);
+    });
+
+    it('links nothing doubtful by itself', async () => {
+      await addBill({ market_name_raw: 'KFC' });
+      const june = await statement([PURCHASE]);
+      expect((await confirm(june)).counts).toMatchObject({
+        created: 1,
+        linked: 0,
+      });
+      expect(await billCount()).toBe(2);
+    });
+
+    it('reports every bad link', async () => {
+      const original = await addBill({ amount: '1.00' });
+      const taken = await addBill({ amount: '2.00' });
+      await statement([{ amount: '-2.00', status: 'linked', bill_id: taken }], {
+        status: 'confirmed',
+      });
+      const bad = [
+        await addBill({ deleted_at: '2026-06-07T10:00:00Z' }),
+        await addBill({ status: 'duplicate', duplicate_of_id: original }),
+        await addBill({ status: 'draft' }),
+        await addBill({ household_id: otherId }),
+        taken,
+        randomUUID(),
+      ];
+      const june = await statement(
+        bad.map((_id, i) => ({ amount: `-${String(i + 10)}.00` })),
+      );
+      const before = await everything();
+
+      const body = await refusalOf(
+        confirm(
+          june,
+          bad.map((id, i) => link(june, i, id)),
+        ),
+      );
+
+      expect(body).toMatchObject({
+        statusCode: 400,
+        errors: bad.map((_id, index) => ({ index, field: 'bill_id' })),
+      });
+      expect(await everything()).toEqual(before);
+    });
+
+    it('links an edited bill', async () => {
+      const receipt = await addBill();
+      const [june, july] = [
+        await statement([PURCHASE]),
+        await statement([{ amount: '-9.00' }]),
+      ];
+      await sql('update bills set amount = 7 where id = ?', [receipt]);
+
+      expect((await confirm(june)).counts.created).toBe(1);
+      expect(
+        (await confirm(july, [link(july, 0, receipt)])).counts.linked,
+      ).toBe(1);
+      expect(await billCount()).toBe(2);
+    });
+
+    describe.each<[string, (id: string, run: Sql) => Promise<unknown>]>([
+      [
+        'a delete of the bill',
+        (id, run) =>
+          run('update bills set deleted_at = now() where id = ?', [id]),
+      ],
+      [
+        'a mark as a duplicate',
+        async (id, run) => {
+          const original = await insert(
+            'bills',
+            {
+              household_id: householdId,
+              amount: '1.00',
+              bill_date: DAY,
+              source: 'manual',
+            },
+            run,
+          );
+          await run(
+            `update bills set status = 'duplicate', duplicate_of_id = ?
+             where id = ?`,
+            [original, id],
+          );
+        },
+      ],
+    ])('waits for %s', (_name, spoil) => {
+      it('and makes a bill', async () => {
+        const receipt = await addBill();
+        const june = await statement([PURCHASE]);
+        const { counts } = await inTheWayOf(
+          (run) => spoil(receipt, run),
+          () => confirm(june),
+        );
+        expect(counts).toMatchObject({ created: 1, linked: 0 });
+      });
+
+      it('and refuses the link', async () => {
+        const receipt = await addBill();
+        const june = await statement([PURCHASE]);
+        const body = await refusalOf(
+          inTheWayOf(
+            (run) => spoil(receipt, run),
+            () => confirm(june, [link(june, 0, receipt)]),
+          ),
+        );
+        expect(body).toMatchObject({
+          statusCode: 400,
+          errors: [{ index: 0, field: 'bill_id' }],
+        });
+      });
+    });
+
+    it('gives a bill to one of two statements', async () => {
+      const receipt = await addBill();
+      const statements = [
+        await statement([PURCHASE]),
+        await statement([{ ...PURCHASE, bank_tx_id: 'TX-1' }]),
+      ];
+      // Other operations of the same sum: only the bill is shared.
+      await sql(
+        `update bank_transactions set fingerprint = repeat('0', 64)
+         where bank_tx_id is not null and household_id = ?`,
+        [householdId],
+      );
+      await Promise.all(statements.map((s) => confirm(s)));
+
+      const rows = (await Promise.all(statements.map(rowsOf))).flat();
+      expect(rows.map(({ status }) => status as string).toSorted()).toEqual([
+        'created',
+        'linked',
+      ]);
+      expect(rows.find((r) => r['status'] === 'linked')).toMatchObject({
+        bill_id: receipt,
+      });
+    });
+
+    it('changes nothing on a repeat', async () => {
+      const receipt = await addBill();
+      const june = await statement([PURCHASE, OTHER_PURCHASE]);
+      const first = await confirm(june);
+      const before = await everything();
+      expect(await confirm(june, [link(june, 1, receipt)])).toEqual(first);
+      expect(await everything()).toEqual(before);
+    });
+
+    it('leaves a row found again alone', async () => {
+      const receipt = await addBill({ amount: '7.00' });
+      const june = await statement([PURCHASE]);
+      const july = await statement([PURCHASE]);
+      await confirm(june);
+      expect(
+        (await confirm(july, [link(july, 0, receipt)])).counts,
+      ).toMatchObject({ already_imported: 1, linked: 0 });
     });
   });
 

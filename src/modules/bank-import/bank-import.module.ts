@@ -12,6 +12,8 @@ import { BankImportConfirmService } from './bank-import-confirm.service';
 import { BankImportPreviewService } from './bank-import-preview.service';
 import { BankImportUploadService } from './bank-import-upload.service';
 import { BankTransactionDedupService } from './bank-transaction-dedup.service';
+import { ConfirmPlanner } from './confirm-planner.service';
+import { ConfirmWriter } from './confirm-writer.service';
 import { ShopCategorizeTask } from './shop-categorize.task';
 import { ShopCategorizer } from './shop-categorizer.service';
 import { StatementSaver } from './statement-saver.service';
@@ -32,6 +34,8 @@ import { StatementParser } from './statement/statement-parser';
     BankImportPreviewService,
     BankImportUploadService,
     BankTransactionDedupService,
+    ConfirmPlanner,
+    ConfirmWriter,
     ShopCategorizer,
     ShopCategorizeTask,
     StatementParser,

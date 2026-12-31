@@ -4,13 +4,16 @@ import { SubCategory } from '../../entities/sub-category.entity';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import { BankTransactionType } from '../../types/bank-transaction-type.enum';
 import { Currency } from '../../types/currency.enum';
+import { BillSource } from '../../types/bill-source.enum';
+import type { CandidateBill } from '../bill';
+import { chargesOf } from './bill-charges';
 import { type ConfirmPlan, planConfirm } from './confirm-plan';
 import {
   ImportAction,
   type ImportDecisionDto,
 } from './dto/confirm-bank-import.dto';
 
-const { CREATE, SKIP, RESTORE } = ImportAction;
+const { CREATE, SKIP, RESTORE, LINK } = ImportAction;
 const { NEW, SKIPPED, ALREADY_IMPORTED } = BankTransactionStatus;
 
 const row = (id: string, over: Partial<BankTransaction>): BankTransaction =>
@@ -55,18 +58,21 @@ interface Setup {
   rows?: BankTransaction[];
   before?: Record<string, BankTransactionStatus>;
   spent?: string[];
+  bills?: CandidateBill[];
 }
 
 const plan = (
   decisions: ImportDecisionDto[],
-  { rows = ROWS, before = {}, spent = [] }: Setup = {},
+  { rows = ROWS, before = {}, spent = [], bills = [] }: Setup = {},
 ): ConfirmPlan =>
-  planConfirm(
+  planConfirm({
     rows,
-    new Map(rows.map(({ id, status }) => [id, before[id] ?? status])),
-    new Set(spent),
+    before: new Map(rows.map(({ id, status }) => [id, before[id] ?? status])),
+    spent: new Set(spent),
     decisions,
-  );
+    charges: chargesOf(rows, new Map()),
+    bills,
+  });
 
 const errorsOf = (
   decisions: ImportDecisionDto[],
@@ -92,6 +98,7 @@ describe('planConfirm', () => {
           },
         },
       ],
+      links: [],
       skipped: [],
       refused: [],
       errors: [],
@@ -226,6 +233,7 @@ describe('planConfirm', () => {
         plan([decide('P', CREATE, NO)], { rows: [found], before: { P: NEW } }),
       ).toEqual({
         expenses: [],
+        links: [],
         skipped: [],
         refused: ['LINELLA 222'],
         errors: [],
@@ -298,6 +306,7 @@ describe('planConfirm', () => {
       const found = row('P', { status: ALREADY_IMPORTED });
       expect(plan(decisions, { rows: [found], before: { P: NEW } })).toEqual({
         expenses: [],
+        links: [],
         skipped: [],
         refused: [],
         errors: [],
@@ -408,5 +417,167 @@ describe('planConfirm', () => {
     expect(errorsOf([decide('D', RESTORE)], { spent: ['D'] })).toEqual([
       [0, 'action'],
     ]);
+  });
+
+  describe('links (HAN-288)', () => {
+    const bill = (
+      id: string,
+      over: Partial<CandidateBill> = {},
+    ): CandidateBill => ({
+      id,
+      amount: 55.69,
+      currency: Currency.MDL,
+      bill_date: '2026-06-05',
+      market_id: 'market',
+      market_name: 'Linella',
+      source: BillSource.PHOTO,
+      created_by_name: null,
+      ...over,
+    });
+    const B = bill('B');
+    const Q = row('Q', { row_index: 4 });
+    const TWO = { rows: [P, Q], bills: [B] };
+    const link = (
+      id: string,
+      bill_id?: string,
+      over: Partial<ImportDecisionDto> = {},
+    ): ImportDecisionDto => decide(id, LINK, { bill_id, ...over });
+
+    /** What becomes of the rows: the bill each is linked to, the new bills. */
+    const outcome = (
+      decisions: ImportDecisionDto[],
+      setup: Setup,
+    ): Record<string, unknown> => {
+      const { links, expenses, errors } = plan(decisions, setup);
+      return {
+        links: links.map(({ row: { id }, billId }) => [id, billId]),
+        created: expenses.map(({ row: { id } }) => id),
+        errors: errors.map(({ index, field }) => [index, field]),
+      };
+    };
+
+    it('links a sure row by default', () => {
+      const { links, expenses } = plan([], { rows: [P], bills: [B] });
+      expect(links).toEqual([{ row: P, billId: 'B', index: null }]);
+      expect(expenses).toEqual([]);
+    });
+
+    it('makes a bill of a doubtful row', () => {
+      const bills = [bill('B', { market_name: 'KFC' })];
+      expect(outcome([], { rows: [P], bills })).toEqual({
+        links: [],
+        created: ['P'],
+        errors: [],
+      });
+    });
+
+    it('links by a decision', () => {
+      const other = bill('B', {
+        amount: 7,
+        bill_date: '2026-01-01',
+        market_name: 'KFC',
+      });
+      expect(
+        plan([skipP, link('Q', 'B')], { rows: [P, Q], bills: [other] }).links,
+      ).toEqual([{ row: Q, billId: 'B', index: 1 }]);
+    });
+
+    it('gives a bill to its explicit link first', () => {
+      expect(outcome([link('Q', 'B')], TWO)).toEqual({
+        links: [['Q', 'B']],
+        created: ['P'],
+        errors: [],
+      });
+      const bills = [B, bill('C', { bill_date: '2026-06-06' })];
+      expect(outcome([link('Q', 'B')], { rows: [P, Q], bills })).toEqual({
+        links: [
+          ['P', 'C'],
+          ['Q', 'B'],
+        ],
+        created: [],
+        errors: [],
+      });
+    });
+
+    it.each([
+      [CREATE, ['P']],
+      [SKIP, []],
+    ])('passes on a bill refused with %s', (action, created) => {
+      expect(outcome([decide('P', action)], TWO)).toEqual({
+        links: [['Q', 'B']],
+        created,
+        errors: [],
+      });
+    });
+
+    it.each(['B', 'gone'])('leaves a row found again alone', (billId) => {
+      const found = row('P', { status: ALREADY_IMPORTED, row_index: 0 });
+      expect(
+        outcome([link('P', billId)], {
+          rows: [found, Q],
+          bills: [B],
+          before: { P: NEW },
+        }),
+      ).toEqual({ links: [['Q', 'B']], created: [], errors: [] });
+    });
+
+    const split = [{ amount: 1 }, { amount: 2 }];
+    it.each<[string, ImportDecisionDto, string[]]>([
+      ['without a bill', link('P'), ['bill_id']],
+      ['to a bill that is not free', link('P', 'gone'), ['bill_id']],
+      ['of a transfer', link('T', 'B'), ['action']],
+      ['of a row imported before', link('D', 'B'), ['action']],
+      [
+        'with a target',
+        link('P', 'B', {
+          category_id: 'a',
+          sub_category_id: 'b',
+          group_id: 'c',
+        }),
+        ['category_id', 'sub_category_id', 'group_id'],
+      ],
+      ['with parts', link('P', 'B', { split }), ['split']],
+      [
+        'without a category',
+        link('P', 'B', { no_category: true }),
+        ['no_category'],
+      ],
+      ['with a name', link('P', 'B', { name: 'x' }), ['name']],
+    ])('refuses a link %s', (_name, decision, fields) => {
+      expect(errorsOf([decision], { bills: [B] })).toEqual(
+        fields.map((field) => [0, field]),
+      );
+    });
+
+    it('refuses a second link to a bill', () => {
+      expect(errorsOf([link('Q', 'B'), link('P', 'B')], TWO)).toEqual([
+        [1, 'bill_id'],
+      ]);
+    });
+
+    it.each([
+      ['P', CREATE],
+      ['P', SKIP],
+      ['D', RESTORE],
+    ])('refuses a bill of row %s with %s', (id, action) => {
+      expect(
+        errorsOf([decide(id, action, { bill_id: 'B' })], { bills: [B] }),
+      ).toEqual([[0, 'bill_id']]);
+    });
+
+    it('treats null as absent', () => {
+      const nulls = {
+        category_id: null,
+        split: null,
+        name: null,
+        no_category: null,
+      } as unknown as Partial<ImportDecisionDto>;
+      expect(errorsOf([link('P', 'B', nulls)], TWO)).toEqual([]);
+      const noBill = { bill_id: null } as unknown as Partial<ImportDecisionDto>;
+      expect(errorsOf([decide('P', CREATE, noBill)], TWO)).toEqual([]);
+      expect(errorsOf([decide('P', LINK, noBill)], TWO)).toEqual([
+        [0, 'bill_id'],
+      ]);
+    });
   });
 });

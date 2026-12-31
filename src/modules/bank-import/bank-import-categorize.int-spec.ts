@@ -16,6 +16,8 @@ import { BankImportConfirmService } from './bank-import-confirm.service';
 import { BankImportPreviewService } from './bank-import-preview.service';
 import { BankImportService } from './bank-import.service';
 import { BankTransactionDedupService } from './bank-transaction-dedup.service';
+import { ConfirmPlanner } from './confirm-planner.service';
+import { ConfirmWriter } from './confirm-writer.service';
 import type {
   BankImportPreviewDto,
   PreviewRowDto,
@@ -233,14 +235,16 @@ describe('BankImportCategorizeService (PostgreSQL)', () => {
     });
     const em = orm.em.fork();
     markets = new MarketService(em.getRepository(Market), em);
+    const links = new BankLinkService();
+    const bills = new BankBillService(
+      markets,
+      new ExchangeRateService(em, new StubProvider('TEST-CATEGORIZE')),
+    );
     confirmations = new BankImportConfirmService(
       orm.em,
-      new BankBillService(
-        markets,
-        new ExchangeRateService(em, new StubProvider('TEST-CATEGORIZE')),
-      ),
-      new BankTransactionDedupService(),
-      markets,
+      bills,
+      new ConfirmPlanner(new BankTransactionDedupService(), markets, links),
+      new ConfirmWriter(bills, markets, links),
     );
     service = new BankImportCategorizeService(
       orm.em,

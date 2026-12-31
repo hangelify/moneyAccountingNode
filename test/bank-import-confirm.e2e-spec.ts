@@ -254,6 +254,124 @@ describe('Bank import confirm (e2e)', () => {
     });
   });
 
+  describe('a decision about a bill (HAN-288)', () => {
+    /** A bill that a purchase of LINELA 5 only may be: another shop. */
+    const doubtful = async (): Promise<{
+      photo: string;
+      id: string;
+      row: string;
+    }> => {
+      const market_id = await imports.insert('markets', {
+        household_id: user.householdId,
+        name: 'Casa',
+      });
+      const photo = await addPhoto({ market_id, market_name_raw: null });
+      const id = await imports.addImport(user.householdId);
+      const row = await imports.addRow(user.householdId, id, 0, {
+        raw_merchant: 'LINELA 5',
+      });
+      return { photo, id, row };
+    };
+
+    it('recognises the shop of a linked bill in the next statement', async () => {
+      const { photo, id, row } = await doubtful();
+      const { groups } = await read<BankImportPreviewDto>(
+        `/bank-imports/${id}/preview`,
+      );
+      expect(groups.maybe_linked.rows).toMatchObject([
+        { id: row, candidate_bill: { id: photo } },
+      ]);
+      await confirmed(id, [
+        { transaction_id: row, action: 'link', bill_id: photo },
+      ]);
+
+      const next = await imports.addImport(user.householdId);
+      await imports.addRow(user.householdId, next, 0, {
+        raw_merchant: 'LINELA 5',
+        amount: '-7.00',
+      });
+      const preview = await read<BankImportPreviewDto>(
+        `/bank-imports/${next}/preview`,
+      );
+      expect(preview.unknown_shops).toEqual([]);
+      expect(preview.groups.new.rows).toMatchObject([{ merchant: 'Casa' }]);
+    });
+
+    it('does not offer a refused bill again', async () => {
+      const photo = await addPhoto();
+      const { id, row } = await purchase();
+      await confirmed(id, [
+        { transaction_id: row, action: 'create', refused_bill_id: photo },
+      ]);
+      expect((await bills()).meta.total).toBe(2);
+      expect(
+        (
+          await read<DuplicateSuggestionsResponseDto>(
+            '/bills/duplicate-suggestions',
+          )
+        ).pairs,
+      ).toEqual([]);
+      const { groups } = await nextWith(row);
+      expect(groups.already_imported.count).toBe(1);
+      expect(groups.linked.count).toBe(0);
+    });
+
+    it('makes the bank expense the main one', async () => {
+      const photo = await addPhoto({ amount: '50.00' });
+      const { id, row } = await purchase();
+      expect(
+        (
+          await confirmed(id, [
+            {
+              transaction_id: row,
+              action: 'link',
+              bill_id: photo,
+              main: 'bank',
+            },
+          ])
+        ).counts,
+      ).toMatchObject({ created: 1, linked: 0 });
+
+      const receipt = await read<BillDetailResponseDto>(`/bills/${photo}`);
+      expect(receipt).toMatchObject({
+        status: 'duplicate',
+        duplicate_of: { total_amount: 55.69 },
+      });
+      const { by_currency } = await read<BillDashboardResponseDto>(
+        '/bills/dashboard?type=month&year=2026&month=6',
+      );
+      const totals = by_currency.flatMap(({ period_totals }) => period_totals);
+      expect(totals.reduce((sum, { total }) => sum + total, 0)).toBe(55.69);
+    });
+
+    it('lists a bad link among the errors', async () => {
+      const { id, row } = await purchase();
+      const res = await confirm(id, [
+        { transaction_id: row, action: 'link', bill_id: randomUUID() },
+      ]).expect(400);
+      expect(res.body).toMatchObject({
+        errors: [{ index: 0, field: 'bill_id' }],
+      });
+      expect(await statusOf(id)).toBe('pending');
+    });
+
+    it('documents links', () => {
+      const { components } = SwaggerModule.createDocument(
+        app,
+        new DocumentBuilder().build(),
+      );
+      expect(components?.schemas?.['ImportDecisionDto']).toMatchObject({
+        properties: {
+          action: { enum: ['create', 'skip', 'restore', 'link'] },
+          bill_id: { format: 'uuid' },
+          main: { enum: ['bill', 'bank'] },
+          refused_bill_id: { format: 'uuid' },
+        },
+        required: ['transaction_id', 'action'],
+      });
+    });
+  });
+
   it('shows the operation behind a restored transfer', async () => {
     const id = await imports.addImport(user.householdId);
     const row = await imports.addRow(user.householdId, id, 0, {

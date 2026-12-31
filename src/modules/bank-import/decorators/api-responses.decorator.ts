@@ -169,7 +169,7 @@ export const ApiConfirmBankImportResponses = (): Decorator =>
     ApiResponse({
       status: 400,
       description:
-        'Malformed fields (message is a list), or decisions or shops that cannot be applied: errors names each decision by index (its place in decisions) and field, for a part split.1.category_id, then each entry of shops by its index there and the field shops.transaction_id or shops.market_id',
+        'Malformed fields (message is a list), or decisions or shops that cannot be applied: errors names each decision by index (its place in decisions) and field, for a part split.1.category_id, for a bill that cannot be linked bill_id, then each entry of shops by its index there and the field shops.transaction_id or shops.market_id',
       schema: {
         oneOf: [
           { $ref: getSchemaPath(ManualBatchErrorResponseDto) },

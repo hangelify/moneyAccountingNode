@@ -141,11 +141,12 @@ export function rankCandidates(
   return ranked.toSorted(byRank).slice(0, opts.limit);
 }
 
-/** Of two matches of one bill. */
-export function betterMatch(
-  a: DuplicateMatch,
-  b: DuplicateMatch,
-): DuplicateMatch {
+/** Of two matches of one bill, either of which may be absent. */
+export function betterMatch<M extends DuplicateMatch | undefined>(
+  a: M,
+  b: M,
+): M {
+  if (!a || !b) return a ?? b;
   return RANK[a] <= RANK[b] ? a : b;
 }
 

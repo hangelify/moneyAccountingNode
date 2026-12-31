@@ -25,7 +25,11 @@ import { SubCategory } from '../../entities/sub-category.entity';
 import { BillSubCategory } from '../../entities/bill-sub-category.entity';
 import { BillDashboardService } from './bill-dashboard.service';
 import type { DuplicateProbe } from './bill-duplicates';
-import type { PossibleDuplicateDto } from './dto/bill-duplicates.dto';
+import type {
+  DuplicatePairDto,
+  DuplicateSuggestionsResponseDto,
+  PossibleDuplicateDto,
+} from './dto/bill-duplicates.dto';
 import { Category } from '../../entities/category.entity';
 import { SpendingBreakdownService } from './spending-breakdown.service';
 import { MarketService } from '../market';
@@ -442,7 +446,7 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
   });
 });
 
-describe('bank expenses among the possible duplicates (PostgreSQL)', () => {
+describe('bank expenses in the duplicates (PostgreSQL)', () => {
   let orm: MikroORM;
   let householdId: string;
   let userId: string;
@@ -467,18 +471,28 @@ describe('bank expenses among the possible duplicates (PostgreSQL)', () => {
     return b.id;
   }
 
-  /** Of 3 October, a day before the bills. */
-  async function expense(row: Record<string, unknown> = {}): Promise<string> {
-    const id = await bill({
-      source: BillSource.BANK,
-      bill_date: '2026-10-03',
-    });
-    await addOperation(orm, {
+  const operation = (
+    bill_id: string,
+    row: Record<string, unknown> = {},
+  ): Promise<void> =>
+    addOperation(orm, {
       household_id: householdId,
-      bill_id: id,
+      bill_id,
       amount: '-100.00',
       ...row,
     });
+
+  /** Of 3 October, a day before the bills. */
+  async function expense(
+    row: Record<string, unknown> = {},
+    data: Record<string, unknown> = {},
+  ): Promise<string> {
+    const id = await bill({
+      source: BillSource.BANK,
+      bill_date: '2026-10-03',
+      ...data,
+    });
+    await operation(id, row);
     return id;
   }
 
@@ -603,6 +617,186 @@ describe('bank expenses among the possible duplicates (PostgreSQL)', () => {
     expect(found).toHaveLength(5);
     expect(found[0]).toMatchObject({ id, match: 'strong' });
     expect((await listed(photo, 1)).map((d) => d.id)).toEqual([id]);
+  });
+
+  describe('duplicate suggestions', () => {
+    const suggest = (
+      query: { date_from?: string; date_to?: string } = {},
+    ): Promise<DuplicateSuggestionsResponseDto> =>
+      new BillDuplicatesService(orm.em.fork()).suggestions(householdId, query);
+
+    const pairOf = (a: string, b: string): Set<string> => new Set([a, b]);
+    const pairsOf = (res: DuplicateSuggestionsResponseDto): Set<string>[] =>
+      res.pairs.map((p) => pairOf(p.bill.id, p.other.id));
+
+    it.each<
+      [
+        string,
+        () => Promise<[string, string]>,
+        string,
+        DuplicatePairDto['reasons'],
+      ]
+    >([
+      [
+        'a day apart',
+        async () => [await expense(), await bill()],
+        'strong',
+        ['same_amount', 'same_market'],
+      ],
+      [
+        'with a fee',
+        async () => [
+          await expense(
+            { original_amount: '-95.00', original_currency: 'MDL' },
+            { amount: 100 },
+          ),
+          await bill({ amount: 95 }),
+        ],
+        'strong',
+        ['same_amount', 'same_market'],
+      ],
+      [
+        'with a tip',
+        async () => [
+          await expense(),
+          await bill({ amount: 90, bill_date: '2026-10-03' }),
+        ],
+        'weak',
+        ['amount_above_bill', 'same_market'],
+      ],
+      [
+        'abroad',
+        async () => [
+          await expense(
+            {
+              amount: '-831.16',
+              original_amount: '-40.70',
+              original_currency: 'EUR',
+            },
+            { amount: 40.7, currency: Currency.EUR },
+          ),
+          await bill({
+            amount: 40.7,
+            currency: Currency.EUR,
+            market_name_raw: 'Kaufland',
+          }),
+        ],
+        'weak',
+        ['same_amount', 'other_market'],
+      ],
+    ])('lists a pair %s', async (_name, prepare, match, reasons) => {
+      const [bank, photo] = await prepare();
+      const { pairs } = await suggest();
+      expect(pairs).toEqual([
+        {
+          bill: expect.objectContaining({}) as unknown,
+          other: expect.objectContaining({}) as unknown,
+          match,
+          reasons,
+        },
+      ]);
+      const [pair] = pairs;
+      expect(defined(pair).bill.id < defined(pair).other.id).toBe(true);
+      const sides = [defined(pair).bill, defined(pair).other];
+      expect(new Map(sides.map((side) => [side.id, side.source]))).toEqual(
+        new Map([
+          [bank, 'bank'],
+          [photo, 'photo'],
+        ]),
+      );
+      for (const side of sides) expect(side).not.toHaveProperty('reasons');
+    });
+
+    it('lists a pair found both ways once, with the better match', async () => {
+      const bank = await expense({}, { market_name_raw: 'Linella Center 7' });
+      const photo = await bill({ bill_date: '2026-10-03' });
+      const { pairs } = await suggest();
+      expect(pairs).toHaveLength(1);
+      expect(pairs[0]).toMatchObject({
+        match: 'strong',
+        reasons: ['same_amount', 'same_market'],
+      });
+      expect(pairsOf({ pairs })).toEqual([pairOf(bank, photo)]);
+    });
+
+    it('gives the reasons of an ordinary pair', async () => {
+      await bill({ source: BillSource.MANUAL });
+      await bill({ market_name_raw: 'Kaufland' });
+      expect((await suggest()).pairs).toMatchObject([
+        { match: 'weak', reasons: ['same_amount', 'other_market'] },
+      ]);
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      [
+        'a dismissed pair',
+        async () =>
+          new BillDuplicatesService(orm.em.fork()).dismiss(
+            await expense(),
+            householdId,
+            userId,
+            await bill(),
+          ),
+      ],
+      [
+        'a photo with an operation',
+        async () => {
+          await expense();
+          await operation(await bill(), { status: 'linked' });
+        },
+      ],
+      [
+        'two bank expenses',
+        async () => {
+          await expense();
+          await expense(
+            { operation_date: '2026-10-04' },
+            { bill_date: '2026-10-04' },
+          );
+        },
+      ],
+    ])('leaves out %s', async (_name, prepare) => {
+      await prepare();
+      expect(await suggest()).toEqual({ pairs: [] });
+    });
+
+    it('cuts both bills by the dates', async () => {
+      await expense();
+      await bill();
+      for (const query of [
+        { date_from: '2026-10-04' },
+        { date_to: '2026-10-03' },
+      ]) {
+        expect(await suggest(query)).toEqual({ pairs: [] });
+      }
+      expect(
+        (await suggest({ date_from: '2026-10-03', date_to: '2026-10-04' }))
+          .pairs,
+      ).toHaveLength(1);
+    });
+
+    it('keeps the cap', async () => {
+      for (let i = 0; i < 11; i++) await expense();
+      for (let i = 0; i < 11; i++) await bill();
+      expect((await suggest()).pairs).toHaveLength(100);
+    });
+
+    it('asks as often for 20 expenses as for one', async () => {
+      const queries = async (): Promise<number> => {
+        const execute = jest.spyOn(orm.em.getConnection(), 'execute');
+        try {
+          expect((await suggest()).pairs).not.toEqual([]);
+          return execute.mock.calls.length;
+        } finally {
+          execute.mockRestore();
+        }
+      };
+      await expense();
+      await bill();
+      const once = await queries();
+      for (let i = 1; i < 20; i++) await expense();
+      expect(await queries()).toBe(once);
+    });
   });
 });
 

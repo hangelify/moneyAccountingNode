@@ -117,6 +117,14 @@ export class DuplicatePairDto {
 
   @ApiProperty({ enum: ['fiscal', 'strong', 'weak'] })
   match!: DuplicateMatch;
+
+  @ApiProperty({
+    isArray: true,
+    enum: MATCH_REASONS,
+    description:
+      'What was compared, as in possible_duplicates; the bills themselves have no reasons',
+  })
+  reasons!: MatchReason[];
 }
 
 export class DuplicateSuggestionsResponseDto {

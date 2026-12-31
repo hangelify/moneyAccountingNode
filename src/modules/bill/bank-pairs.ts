@@ -32,8 +32,16 @@ export interface BankHit {
   untouched: boolean;
 }
 
+/** The same, in the list of the household's pairs. */
+export interface BankPair {
+  bankBillId: string;
+  otherId: string;
+  match: RealMatch;
+}
+
 /** The operation of a bank expense as it is read, next to a `RawCandidate`. */
 interface RawCharge {
+  expense_id: string;
   charged: string;
   charged_currency: Currency;
   original_amount: string | null;
@@ -48,6 +56,9 @@ interface RawCharge {
   has_duplicate: boolean;
 }
 
+/** How many times a bill its charge may be; a bit more than a tip of 15%. */
+const MOST_CHARGED = '1.16';
+
 /** An operation `t` that is spent on a bill. */
 const IS_SPENT = `t.status in ('created', 'linked')`;
 
@@ -57,6 +68,7 @@ const IS_SPENT = `t.status in ('created', 'linked')`;
  * of the expense's own shop stands for it.
  */
 const chargeColumns = (expense: string): string => `
+              ${expense}.id as expense_id,
               t.amount::text as charged, t.currency::text as charged_currency,
               t.original_amount::text as original_amount,
               t.original_currency::text as original_currency,
@@ -76,14 +88,13 @@ const chargeColumns = (expense: string): string => `
 
 /**
  * An operation `t` whose days and sums a bill may have. A superset of what
- * the matcher takes, which allows a tip of 15%; `day` is used once and `sum`
- * four times.
+ * the matcher takes; `day` is used once and `sum` four times.
  */
 const isLikely = (day: string, sum: string): string => `
               ${day} between t.operation_date - ${String(DATE_SLACK_DAYS)}
                 and greatest(t.operation_date, t.booking_date) + ${String(DATE_SLACK_DAYS)}
-              and (abs(t.amount) between ${sum} and ${sum} * 1.16
-                or abs(t.original_amount) between ${sum} and ${sum} * 1.16)`;
+              and (abs(t.amount) between ${sum} and ${sum} * ${MOST_CHARGED}
+                or abs(t.original_amount) between ${sum} and ${sum} * ${MOST_CHARGED})`;
 
 /**
  * Live confirmed bank expenses that may be the purchase of `probe`: the
@@ -118,7 +129,7 @@ export async function findBankBills(
       ...(billId ? Array<string>(5).fill(billId) : []),
     ],
   );
-  return rate(rows, () => bill);
+  return rate(rows, () => bill).map(toHit);
 }
 
 /**
@@ -143,28 +154,97 @@ export async function findReceipts(
       order by b.created_at desc, b.id`,
     [bankBillId, householdId],
   );
-  return rate(rows, toCandidateRow);
+  return rate(rows, toCandidateRow).map(toHit);
+}
+
+/**
+ * Every bank expense with the free photo and manual bills that may be its
+ * purchase, dismissed pairs left out; the range is of both bills' dates. The
+ * sums are joined by equality, one for the purchase and one for the debited
+ * sum, and tips by the day, so not every pair is compared. One query.
+ */
+export async function findBankPairs(
+  em: EntityManager,
+  householdId: string,
+  range: { date_from?: string; date_to?: string },
+): Promise<BankPair[]> {
+  const inRange = `b.bill_date between coalesce(?::date, '-infinity')
+                       and coalesce(?::date, 'infinity')`;
+  const days = [range.date_from ?? null, range.date_to ?? null];
+  const rows = await runSql<RawCandidate & RawCharge>(
+    em,
+    `with charge as materialized (
+       select b.id as expense_id, t.id as operation_id,
+              coalesce(t.original_currency, t.currency) as currency,
+              abs(coalesce(t.original_amount, t.amount)) as purchase,
+              case when coalesce(t.original_currency, t.currency) = t.currency
+                   then abs(t.amount) end as debited,
+              t.operation_date,
+              greatest(t.operation_date, t.booking_date) as last_date
+         from bills b
+         join bank_transactions t on t.bill_id = b.id and ${IS_SPENT}
+        where b.household_id = ? and b.source = 'bank' and ${IS_CONFIRMED}
+          and ${inRange}
+     ), receipt as materialized (
+       select b.id, b.amount, b.currency, b.bill_date
+         from bills b
+        where b.household_id = ? and b.source in ('photo', 'manual')
+          and ${IS_CONFIRMED} and ${inRange}
+     ), pair as (
+       select c.expense_id, c.operation_id, r.id
+         from charge c
+        cross join lateral (values (c.purchase), (c.debited)) s (amount)
+         join receipt r on r.currency = c.currency and r.amount = s.amount
+          and r.bill_date between c.operation_date - ${String(DATE_SLACK_DAYS)}
+                              and c.last_date + ${String(DATE_SLACK_DAYS)}
+       union
+       select c.expense_id, c.operation_id, r.id
+         from charge c
+         join receipt r on r.currency = c.currency
+          and r.bill_date = c.operation_date
+          and c.purchase between r.amount and r.amount * ${MOST_CHARGED}
+     )
+     select ${CANDIDATE_COLUMNS}, ${chargeColumns('e')}
+       from ${CANDIDATE_TABLES}
+       join pair p on p.id = b.id
+       join bills e on e.id = p.expense_id
+       join bank_transactions t on t.id = p.operation_id
+      where ${IS_FREE} and ${isNotDismissed('e.id', 'b.id')}`,
+    [householdId, ...days, householdId, ...days],
+  );
+  return rate(rows, toCandidateRow).map(({ raw, match }) => ({
+    bankBillId: raw.expense_id,
+    otherId: raw.id,
+    match,
+  }));
+}
+
+interface Rated {
+  raw: RawCandidate & RawCharge;
+  match: RealMatch;
 }
 
 /** The pairs of `rows` the matcher takes, the nearest day first. */
 function rate(
   rows: (RawCandidate & RawCharge)[],
   billOf: (row: RawCandidate) => BillToMatch,
-): BankHit[] {
+): Rated[] {
   const keyOf = cachedNameKey();
   return rows
-    .flatMap((raw): BankHit[] => {
+    .flatMap((raw): Rated[] => {
       const charge = toCharge(raw);
       const bill = billOf(raw);
       const match = ratePair(
         { charge, key: keyOf(charge.raw_merchant) },
         { bill, key: keyOf(bill.market_name) },
       );
-      return isReal(match)
-        ? [{ row: toCandidateRow(raw), match, untouched: isUntouched(raw) }]
-        : [];
+      return isReal(match) ? [{ raw, match }] : [];
     })
     .toSorted((a, b) => a.match.day_distance - b.match.day_distance);
+}
+
+function toHit({ raw, match }: Rated): BankHit {
+  return { row: toCandidateRow(raw), match, untouched: isUntouched(raw) };
 }
 
 function toCharge(raw: RawCharge): BankCharge {

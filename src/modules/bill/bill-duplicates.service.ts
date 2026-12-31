@@ -9,9 +9,16 @@ import { EntityManager, LockMode } from '@mikro-orm/core';
 import { Bill } from '../../entities/bill.entity';
 import { BillStatus } from '../../types/bill-status.enum';
 import { BillSource } from '../../types/bill-source.enum';
-import { type BankHit, findBankBills, findReceipts } from './bank-pairs';
+import {
+  type BankHit,
+  type BankPair,
+  findBankBills,
+  findBankPairs,
+  findReceipts,
+} from './bank-pairs';
 import { dismissPairs, isNotDismissed } from './bill-dismissals';
 import {
+  betterMatch,
   mergeCandidates,
   rankCandidates,
   type CandidateRow,
@@ -160,6 +167,7 @@ export class BillDuplicatesService {
    * not dismissed. SQL only prefilters (a superset of what the ranker
    * accepts); the ranker decides and rates each pair. Two equi-joins (same
    * amount, currency and day; same receipt) keep it from comparing every pair.
+   * The operations of bank expenses are compared apart (HAN-83).
    */
   async suggestions(
     householdId: string,
@@ -180,7 +188,7 @@ export class BillDuplicatesService {
       range += ' AND bill_date <= ?';
       rangeParams.push(query.date_to);
     }
-    const pairs = (await conn.execute(
+    const ordinary = (await conn.execute(
       `WITH live AS (
          SELECT id, amount, currency::text AS currency, bill_date,
                 nullif(lower(trim(fiscal_register_id)), '') AS register,
@@ -203,7 +211,18 @@ export class BillDuplicatesService {
          FROM candidate c
         WHERE ${isNotDismissed('c.a_id', 'c.b_id')}`,
       [householdId, ...rangeParams],
-    )) as { a_id: string; b_id: string }[];
+    )) as PairIds[];
+    const bank = new Map(
+      (await findBankPairs(this.em, householdId, query)).map((pair) => {
+        const ids = idsOf(pair);
+        return [keyOf(ids), { ...ids, match: pair.match }] as const;
+      }),
+    );
+    // Those found both ways are listed once.
+    const pairs = [
+      ...ordinary.filter((pair) => !bank.has(keyOf(pair))),
+      ...bank.values(),
+    ];
     if (pairs.length === 0) return { pairs: [] };
 
     const ids = [...new Set(pairs.flatMap((p) => [p.a_id, p.b_id]))];
@@ -214,16 +233,20 @@ export class BillDuplicatesService {
     const byId = new Map(raw.map((r) => [r.id, toCandidateRow(r)]));
 
     const ranked: DuplicatePairDto[] = [];
-    for (const { a_id, b_id } of pairs) {
+    for (const pair of pairs) {
+      const { a_id, b_id } = pair;
       const a = byId.get(a_id);
       const b = byId.get(b_id);
       if (!a || !b) continue;
       const [hit] = rankCandidates(a, [b], { dateToleranceDays: 0, limit: 1 });
-      if (!hit) continue;
+      const operation = bank.get(keyOf(pair))?.match;
+      const match = betterMatch(hit?.match, operation?.level);
+      if (!match) continue;
       ranked.push({
         bill: toPossibleDuplicate(a),
         other: toPossibleDuplicate(b),
-        match: hit.match,
+        match,
+        reasons: operation?.reasons ?? hit?.reasons ?? [],
       });
     }
     ranked.sort(
@@ -464,4 +487,20 @@ function newest(p: DuplicatePairDto): string {
   return p.bill.bill_date > p.other.bill_date
     ? p.bill.bill_date
     : p.other.bill_date;
+}
+
+interface PairIds {
+  a_id: string;
+  b_id: string;
+}
+
+/** The smaller id first, as Postgres compares them. */
+function idsOf({ bankBillId, otherId }: BankPair): PairIds {
+  return bankBillId < otherId
+    ? { a_id: bankBillId, b_id: otherId }
+    : { a_id: otherId, b_id: bankBillId };
+}
+
+function keyOf({ a_id, b_id }: PairIds): string {
+  return `${a_id}|${b_id}`;
 }

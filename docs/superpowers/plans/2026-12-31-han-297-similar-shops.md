@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task, test-driven. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The preview of a bank statement lists its unknown shops with up to 3 similar shops of the budget, and confirming records the bank's names for the shops the user chose.
+**Goal:** The preview of a bank statement lists its unknown shops with up to 3 similar shops of the budget, and confirming records the bank's names for the shops the user chose; the list of a budget's shops returns the category each remembers.
 
 **Architecture:** A pure function in the market module ranks markets by trigrams through an in-memory index; `MarketService` reads the names with one query. The preview groups its unknown shops and adds the candidates. Confirming checks `shops` under the lock of the household's names and records the chosen names in one batch before `BankBillService.create` looks shops and categories up, so that service does not change.
 
@@ -22,7 +22,7 @@
 - No `eslint-disable`, `@ts-ignore`, `as any`; no change to lint, arch, jscpd, knip, Squawk or tsconfig settings or baselines. Another module is imported only through its `index.ts`.
 - **Checks to run:** `npm run type-check`, `npx eslint --max-warnings 0 <changed files>`, and the tests of what changed, by path (e2e files included). Never the whole `npm run verify`, a full unit or e2e suite, or `npm run build`: GitHub CI runs them.
 - Commits carry the configured git identity only: no `Co-Authored-By`, no «Generated with», no mention of Claude or AI authorship. Do not push.
-- Out of scope: the open question of the spec (the category in the list of markets).
+- The list of markets only gains `category`; `POST /markets`, `GET /markets/:id` and `PUT /markets/:id` answer as before.
 
 ## Test Environment
 
@@ -42,11 +42,11 @@ DB_HOST=127.0.0.1 DB_PORT=55497 DB_USER=postgres DB_PASSWORD=postgres E2E_DB_NAM
 
 ## Review Focus
 
-1. **Another statement or a receipt created the shop between the preview and confirming:** 400 for that entry, nothing written, no name moved. Pinned in Task 4.
-2. **The chosen shop is deleted while the import is being confirmed:** confirming waits, then 400. Pinned in Task 4.
-3. **Some branches of the chosen shop are skipped, or all of them:** the shop is remembered by the others; with all skipped nothing is remembered. Pinned in Task 4.
-4. **A name without letters or words (`***`, `24`), or of generic words only (`MARKET 24`):** listed, no candidates, no crash, can still be linked. Pinned in Tasks 1, 3 and 4.
-5. **The request is sent twice, the second time with other choices:** 200, nothing changes. Pinned in Task 4.
+1. **Another statement or a receipt created the shop between the preview and confirming:** 400 for that entry, nothing written, no name moved. Pinned in Task 5.
+2. **The chosen shop is deleted while the import is being confirmed:** confirming waits, then 400. Pinned in Task 5.
+3. **Some branches of the chosen shop are skipped, or all of them:** the shop is remembered by the others; with all skipped nothing is remembered. Pinned in Task 5.
+4. **A name without letters or words (`***`, `24`), or of generic words only (`MARKET 24`):** listed, no candidates, no crash, can still be linked. Pinned in Tasks 1, 4 and 5.
+5. **The request is sent twice, the second time with other choices:** 200, nothing changes. Pinned in Task 5.
 
 ---
 
@@ -160,15 +160,69 @@ linkNames(em: EntityManager, householdId: string, links: NameLink[]): Promise<vo
 
 ---
 
-### Task 3: Unknown shops in the preview
+### Task 3: The category in the list of markets
+
+**Files:**
+- Create: `src/modules/market/dto/market-category.dto.ts`, `src/modules/market/dto/market-list-item.dto.ts`
+- Modify: `src/modules/market/market-names.ts`, `src/modules/market/market.service.ts`, `src/modules/market/market.controller.ts`, `src/modules/market/decorators/api-responses.decorator.ts` (the list only), `README.md`
+- Test: `src/modules/market/market-category.int-spec.ts`, `src/modules/market/market.service.spec.ts`, `test/markets.e2e-spec.ts` (new)
+
+**Interfaces:**
+- Consumes: the category's JSON and joins shared in Task 2.
+- Produces:
+
+```ts
+// market-category.dto.ts: the shape of PreviewCategoryDto
+export class MarketCategoryDto {
+  category_id!: string;
+  sub_category_id!: string | null;
+  source!: MarketCategorySource;
+  confidence!: null;   // always: the shop remembers it
+}
+// market-list-item.dto.ts
+export class MarketListItemDto extends MarketResponseDto { category!: MarketCategoryDto | null }
+
+// market-names.ts
+/** The category each live market remembers, by the market's id; absent without one that acts. One query. */
+export async function marketCategories(em: EntityManager, householdId: string): Promise<Map<string, MarketCategory>>
+
+// MarketService
+listMarkets(householdId: string): Promise<MarketListItemDto[]>
+```
+
+- [ ] **Step 1: Write the failing int tests**, in `describe('the list of markets (HAN-297)')` of `market-category.int-spec.ts`:
+
+| Test | Assertion |
+|---|---|
+| `gives the category each market remembers` | Linella with Food and Shop by the user, another market with Fun by the AI, a third without: both ids, `source`, `confidence: null`; `sub_category_id: null` for Fun; `category: null` for the third |
+| `leaves out a deleted category` | Food deleted: `category: null` |
+| `keeps the category when its sub-category is gone` | Shop deleted, and in a second case moved to Fun: Food, `sub_category_id: null` |
+| `asks as often for any number of markets` | spy of the connection's `execute`: equal for 1 and 20 markets |
+| `leaves other answers as they were` | `getMarket` and `updateMarket` of Linella have no `category` property |
+
+- [ ] **Step 2: Write the failing e2e tests.** Data through `BankImportsClient.insert`.
+
+| Test | Assertion |
+|---|---|
+| `lists markets with their categories` | `GET /households/:hid/markets`: the category of one, `null` for the other; `id`, `name`, `created_at` and `bill_count` are there as before |
+| `documents the category of the list only` | Swagger: the list's items are `MarketListItemDto` with `category` nullable; the 200 of `GET :id` and `PUT :id` and the 201 of `POST` are `MarketResponseDto` without it |
+
+- [ ] **Step 3: Run them.** `E2E src/modules/market/market-category.int-spec.ts test/markets.e2e-spec.ts`. Expected: FAIL.
+- [ ] **Step 4: Implement.** `listMarkets` reads the categories with one query after the counts, and none when there is no market; the order and `bill_count` do not change. `README.md`: one sentence next to what it says about the category a shop remembers.
+- [ ] **Step 5: Check.** The command of step 3, `UNIT market.service`, `E2E src/modules/market/market-names.int-spec.ts src/modules/bill/bill-duplicates.int-spec.ts test/household-isolation.e2e-spec.ts`, type-check, ESLint on the changed files. Expected: PASS.
+- [ ] **Step 6: Commit** `feat(market): return the remembered category in the list of shops (HAN-297)`
+
+---
+
+### Task 4: Unknown shops in the preview
 
 **Files:**
 - Create: `src/modules/bank-import/unknown-shops.ts`
-- Modify: `src/modules/bank-import/bank-import-preview.service.ts`, `src/modules/bank-import/dto/bank-import-preview.dto.ts`
+- Modify: `src/modules/bank-import/bank-import-preview.service.ts`, `src/modules/bank-import/dto/bank-import-preview.dto.ts`, `src/modules/market/index.ts` (`MarketCategoryDto`)
 - Test: `src/modules/bank-import/unknown-shops.spec.ts` (new), `test/bank-import-preview.e2e-spec.ts`
 
 **Interfaces:**
-- Consumes: `KnownShops`, `MarketService.findSimilar`.
+- Consumes: `KnownShops`, `MarketService.findSimilar`, `MarketCategoryDto`.
 - Produces:
 
 ```ts
@@ -184,7 +238,7 @@ export interface UnknownShop {
 export function unknownShops(rows: BankTransaction[], shops: KnownShops): UnknownShop[]
 
 // bank-import-preview.dto.ts
-export class SimilarShopDto { market_id!: string; name!: string; score!: number; category!: PreviewCategoryDto | null }
+export class SimilarShopDto { market_id!: string; name!: string; score!: number; category!: MarketCategoryDto | null }
 export class UnknownShopDto { name!: string; row_ids!: string[]; similar!: SimilarShopDto[] }
 // BankImportPreviewDto
 unknown_shops!: UnknownShopDto[];
@@ -217,7 +271,7 @@ unknown_shops!: UnknownShopDto[];
 
 ---
 
-### Task 4: The choice at confirmation
+### Task 5: The choice at confirmation
 
 **Files:**
 - Create: `src/modules/bank-import/shop-choices.ts`
@@ -296,7 +350,7 @@ export function planShopChoices(args: {
 
 ---
 
-### Task 5: Over HTTP and docs
+### Task 6: Over HTTP and docs
 
 **Files:**
 - Modify: `src/modules/bank-import/bank-import.controller.ts`, `src/modules/bank-import/decorators/api-responses.decorator.ts`, `README.md`
@@ -315,7 +369,7 @@ export function planShopChoices(args: {
 | `refuses a malformed choice (HAN-297)` | `market_id: 'x'`: 400, `message` is a list |
 | `documents the choice (HAN-297)` | the Swagger schemas have `ConfirmBankImportDto.shops` (not required) and `BankImportPreviewDto.unknown_shops` |
 
-- [ ] **Step 2: Run them.** `E2E test/bank-import-confirm.e2e-spec.ts`. Expected: only `documents the choice` may fail, if Tasks 3 and 4 left a property undocumented. Any other failure is a bug of an earlier task: fix it there, with a test at that level.
+- [ ] **Step 2: Run them.** `E2E test/bank-import-confirm.e2e-spec.ts`. Expected: only `documents the choice` may fail, if Tasks 4 and 5 left a property undocumented. Any other failure is a bug of an earlier task: fix it there, with a test at that level.
 - [ ] **Step 3: Document.** Swagger of confirm: the operation says what `shops` does; the 400 says that `errors` names an entry of `shops` by `shops.transaction_id` or `shops.market_id` and its `index` there. `README.md`: a paragraph after `unasked_shops` about `unknown_shops` (what counts as unknown, how names are compared, 0.5, 3, four letters, one script); in the paragraphs about confirming, `shops`: one entry per shop, any live shop of the budget, the category, nothing remembered when no row becomes a bill, the errors, that a name is not moved.
 - [ ] **Step 4: Check.** The command of step 2, `E2E test/bank-import-preview.e2e-spec.ts`, type-check, ESLint on every changed file. Expected: PASS.
 - [ ] **Step 5: Commit** `docs(bank-import): describe similar shops and their choice (HAN-297)`, then `docker stop han297_postgres`.

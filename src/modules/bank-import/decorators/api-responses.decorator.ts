@@ -2,6 +2,7 @@ import { applyDecorators } from '@nestjs/common';
 import { ApiExtraModels, ApiResponse, getSchemaPath } from '@nestjs/swagger';
 import {
   AiErrorResponseDto,
+  BillDetailResponseDto,
   ManualBatchErrorResponseDto,
   ValidationErrorResponseDto,
 } from '../../bill';
@@ -168,7 +169,7 @@ export const ApiConfirmBankImportResponses = (): Decorator =>
     ApiResponse({
       status: 400,
       description:
-        'Malformed fields (message is a list), or decisions or shops that cannot be applied: errors names each decision by index (its place in decisions) and field, for a part split.1.category_id, then each entry of shops by its index there and the field shops.transaction_id or shops.market_id',
+        'Malformed fields (message is a list), or decisions or shops that cannot be applied: errors names each decision by index (its place in decisions) and field, for a part split.1.category_id, for a bill that cannot be linked bill_id, then each entry of shops by its index there and the field shops.transaction_id or shops.market_id',
       schema: {
         oneOf: [
           { $ref: getSchemaPath(ManualBatchErrorResponseDto) },
@@ -186,6 +187,26 @@ export const ApiConfirmBankImportResponses = (): Decorator =>
       status: 500,
       description: 'Our error; nothing is written',
     }),
+  );
+
+export const ApiUnlinkBankTransactionResponses = (): Decorator =>
+  applyDecorators(
+    ApiResponse({
+      status: 200,
+      description: 'The bill, without that operation',
+      type: BillDetailResponseDto,
+    }),
+    ApiResponse({
+      status: 400,
+      description:
+        'Malformed bill id, or the bill has no linked operation: it never had one, it was unlinked before, or it is a bank expense marked as a duplicate',
+    }),
+    accessErrors(),
+    ApiResponse({
+      status: 404,
+      description: 'No such bill in this household, or it is deleted',
+    }),
+    ApiResponse({ status: 500, description: 'Our error; nothing is written' }),
   );
 
 export const ApiCancelBankImportResponses = (): Decorator =>

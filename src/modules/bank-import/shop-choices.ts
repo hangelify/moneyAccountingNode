@@ -4,7 +4,7 @@ import type { KnownShops } from './bank-import-preview';
 import type { ImportShopDto } from './dto/confirm-bank-import.dto';
 import { shopKey } from './unknown-shops';
 
-type NameLinks = { marketId: string; name: string }[];
+export type NameLinks = { marketId: string; name: string }[];
 
 /** A row with the key of its shop, if it has one. */
 interface ShopRow {

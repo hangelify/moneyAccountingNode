@@ -1,4 +1,9 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  InternalServerErrorException,
+  type Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import type { BankImportStatus } from '../../types/bank-import-status.enum';
 
 export function importNotFound(importId: string): NotFoundException {
@@ -22,4 +27,17 @@ export function importNotPending(
 export function errorLabel(err: unknown): string {
   const { name, code } = err as { name?: unknown; code?: unknown };
   return `${String(name)}, code ${String(code)}`;
+}
+
+/**
+ * Logs an unexpected error by its label only and returns the 500 to throw:
+ * without a cause, which would bring the message of the database along.
+ */
+export function hiddenError(
+  log: Logger,
+  err: unknown,
+  { logged, answered }: { logged: string; answered: string },
+): InternalServerErrorException {
+  log.error(`${logged}: ${errorLabel(err)}`);
+  return new InternalServerErrorException(answered);
 }

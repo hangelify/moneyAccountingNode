@@ -46,9 +46,12 @@ describe('ConfirmBankImportDto', () => {
     expect(failuresOf({ decisions: [] })).toEqual([]);
   });
 
-  it.each(['create', 'skip', 'restore'])('accepts %s alone', (action) => {
-    expect(decisionFailures({ action })).toEqual([]);
-  });
+  it.each(['create', 'skip', 'restore', 'link'])(
+    'accepts %s alone',
+    (action) => {
+      expect(decisionFailures({ action })).toEqual([]);
+    },
+  );
 
   it('accepts every field', () => {
     expect(
@@ -80,7 +83,10 @@ describe('ConfirmBankImportDto', () => {
     ['a bad category', { category_id: 'x' }, 'category_id.isUuid'],
     ['a bad sub-category', { sub_category_id: 1 }, 'sub_category_id.isUuid'],
     ['a bad group', { group_id: '' }, 'group_id.isUuid'],
-    ['the action link', { action: 'link' }, 'action.isEnum'],
+    ['an unknown action', { action: 'merge' }, 'action.isEnum'],
+    ['a bad refused bill', { refused_bill_id: 'x' }, 'refused_bill_id.isUuid'],
+    ['an unknown main', { action: 'link', main: 'x' }, 'main.isEnum'],
+    ['a bad bill', { action: 'link', bill_id: 'x' }, 'bill_id.isUuid'],
     ['no action', { action: undefined }, 'action.isEnum'],
     ['1 part', { split: splitOf(1) }, 'split.arrayMinSize'],
     ['21 parts', { split: splitOf(21) }, 'split.arrayMaxSize'],
@@ -120,6 +126,14 @@ describe('ConfirmBankImportDto', () => {
     expect(decisionFailures({ no_category })).toEqual([]);
   });
 
+  it.each([undefined, null, 'bill', 'bank'])(
+    'accepts the bill of a link with main %s',
+    (main) => {
+      const over = { action: 'link', bill_id: randomUUID(), main };
+      expect(decisionFailures(over)).toEqual([]);
+    },
+  );
+
   it('trims a name', () => {
     const dto = build({ decisions: [decision({ name: ' Аренда ' })] });
     expect(dto.decisions[0]?.name).toBe('Аренда');
@@ -133,6 +147,8 @@ describe('ConfirmBankImportDto', () => {
         group_id: null,
         split: null,
         name: null,
+        bill_id: null,
+        refused_bill_id: null,
         remember_category: null,
       }),
     ).toEqual([]);

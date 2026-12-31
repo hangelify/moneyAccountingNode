@@ -1,8 +1,10 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, OmitType } from '@nestjs/swagger';
 import { BankImportStatus } from '../../../types/bank-import-status.enum';
 import { BankTransactionType } from '../../../types/bank-transaction-type.enum';
+import { BillSource } from '../../../types/bill-source.enum';
 import { Currency } from '../../../types/currency.enum';
 import { MarketCategorySource } from '../../../types/market-category-source.enum';
+import { type MatchReason, PossibleDuplicateDto } from '../../bill';
 import { MarketCategoryDto } from '../../market';
 import { BankImportDto } from './bank-import-response.dto';
 import { StatementWarningDto } from './statement-warning.dto';
@@ -48,6 +50,31 @@ export class PreviewCategoryDto {
       'How sure the AI is of its suggestion; null for a category the shop remembers',
   })
   confidence!: number | null;
+}
+
+/** A bill of the household that seems to be the same purchase (HAN-80). */
+export class CandidateBillDto extends OmitType(PossibleDuplicateDto, [
+  'match',
+] as const) {
+  @ApiProperty({
+    enum: BillSource,
+    description: 'Never bank: an operation has made that bill already',
+  })
+  source!: BillSource;
+
+  @ApiProperty({
+    isArray: true,
+    enum: [
+      'same_amount',
+      'amount_above_bill',
+      'same_market',
+      'other_market',
+      'unknown_market',
+    ],
+    description:
+      'What was compared: the sum, then the shop. same_amount: the sum of the purchase, or the debited one with a fee in the currency of the account; amount_above_bill: up to 15% more than the bill, as with a tip',
+  })
+  reasons!: MatchReason[];
 }
 
 export class PreviewRowDto {
@@ -100,12 +127,12 @@ export class PreviewRowDto {
   category!: PreviewCategoryDto | null;
 
   @ApiProperty({
-    type: 'object',
-    additionalProperties: false,
+    type: CandidateBillDto,
     nullable: true,
-    description: 'Always null for now: bills are not matched yet',
+    description:
+      'The bill the purchase seems to be already, looked for at every read; null outside linked and maybe_linked',
   })
-  candidate_bill!: null;
+  candidate_bill!: CandidateBillDto | null;
 }
 
 export class PreviewGroupDto extends PreviewTotalsDto {
@@ -132,14 +159,22 @@ export class SkippedPreviewGroupDto extends PreviewGroupDto {
 export class PreviewGroupsDto {
   @ApiProperty({
     type: PreviewGroupDto,
-    description: 'Expenses that will become bills',
+    description: 'Expenses no bill was found for: they will become bills',
   })
   new!: PreviewGroupDto;
 
-  @ApiProperty({ type: PreviewGroupDto, description: 'Empty for now' })
+  @ApiProperty({
+    type: PreviewGroupDto,
+    description:
+      'Expenses that are bills already: the sum and the shop are the same. Their status is still new',
+  })
   linked!: PreviewGroupDto;
 
-  @ApiProperty({ type: PreviewGroupDto, description: 'Empty for now' })
+  @ApiProperty({
+    type: PreviewGroupDto,
+    description:
+      'Expenses that may be bills already, which only the user can tell. Their status is still new',
+  })
   maybe_linked!: PreviewGroupDto;
 
   @ApiProperty({

@@ -25,6 +25,13 @@ export enum ImportAction {
   CREATE = 'create',
   SKIP = 'skip',
   RESTORE = 'restore',
+  LINK = 'link',
+}
+
+/** Which of the two is counted when a row is linked to a bill. */
+export enum LinkMain {
+  BILL = 'bill',
+  BANK = 'bank',
 }
 
 export class ImportSplitPartDto extends OmitType(ManualBatchPartDto, [
@@ -40,10 +47,38 @@ export class ImportDecisionDto {
   @ApiProperty({
     enum: ImportAction,
     description:
-      'create: a new expense becomes a bill; skip: any row stays without one; restore: a charge that is skipped or already_imported becomes a bill',
+      'create: a new expense becomes a bill; skip: any row stays without one; restore: a charge that is skipped or already_imported becomes a bill; link: a new expense is a bill of the household already, bill_id',
   })
   @IsEnum(ImportAction)
   action!: ImportAction;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'With link, and required there: any confirmed bill of the household without a bank operation, not only the candidate_bill of the preview. One bill takes one row',
+  })
+  @IsUUID()
+  @IsOptional()
+  bill_id?: string;
+
+  @ApiPropertyOptional({
+    enum: LinkMain,
+    default: LinkMain.BILL,
+    description:
+      'With link only. bill: the bill stays as it is and only gets the operation. bank: the expense becomes a bill of the debited sum in the shop of the bill, which becomes its duplicate; undo it with unmark-duplicate',
+  })
+  @IsEnum(LinkMain)
+  @IsOptional()
+  main?: LinkMain;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'With create only: the bill of the household this expense is not, as candidate_bill. The two are not suggested as duplicates any more',
+  })
+  @IsUUID()
+  @IsOptional()
+  refused_bill_id?: string;
 
   @ApiPropertyOptional({
     format: 'uuid',

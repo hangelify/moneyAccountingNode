@@ -3,14 +3,25 @@
 // The Nest module is not exported here: import it from ./<m>.module, so
 // loading this barrel never pulls the module graph (and its cycles) in.
 
+export {
+  assignBills,
+  type BankMatch,
+  type CandidateBill,
+  type ChargeToMatch,
+} from './bank-bill-assign';
+export { billedSum, type MatchReason } from './bank-bill-match';
 export { type BankExpense, BankBillService } from './bank-bill.service';
+export { BankLinkService } from './bank-link.service';
 export type { BillBatchResponseDto } from './batch/dto/bill-batch-response.dto';
 export type { BillDashboardResponseDto } from './dto/bill-dashboard.dto';
-export type {
+export {
   BillDetailResponseDto,
-  DraftListResponseDto,
+  type DraftListResponseDto,
 } from './dto/bill-detail-response.dto';
-export type { DuplicateSuggestionsResponseDto } from './dto/bill-duplicates.dto';
+export {
+  type DuplicateSuggestionsResponseDto,
+  PossibleDuplicateDto,
+} from './dto/bill-duplicates.dto';
 export type { BillListResponseDto } from './dto/bill-list-response.dto';
 export { ManualBatchPartDto } from './dto/manual-batch.dto';
 export {

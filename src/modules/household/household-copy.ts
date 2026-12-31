@@ -195,7 +195,8 @@ const TABLE_COPIES: Readonly<Record<CopiedTable, TableCopy>> = {
         then 'skipped_by_user' else s.status end`,
       // Personal data the copy has no use for.
       ...clearedBankText('s'),
-      // Read only while an import is pending, and none of those is copied.
+      // Read while an import is pending, and none of those is copied; and
+      // when a link is undone, which then falls back on no category.
       category_id: 'null',
       sub_category_id: 'null',
       category_confidence: 'null',

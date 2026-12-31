@@ -2,10 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { EntityManager } from '@mikro-orm/core';
 import type { BankTransaction } from '../../entities/bank-transaction.entity';
 import { Category } from '../../entities/category.entity';
-import { loadBatchRefs } from '../bill';
+import { BankLinkService, loadBatchRefs } from '../bill';
 import { MarketService } from '../market';
 import { countByStatus, toImportDto } from './bank-import.mapper';
 import { type KnownShops, toPreviewGroups } from './bank-import-preview';
+import { chargesOf } from './bill-charges';
 import type {
   BankImportPreviewDto,
   UnknownShopDto,
@@ -20,6 +21,7 @@ export class BankImportPreviewService {
   constructor(
     private readonly em: EntityManager,
     private readonly markets: MarketService,
+    private readonly links: BankLinkService,
   ) {}
 
   /** 409 unless the import is pending. Writes nothing. */
@@ -48,12 +50,18 @@ export class BankImportPreviewService {
         household: householdId,
         deleted_at: null,
       })) > 0;
+    // Looked for at every read: a bill may have changed since the last one.
+    const matches = await this.links.findMatches(
+      em,
+      householdId,
+      chargesOf(rows, shops),
+    );
     return Object.assign(toImportDto(found, countByStatus(rows)), {
       currency: rows[0]?.currency ?? null,
       warnings: found.warnings,
       unasked_shops: askable ? unasked : 0,
       unknown_shops: await this.unknownShops(householdId, rows, shops),
-      groups: toPreviewGroups(rows, shops, refs),
+      groups: toPreviewGroups(rows, shops, refs, matches),
     });
   }
 

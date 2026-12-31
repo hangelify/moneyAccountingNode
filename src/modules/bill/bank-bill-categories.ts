@@ -41,7 +41,7 @@ export async function findTargets(
     householdId,
     [
       ...[...shops.values()].map(({ category }) => category),
-      ...expenses.map(({ suggested }) => suggested),
+      ...expenses.flatMap(({ suggested, shop }) => [suggested, shop?.category]),
     ].map((target) => ({
       amount: 0,
       category_id: target?.category_id,
@@ -68,9 +68,12 @@ function targetOf(
       source: MarketCategorySource.USER,
     };
   }
-  const rule = liveTarget(shops.get(expense.merchant ?? '')?.category, live);
+  const { shop } = expense;
+  const remembered = shop ?? shops.get(expense.merchant ?? '');
+  const rule = liveTarget(remembered?.category, live);
   if (rule) return { target: rule };
   const suggestion = liveTarget(expense.suggested, live);
+  if (suggestion && shop?.has_category) return { target: suggestion };
   return suggestion
     ? { target: suggestion, source: MarketCategorySource.AI }
     : { target: {} };

@@ -128,7 +128,7 @@ export class BankImportController {
   @ApiOperation({
     summary: 'Turn a pending import into bills by the decisions about its rows',
     description:
-      'All or nothing. A bill is in the currency of the purchase; in the currency of the account it is the debited amount, fee included. Without a decision a new row becomes a bill and the others stay as they are. An entry of shops puts all purchases of an unknown shop into a shop of the household, which remembers the name; its category then acts instead of the suggested one. A confirmed import answers with its current counts, and the decisions and shops do nothing.',
+      'All or nothing. A bill is in the currency of the purchase; in the currency of the account it is the debited amount, fee included. Without a decision a new row that surely matches a bill of the household (linked in the preview) is linked to it, any other new row, maybe_linked too, becomes a bill, and the rest stay as they are. link puts the operation on a bill the household has: main says which of the two is counted, and the shop of the bill remembers the name the bank gave. An entry of shops puts all purchases of an unknown shop into a shop of the household, which remembers the name; its category then acts instead of the suggested one. A confirmed import answers with its current counts, and the decisions and shops do nothing.',
   })
   @ApiParam(IMPORT_ID_PARAM)
   @ApiConfirmBankImportResponses()

@@ -1,16 +1,10 @@
-import {
-  HttpException,
-  Injectable,
-  InternalServerErrorException,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import {
   EntityManager,
   LockMode,
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
-import { uuids } from '../../common/utils/uuid-array';
+import { isDeadlock, withRetries } from '../../common/utils/deadlock';
 import { BankImport } from '../../entities/bank-import.entity';
 import {
   BANK_TRANSACTIONS_BANK_TX_ID_UNIQUE,
@@ -19,49 +13,18 @@ import {
 } from '../../entities/bank-transaction.entity';
 import type { Bill } from '../../entities/bill.entity';
 import { BankImportStatus } from '../../types/bank-import-status.enum';
-import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import type { Currency } from '../../types/currency.enum';
-import { BankBillService, rejectRows } from '../bill';
-import { MarketService } from '../market';
+import { BankBillService } from '../bill';
 import {
-  errorLabel,
+  hiddenError,
   importNotFound,
   importNotPending,
 } from './bank-import.errors';
 import { countByStatus, toImportDto } from './bank-import.mapper';
-import { BankTransactionDedupService } from './bank-transaction-dedup.service';
-import { type ConfirmPlan, planConfirm } from './confirm-plan';
+import { type Confirmation, ConfirmPlanner } from './confirm-planner.service';
+import { ConfirmWriter } from './confirm-writer.service';
 import type { BankImportDto } from './dto/bank-import-response.dto';
-import {
-  ImportAction,
-  type ImportDecisionDto,
-  type ImportShopDto,
-} from './dto/confirm-bank-import.dto';
-import { shopTexts } from './pending-import';
-import { planShopChoices, type ShopChoices } from './shop-choices';
-
-const MAX_ATTEMPTS = 3;
-
-/** Rows whose operation another row of the household holds as a bill. */
-const SPENT = `
-  select t.id from bank_transactions t
-  where t.id = any(?::uuid[]) and exists (
-    select 1 from bank_transactions o
-    where o.household_id = t.household_id and o.id <> t.id
-      and o.status in ('created', 'linked')
-      and (o.id = t.duplicate_of_id or o.bank_tx_id = t.bank_tx_id
-           or (o.bank_tx_id is null and t.bank_tx_id is null
-               and o.fingerprint = t.fingerprint))
-  )`;
-
-interface Confirmation {
-  householdId: string;
-  userId: string;
-  importId: string;
-  decisions: ImportDecisionDto[];
-  /** The household's shops the user chose for unknown ones. */
-  shops?: ImportShopDto[] | null;
-}
+import { lockHousehold } from './lock-household';
 
 interface Confirmed {
   answer: BankImportDto;
@@ -82,8 +45,8 @@ export class BankImportConfirmService {
   constructor(
     private readonly em: EntityManager,
     private readonly bills: BankBillService,
-    private readonly dedup: BankTransactionDedupService,
-    private readonly markets: MarketService,
+    private readonly planner: ConfirmPlanner,
+    private readonly writer: ConfirmWriter,
   ) {}
 
   /** A confirmed import answers as it is now: the decisions and shops do nothing. */
@@ -94,25 +57,22 @@ export class BankImportConfirmService {
     return answer;
   }
 
-  /** Tries again when another import turned the same operation into a bill. */
+  /**
+   * Tries again when another import turned the same operation into a bill, and
+   * after a deadlock with an edit of the bills or the shops.
+   */
   private async write(args: Confirmation): Promise<Confirmed> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await this.em
-          .fork()
-          .transactional((tx) => this.attempt(tx, args));
-      } catch (err) {
-        if (err instanceof HttpException) throw err;
-        if (isLostRace(err) && attempt < MAX_ATTEMPTS) continue;
-        // Not the message: the one of the database may quote the row.
-        this.log.error(
-          `Bank import ${args.importId} was not confirmed: ${errorLabel(err)}`,
-        );
-        // Without a cause, which would bring that message along.
-        throw new InternalServerErrorException(
-          'The statement could not be confirmed',
-        );
-      }
+    try {
+      return await withRetries(
+        () => this.em.fork().transactional((tx) => this.attempt(tx, args)),
+        { isRetried: (err) => isLostRace(err) || isDeadlock(err) },
+      );
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw hiddenError(this.log, err, {
+        logged: `Bank import ${args.importId} was not confirmed`,
+        answered: 'The statement could not be confirmed',
+      });
     }
   }
 
@@ -146,131 +106,13 @@ export class BankImportConfirmService {
       );
     }
 
-    const plan = await this.plan(tx, importId, rows, args.decisions);
-    const bills = await this.apply(tx, args, rows, plan);
+    const plan = await this.planner.plan(tx, args, rows);
+    const bills = await this.writer.apply(tx, args, rows, plan);
     found.status = BankImportStatus.CONFIRMED;
     found.confirmed_at = new Date();
     await tx.flush();
     return { answer: answer(), currency, bills };
   }
-
-  private async plan(
-    tx: EntityManager,
-    importId: string,
-    rows: BankTransaction[],
-    decisions: ImportDecisionDto[],
-  ): Promise<ConfirmPlan> {
-    const before = new Map(rows.map(({ id, status }) => [id, status]));
-    // Another statement may have been confirmed since the upload.
-    await this.dedup.markAlreadyImported(tx, importId);
-    const spent = await findSpent(
-      tx,
-      decisions
-        .filter(
-          ({ action, transaction_id: id }) =>
-            action === ImportAction.RESTORE && before.has(id),
-        )
-        .map(({ transaction_id }) => transaction_id),
-    );
-    return planConfirm(rows, before, spent, decisions);
-  }
-
-  /** Writes the bills and the outcome of the rows; 400 with every error. */
-  private async apply(
-    tx: EntityManager,
-    args: Confirmation,
-    rows: BankTransaction[],
-    plan: ConfirmPlan,
-  ): Promise<Bill[]> {
-    const { householdId, userId } = args;
-    const expenses = plan.expenses.map(({ expense }) => expense);
-    const checked = await this.bills.check(tx, householdId, expenses);
-    const chosen = await this.planShops(tx, args, rows, plan);
-    const errors = [
-      ...[...plan.errors, ...checked.errors].toSorted(
-        (a, b) => a.index - b.index,
-      ),
-      ...chosen.errors,
-    ];
-    if (errors.length > 0) rejectRows(errors);
-    // Before the bills, which find their shops by these names.
-    if (chosen.links.length > 0) {
-      await this.markets.linkNames(tx, householdId, chosen.links);
-    }
-    const bills = await this.bills.create(
-      tx,
-      { householdId, userId, refused: plan.refused },
-      expenses,
-      checked,
-    );
-    for (const [position, { row }] of plan.expenses.entries()) {
-      row.status = BankTransactionStatus.CREATED;
-      row.bill = bills[position];
-      row.duplicate_of = null;
-    }
-    for (const row of plan.skipped) {
-      row.status = BankTransactionStatus.SKIPPED_BY_USER;
-      row.duplicate_of = null;
-    }
-    return bills;
-  }
-
-  /** What the chosen shops are to remember; it stays true until `tx` ends. */
-  private async planShops(
-    tx: EntityManager,
-    { householdId, shops: choices }: Confirmation,
-    rows: BankTransaction[],
-    { expenses }: ConfirmPlan,
-  ): Promise<ShopChoices> {
-    if (!choices?.length) return { links: [], errors: [] };
-    await this.markets.lockNames(tx, householdId);
-    const texts = shopTexts(rows);
-    return planShopChoices({
-      rows,
-      shops: await this.markets.findByNames(householdId, texts, tx),
-      live: await this.markets.holdLive(
-        tx,
-        householdId,
-        choices.map(({ market_id }) => market_id),
-      ),
-      billed: new Set(expenses.map(({ row }) => row.id)),
-      choices,
-    });
-  }
-}
-
-/**
- * The currency of a live household, locked as its delete locks it: the two
- * wait for each other, and so do two confirmations.
- */
-async function lockHousehold(
-  tx: EntityManager,
-  householdId: string,
-): Promise<Currency> {
-  const [household] = (await tx.getConnection().execute(
-    `select currency from households
-     where id = ? and deleted_at is null for no key update`,
-    [householdId],
-    'all',
-    tx.getTransactionContext(),
-  )) as { currency: Currency }[];
-  if (!household) {
-    throw new NotFoundException(`Household with ID ${householdId} not found`);
-  }
-  return household.currency;
-}
-
-async function findSpent(
-  tx: EntityManager,
-  ids: string[],
-): Promise<Set<string>> {
-  if (ids.length === 0) return new Set();
-  const rows = (await tx
-    .getConnection()
-    .execute(SPENT, [uuids(ids)], 'all', tx.getTransactionContext())) as {
-    id: string;
-  }[];
-  return new Set(rows.map(({ id }) => id));
 }
 
 function isLostRace(err: unknown): boolean {

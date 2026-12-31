@@ -14,23 +14,23 @@ import { CreateMarketDto } from './dto/create-market.dto';
 import { UpdateMarketDto } from './dto/update-market.dto';
 import type { MarketListItemDto } from './dto/market-list-item.dto';
 import { MarketResponseDto } from './dto/market-response.dto';
+import { insertMarket } from './market-insert';
 import {
   type MarketCategoryWrite,
   writeMarketCategory,
 } from './market-category';
 import {
-  execRows,
   type FoundMarket,
   holdLiveMarkets,
   listNamedMarkets,
   lockMarketNames,
   lookupMarkets,
   marketCategories,
+  moveRecordedNames,
   type MarketCategory,
   type NameLink,
   recordName,
   recordNames,
-  toStoredName,
 } from './market-names';
 import { rankSimilar, type SimilarMarket } from './similar-markets';
 
@@ -93,7 +93,7 @@ export class MarketService {
 
     await lockMarketNames(em, householdId);
     const found = await this.lookup(em, householdId, dto.name);
-    const id = found?.market_id ?? (await this.insert(em, householdId, dto));
+    const id = found?.market_id ?? (await insertMarket(em, householdId, dto));
     await recordName(em, { householdId, marketId: id, name: dto.name, source });
     return em.findOneOrFail(Market, id);
   }
@@ -162,6 +162,28 @@ export class MarketService {
     });
   }
 
+  /** The live category each live market remembers, by the market's id. */
+  categoriesOf(
+    em: EntityManager,
+    householdId: string,
+  ): Promise<Map<string, MarketCategory>> {
+    return marketCategories(em, householdId);
+  }
+
+  /**
+   * Makes the bank's names, with all names of their keys, lead to these
+   * markets, also from another live one (HAN-288); needs `lockNames` and live
+   * markets. A market's own name still leads to it.
+   */
+  async moveNames(
+    em: EntityManager,
+    householdId: string,
+    links: NameLink[],
+  ): Promise<void> {
+    await moveRecordedNames(em, householdId, links);
+    await this.linkNames(em, householdId, links);
+  }
+
   /**
    * Remembers the category for the market's future bank expenses, in the
    * caller's transaction; false when nothing was written
@@ -180,47 +202,6 @@ export class MarketService {
     name: string,
   ): Promise<FoundMarket | undefined> {
     return (await lookupMarkets(em, householdId, [name])).get(name);
-  }
-
-  /** Inserts a market for a name; returns its id. */
-  private async insert(
-    em: EntityManager,
-    householdId: string,
-    dto: { name: string; city?: string; country?: string; address?: string },
-  ): Promise<string> {
-    const { display } = toStoredName(dto.name);
-    // The previous version takes no lock during a deploy: its concurrent
-    // insert of the same name is waited for and then read back below, instead
-    // of the unique violation aborting the caller's transaction.
-    const inserted = await execRows<{ id: string }>(
-      em,
-      `INSERT INTO markets (name, city, country, address, household_id)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (household_id, lower(name)) WHERE deleted_at IS NULL
-       DO NOTHING
-       RETURNING id`,
-      [
-        display,
-        dto.city ?? null,
-        dto.country ?? null,
-        dto.address ?? null,
-        householdId,
-      ],
-    );
-    const [row] = inserted.length
-      ? inserted
-      : await execRows<{ id: string }>(
-          em,
-          `SELECT id FROM markets
-           WHERE  household_id = ? AND lower(name) = lower(?)
-             AND  deleted_at IS NULL`,
-          [householdId, display],
-        );
-    if (!row) {
-      // The insert hit the unique index, so the select must see that row.
-      throw new Error(`Market "${display}" neither inserted nor found`);
-    }
-    return row.id;
   }
 
   /** With the category each market remembers, most used first. */

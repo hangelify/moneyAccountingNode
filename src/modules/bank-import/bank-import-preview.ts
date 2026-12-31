@@ -3,9 +3,10 @@ import type { BankTransaction } from '../../entities/bank-transaction.entity';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import { BankTransactionType } from '../../types/bank-transaction-type.enum';
 import { MarketCategorySource } from '../../types/market-category-source.enum';
-import { type BatchRefs, liveTarget } from '../bill';
+import { type BankMatch, type BatchRefs, liveTarget } from '../bill';
 import type { MarketService } from '../market';
 import type {
+  CandidateBillDto,
   PreviewCategoryDto,
   PreviewGroupDto,
   PreviewGroupsDto,
@@ -32,18 +33,31 @@ const GROUP_OF: Record<BankTransactionStatus, keyof PreviewGroupsDto> = {
   [BankTransactionStatus.SKIPPED_BY_USER]: 'skipped',
 };
 
-/** `rows` in the order of the statement, which the groups keep. */
+const GROUP_OF_MATCH = {
+  strong: 'linked',
+  weak: 'maybe_linked',
+} as const;
+
+/**
+ * `rows` in the order of the statement, which the groups keep; `matches` has
+ * the bill of the new rows that seem to be one already (HAN-80).
+ */
 export function toPreviewGroups(
   rows: BankTransaction[],
   shops: KnownShops,
   refs: SuggestedRefs,
+  matches: Map<string, BankMatch>,
 ): PreviewGroupsDto {
+  const groupOf = ({ id, status }: BankTransaction): keyof PreviewGroupsDto => {
+    const match = matches.get(id);
+    return match ? GROUP_OF_MATCH[match.level] : GROUP_OF[status];
+  };
   const inGroup = (group: keyof PreviewGroupsDto): BankTransaction[] =>
-    rows.filter(({ status }) => GROUP_OF[status] === group);
+    rows.filter((row) => groupOf(row) === group);
   const toGroup = (group: keyof PreviewGroupsDto): PreviewGroupDto => {
     const own = inGroup(group);
     return Object.assign(totalsOf(own), {
-      rows: own.map((row) => toRow(row, shops, refs)),
+      rows: own.map((row) => toRow(row, shops, refs, matches.get(row.id))),
     });
   };
   return {
@@ -84,6 +98,7 @@ function toRow(
   row: BankTransaction,
   shops: KnownShops,
   refs: SuggestedRefs,
+  match: BankMatch | undefined,
 ): PreviewRowDto {
   const expense = row.type === BankTransactionType.EXPENSE;
   const shop = expense ? shops.get(row.raw_merchant) : undefined;
@@ -100,7 +115,20 @@ function toRow(
     original_currency: row.original_currency ?? null,
     merchant: shop?.name ?? cleaned?.display ?? row.raw_merchant,
     category: expense ? categoryOf(row, shop?.category, refs) : null,
-    candidate_bill: null,
+    candidate_bill: match ? toCandidate(match) : null,
+  };
+}
+
+function toCandidate({ bill, reasons }: BankMatch): CandidateBillDto {
+  return {
+    id: bill.id,
+    bill_date: bill.bill_date,
+    total_amount: bill.amount,
+    currency: bill.currency,
+    market_name: bill.market_name,
+    created_by_name: bill.created_by_name,
+    source: bill.source,
+    reasons,
   };
 }
 

@@ -1,4 +1,5 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { MikroORM } from '@mikro-orm/postgresql';
 import request from 'supertest';
 import {
@@ -337,6 +338,161 @@ describe('Bank import preview (e2e)', () => {
 
       expect(await queries(many)).toBe(forOne);
       expect(forOne - (await queries(known))).toBe(1);
+    });
+  });
+
+  describe('bills of the household (HAN-80)', () => {
+    const addBill = (row = {}): Promise<string> =>
+      imports.insert('bills', {
+        household_id: user.householdId,
+        market_name_raw: 'Linella',
+        amount: '55.69',
+        currency: 'MDL',
+        bill_date: '2026-06-05',
+        status: 'confirmed',
+        source: 'photo',
+        ...row,
+      });
+
+    const idsOf = ({ rows }: { rows: { id: string }[] }): string[] =>
+      rows.map(({ id }) => id);
+
+    it('shows the bills some purchases are already', async () => {
+      const photo = await addBill();
+      const manual = await addBill({
+        source: 'manual',
+        amount: '7.00',
+        market_name_raw: 'KFC',
+      });
+      const id = await imports.addImport(user.householdId);
+      const add = (index: number, amount: string): Promise<string> =>
+        imports.addRow(user.householdId, id, index, { amount });
+      const sure = await add(0, '-55.69');
+      const doubtful = await add(1, '-7.00');
+      const alone = await add(2, '-3.00');
+
+      const { counts, groups } = await preview(id);
+
+      expect(groups.linked).toMatchObject({
+        count: 1,
+        sum_out: '-55.69',
+        rows: [
+          {
+            id: sure,
+            candidate_bill: {
+              id: photo,
+              bill_date: '2026-06-05',
+              total_amount: 55.69,
+              currency: 'MDL',
+              market_name: 'Linella',
+              created_by_name: null,
+              source: 'photo',
+              reasons: ['same_amount', 'same_market'],
+            },
+          },
+        ],
+      });
+      expect(groups.maybe_linked).toMatchObject({
+        count: 1,
+        sum_out: '-7.00',
+        rows: [
+          {
+            id: doubtful,
+            candidate_bill: {
+              id: manual,
+              reasons: ['same_amount', 'other_market'],
+            },
+          },
+        ],
+      });
+      expect(groups.new).toMatchObject({
+        count: 1,
+        sum_out: '-3.00',
+        rows: [{ id: alone, candidate_bill: null }],
+      });
+      expect(counts.new).toBe(3);
+      expect(
+        await imports.sql(
+          'select distinct status, bill_id from bank_transactions where import_id = ?',
+          [id],
+        ),
+      ).toEqual([{ status: 'new', bill_id: null }]);
+    });
+
+    it('gives one bill to one of two equal purchases', async () => {
+      await addBill();
+      const id = await imports.addImport(user.householdId);
+      const first = await imports.addRow(user.householdId, id, 0);
+      const second = await imports.addRow(user.householdId, id, 1);
+
+      const { groups } = await preview(id);
+
+      expect(idsOf(groups.linked)).toEqual([first]);
+      expect(idsOf(groups.new)).toEqual([second]);
+    });
+
+    it('does not change the unknown shops', async () => {
+      const id = await imports.addImport(user.householdId);
+      await imports.addRow(user.householdId, id, 0);
+      const before = await preview(id);
+      expect(before.unasked_shops).toBe(1);
+
+      await addBill();
+
+      const after = await preview(id);
+      expect(after.groups.linked.count).toBe(1);
+      expect(after.unknown_shops).toEqual(before.unknown_shops);
+      expect(after.unasked_shops).toBe(1);
+    });
+
+    it('reads with the same number of queries', async () => {
+      const connection = app.get(MikroORM).em.getConnection();
+      const queries = async (rows: number): Promise<number> => {
+        const id = await imports.addImport(user.householdId);
+        for (let index = 0; index < rows; index++) {
+          await addBill();
+          await imports.addRow(user.householdId, id, index);
+        }
+        const execute = jest.spyOn(connection, 'execute');
+        try {
+          expect((await preview(id)).groups.linked.count).toBe(rows);
+          return execute.mock.calls.length;
+        } finally {
+          execute.mockRestore();
+        }
+      };
+      await queries(1);
+      expect(await queries(20)).toBe(await queries(1));
+    });
+
+    it('is documented', () => {
+      const { components } = SwaggerModule.createDocument(
+        app,
+        new DocumentBuilder().build(),
+      );
+      expect(components?.schemas?.['PreviewRowDto']).toMatchObject({
+        properties: {
+          candidate_bill: {
+            nullable: true,
+            allOf: [{ $ref: '#/components/schemas/CandidateBillDto' }],
+          },
+        },
+      });
+      const candidate = components?.schemas?.['CandidateBillDto'];
+      expect(
+        Object.keys(
+          (candidate as { properties: Record<string, unknown> }).properties,
+        ).toSorted(),
+      ).toEqual([
+        'bill_date',
+        'created_by_name',
+        'currency',
+        'id',
+        'market_name',
+        'reasons',
+        'source',
+        'total_amount',
+      ]);
     });
   });
 

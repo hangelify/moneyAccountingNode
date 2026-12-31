@@ -666,6 +666,94 @@ describe('market names (PostgreSQL)', () => {
       expect(await namesOf(casa)).toEqual([['ABCD 2', null, 'bank']]);
     });
 
+    describe('moving names (HAN-288)', () => {
+      const move = (...links: [string, string][]): Promise<void> =>
+        service().moveNames(
+          orm.em,
+          householdId,
+          links.map(([marketId, name]) => ({ marketId, name })),
+        );
+
+      it('moves a name with every name of its key', async () => {
+        const linela = await insertMarket('Linela');
+        const linella = await insertMarket('Linella');
+        await insertName(linela, 'LINELA SRL', 'linela');
+        await insertName(linela, 'LINELA 7', 'linela');
+        await insertName(linela, 'ABCD 1', 'abcd');
+        await sql(
+          `insert into bills (household_id, market_id, amount, bill_date)
+           values (?, ?, 1, '2026-06-05')`,
+          [householdId, linela],
+        );
+
+        await move([linella, 'LINELA SRL']);
+
+        expect(
+          await leadsTo('LINELA SRL', 'LINELA 7', 'LINELA 5', 'ABCD 1'),
+        ).toEqual([linella, linella, linella, linela]);
+        expect(await namesOf(linela)).toEqual([['ABCD 1', 'abcd', 'manual']]);
+        expect(
+          await sql('select market_id from bills where household_id = ?', [
+            householdId,
+          ]),
+        ).toEqual([{ market_id: linela }]);
+      });
+
+      it("leaves the market's own name with it", async () => {
+        const linela = await insertMarket('Linela');
+        const linella = await insertMarket('Linella');
+        await insertName(linela, 'LINELA', 'linela');
+
+        await move([linella, 'LINELA']);
+
+        expect(await leadsTo('LINELA', 'LINELA 5')).toEqual([linela, linella]);
+      });
+
+      it('records a name nobody recorded', async () => {
+        await insertMarket('Linela');
+        const linella = await insertMarket('Linella');
+
+        await move([linella, 'LINELA SRL']);
+
+        expect(await namesOf(linella)).toEqual([
+          ['LINELA SRL', 'linela', 'bank'],
+        ]);
+        expect(await leadsTo('LINELA 5')).toEqual([linella]);
+      });
+
+      it('gives a name without its key the key back', async () => {
+        const linela = await insertMarket('Linela');
+        const linella = await insertMarket('Linella');
+        await insertName(linela, 'ABCD 1', null);
+
+        await move([linella, 'ABCD 1']);
+
+        expect(await leadsTo('ABCD 1', 'ABCD 2')).toEqual([linella, linella]);
+      });
+
+      it('keeps the names of other households', async () => {
+        const theirs = await insertMarket('Linela', otherHouseholdId);
+        await sql(
+          `insert into market_names (household_id, market_id, name, key, source)
+           values (?, ?, 'LINELA SRL', 'linela', 'bank')`,
+          [otherHouseholdId, theirs],
+        );
+        await move([await insertMarket('Linella'), 'LINELA SRL']);
+        expect(await namesOf(theirs)).toHaveLength(1);
+      });
+
+      it('asks as often for any number of names', async () => {
+        const casa = await insertMarket('Casa');
+        const names = Array.from({ length: 20 }, (_, i): [string, string] => [
+          casa,
+          `Shop${String.fromCharCode(97 + i)}`,
+        ]);
+        const forOne = await queriesOf(() => move([casa, 'ABCD']));
+        expect(await queriesOf(() => move(...names))).toBe(forOne);
+        expect(await queriesOf(() => move())).toBe(0);
+      });
+    });
+
     it('links nothing', async () => {
       const markets = service();
       expect(

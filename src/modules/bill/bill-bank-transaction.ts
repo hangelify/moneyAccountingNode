@@ -12,11 +12,15 @@ import type { BillBankTransactionDto } from './dto/bill-bank-transaction.dto';
  * A moved bill leaves its statement in the old household. The new one must not
  * see the account or the bank's text, and a text of anything but an expense
  * may name a person, so the query itself hides them: they never reach the app.
+ *
+ * `readerId` is the user who asks: the name of the other household is for its
+ * members only, and hidden the same way.
  */
 export async function readBillBankTransaction(
   conn: Connection,
   householdId: string,
   billId: string,
+  readerId?: string,
 ): Promise<BillBankTransactionDto | null> {
   const rows = (await conn.execute(
     `with source as (
@@ -34,14 +38,30 @@ export async function readBillBankTransaction(
             t.original_amount::text as original_amount,
             t.original_currency::text as original_currency,
             case when t.household_id = ? and t.type = 'expense'
-                 then t.raw_merchant end as raw_merchant
+                 then t.raw_merchant end as raw_merchant,
+            t.status = 'linked' as linked,
+            case when t.household_id <> ?
+                 then json_build_object('id', h.id, 'name', h.name)
+                 end as other_household
        from source s
        join bank_transactions t on t.bill_id = s.bill_id
+       left join households h
+         on h.id = t.household_id and h.deleted_at is null
+        and exists (select 1 from household_members m
+                     where m.household_id = h.id and m.user_id = ?)
       where t.status in ('created', 'linked')
       order by s.step, (t.household_id = ?) desc, t.operation_date,
                t.row_index, t.id
       limit 1`,
-    [billId, billId, householdId, householdId, householdId],
+    [
+      billId,
+      billId,
+      householdId,
+      householdId,
+      householdId,
+      readerId ?? null,
+      householdId,
+    ],
   )) as BillBankTransactionDto[];
   return rows[0] ?? null;
 }

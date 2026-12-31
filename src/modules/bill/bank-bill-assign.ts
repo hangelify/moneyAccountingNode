@@ -3,10 +3,10 @@ import {
   type BankBillMatch,
   type BankCharge,
   type BillToMatch,
+  cachedNameKey,
   chargedSums,
   DATE_SLACK_DAYS,
   type MatchReason,
-  nameKey,
   ratePair,
   smallestTipped,
 } from './bank-bill-match';
@@ -82,7 +82,7 @@ function findPairs(
   maxPairs: number,
 ): Pair[] {
   const likely = indexBills(bills);
-  const keyOf = cached(nameKey);
+  const keyOf = cachedNameKey();
   const pairs: Pair[] = [];
   let looked = 0;
   for (const [position, charge] of charges.entries()) {
@@ -100,13 +100,13 @@ function findPairs(
 function indexBills(
   bills: CandidateBill[],
 ): (charge: BankCharge) => Generator<IndexedBill> {
-  const keyOf = cached(nameKey);
+  const keyOf = cachedNameKey();
   const indexed = bills
     // An operation made it: it is another purchase.
     .filter(({ source }) => source !== BillSource.BANK)
     .map((bill) => ({
       bill,
-      key: keyOf(bill.market_name ?? ''),
+      key: keyOf(bill.market_name),
       cents: cents(bill.amount),
       day: dayNumber(bill.bill_date),
     }));
@@ -175,20 +175,6 @@ function groupBy(
     else groups.set(key, [item]);
   }
   return groups;
-}
-
-function cached(
-  read: (name: string) => string | null,
-): (name: string) => string | null {
-  const known = new Map<string, string | null>();
-  return (name) => {
-    let key = known.get(name);
-    if (key === undefined) {
-      key = read(name);
-      known.set(name, key);
-    }
-    return key;
-  };
 }
 
 function dayNumber(date: string): number {

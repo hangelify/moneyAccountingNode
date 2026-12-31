@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { MikroORM, EntityManager } from '@mikro-orm/core';
 import { MikroOrmModule } from '@mikro-orm/nestjs';
 import { Test } from '@nestjs/testing';
@@ -13,6 +13,7 @@ import { Household } from '../../entities/household.entity';
 import { Market } from '../../entities/market.entity';
 import { User } from '../../entities/user.entity';
 import { BillParseErrorCode } from '../../types/bill-parse-error.enum';
+import { BillSource } from '../../types/bill-source.enum';
 import { BillStatus } from '../../types/bill-status.enum';
 import { Currency } from '../../types/currency.enum';
 import { BillCrudService } from './bill-crud.service';
@@ -24,10 +25,54 @@ import { SubCategory } from '../../entities/sub-category.entity';
 import { BillSubCategory } from '../../entities/bill-sub-category.entity';
 import { BillDashboardService } from './bill-dashboard.service';
 import type { DuplicateProbe } from './bill-duplicates';
+import type { PossibleDuplicateDto } from './dto/bill-duplicates.dto';
 import { Category } from '../../entities/category.entity';
 import { SpendingBreakdownService } from './spending-breakdown.service';
 import { MarketService } from '../market';
 import { defined } from '../../common/testing/defined';
+
+/** The operation a bank expense is made from, in a confirmed statement. */
+async function addOperation(
+  orm: MikroORM,
+  row: { household_id: string; bill_id: string } & Record<string, unknown>,
+): Promise<void> {
+  const insert = async (
+    table: string,
+    values: Record<string, unknown>,
+  ): Promise<void> => {
+    const columns = Object.keys(values);
+    await orm.em
+      .fork()
+      .getConnection()
+      .execute(
+        `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+        Object.values(values),
+      );
+  };
+  const hash = (): string =>
+    createHash('sha256').update(randomUUID()).digest('hex');
+  const import_id = randomUUID();
+  await insert('bank_imports', {
+    id: import_id,
+    household_id: row.household_id,
+    bank: 'maib',
+    format: 'pdf',
+    file_sha256: hash(),
+    status: 'confirmed',
+    confirmed_at: '2026-10-10T10:00:00Z',
+  });
+  await insert('bank_transactions', {
+    import_id,
+    row_index: 0,
+    operation_date: '2026-10-03',
+    currency: 'MDL',
+    raw_merchant: 'LINELLA 222',
+    fingerprint: hash(),
+    type: 'expense',
+    status: 'created',
+    ...row,
+  });
+}
 
 describe('BillDuplicatesService (PostgreSQL)', () => {
   let orm: MikroORM;
@@ -137,7 +182,9 @@ describe('BillDuplicatesService (PostgreSQL)', () => {
         currency: Currency.MDL,
         market_name: 'Linella',
         created_by_name: 'Ana',
+        source: 'manual',
         match: 'fiscal',
+        reasons: ['unknown_market'],
       },
     ]);
   });
@@ -288,6 +335,7 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
       currency: Currency.MDL,
       market_name: 'Corner shop',
       created_by_name: 'Ana',
+      source: 'manual',
     });
   });
 
@@ -391,6 +439,170 @@ describe('possible duplicates on bill reads and writes (PostgreSQL)', () => {
     const found = res.possible_duplicates?.map((d) => d.id) ?? [];
     expect(found).toContain(ids['original']);
     expect(found).not.toContain(id);
+  });
+});
+
+describe('bank expenses among the possible duplicates (PostgreSQL)', () => {
+  let orm: MikroORM;
+  let householdId: string;
+  let userId: string;
+
+  const service = (): BillDuplicatesService =>
+    new BillDuplicatesService(orm.em.fork());
+
+  async function bill(data: Record<string, unknown> = {}): Promise<string> {
+    const fork = orm.em.fork();
+    const b = fork.create(Bill, {
+      household: householdId,
+      created_by: userId,
+      status: BillStatus.CONFIRMED,
+      source: BillSource.PHOTO,
+      currency: Currency.MDL,
+      bill_date: '2026-10-04',
+      amount: 100,
+      market_name_raw: 'Linella',
+      ...data,
+    } as never);
+    await fork.flush();
+    return b.id;
+  }
+
+  /** Of 3 October, a day before the bills. */
+  async function expense(row: Record<string, unknown> = {}): Promise<string> {
+    const id = await bill({
+      source: BillSource.BANK,
+      bill_date: '2026-10-03',
+    });
+    await addOperation(orm, {
+      household_id: householdId,
+      bill_id: id,
+      amount: '-100.00',
+      ...row,
+    });
+    return id;
+  }
+
+  async function listed(
+    id: string,
+    limit?: number,
+  ): Promise<PossibleDuplicateDto[]> {
+    const saved = await orm.em
+      .fork()
+      .findOneOrFail(Bill, id, { populate: ['market'] });
+    return service().candidatesForBill(
+      householdId,
+      saved,
+      limit === undefined ? {} : { limit },
+    );
+  }
+
+  beforeAll(async () => {
+    orm = await MikroORM.init(createMikroOrmConfig());
+    const em = orm.em.fork();
+    const ana = em.create(User, {
+      first_name: 'Ana',
+      email: 'bill-duplicates-bank@example.com',
+      password: 'x',
+    } as never);
+    await em.flush();
+    userId = ana.id;
+  });
+
+  beforeEach(async () => {
+    const em = orm.em.fork();
+    const household = em.create(Household, {
+      name: 'Dups bank',
+      currency: Currency.MDL,
+      created_by: userId,
+    } as never);
+    await em.flush();
+    householdId = household.id;
+  });
+
+  afterAll(async () => {
+    await orm.close();
+  });
+
+  it.each([
+    ['a draft', { status: BillStatus.DRAFT, bill_date_inferred: false }],
+    ['a confirmed photo', {}],
+    ['a manual bill', { source: BillSource.MANUAL }],
+  ])('%s lists the expense of the day before', async (_name, data) => {
+    const id = await expense();
+    expect(await listed(await bill(data))).toEqual([
+      {
+        id,
+        bill_date: '2026-10-03',
+        total_amount: 100,
+        currency: 'MDL',
+        market_name: 'Linella',
+        created_by_name: 'Ana',
+        source: 'bank',
+        match: 'strong',
+        reasons: ['same_amount', 'same_market'],
+      },
+    ]);
+  });
+
+  it('a bank expense lists the bills of the next day', async () => {
+    const id = await expense();
+    const photo = await bill();
+    const manual = await bill({
+      source: BillSource.MANUAL,
+      market_name_raw: null,
+    });
+    await bill({ status: BillStatus.DRAFT });
+    expect(await listed(id)).toMatchObject([
+      { id: photo, source: 'photo', match: 'strong' },
+      {
+        id: manual,
+        source: 'manual',
+        match: 'weak',
+        reasons: ['same_amount', 'unknown_market'],
+      },
+    ]);
+  });
+
+  it('looks for nothing by a date that was not read', async () => {
+    await expense();
+    const id = await bill({
+      status: BillStatus.DRAFT,
+      bill_date_inferred: true,
+    });
+    const execute = jest.spyOn(orm.em.getConnection(), 'execute');
+    try {
+      expect(await listed(id)).toEqual([]);
+      expect(
+        execute.mock.calls.filter(([query]) =>
+          query.includes('bank_transactions'),
+        ),
+      ).toEqual([]);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  it('still leaves out a photo of another day', async () => {
+    const id = await bill();
+    await bill({ bill_date: '2026-10-05' });
+    expect(await listed(id)).toEqual([]);
+  });
+
+  it('lists a bill found both ways once', async () => {
+    const id = await expense({ raw_merchant: 'LINELLA 7' });
+    const photo = await bill({ bill_date: '2026-10-03' });
+    expect((await listed(photo)).map((d) => d.id)).toEqual([id]);
+    expect((await listed(id)).map((d) => d.id)).toEqual([photo]);
+  });
+
+  it('lists 5 at most, the best first', async () => {
+    const photo = await bill();
+    for (let i = 0; i < 5; i++) await bill({ market_name_raw: 'Kaufland' });
+    const id = await expense();
+    const found = await listed(photo);
+    expect(found).toHaveLength(5);
+    expect(found[0]).toMatchObject({ id, match: 'strong' });
+    expect((await listed(photo, 1)).map((d) => d.id)).toEqual([id]);
   });
 });
 

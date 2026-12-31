@@ -2,8 +2,17 @@ import { IsOptional, IsUUID } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsCalendarDate } from '../../../common/validators/is-calendar-date';
+import { BillSource } from '../../../types/bill-source.enum';
 import { Currency } from '../../../types/currency.enum';
-import type { DuplicateMatch } from '../bill-duplicates';
+import type { DuplicateMatch, MatchReason } from '../bill-duplicates';
+
+const MATCH_REASONS: MatchReason[] = [
+  'same_amount',
+  'amount_above_bill',
+  'same_market',
+  'other_market',
+  'unknown_market',
+];
 
 export class PossibleDuplicateDto {
   @ApiProperty({ format: 'uuid' })
@@ -24,12 +33,26 @@ export class PossibleDuplicateDto {
   @ApiProperty({ example: 'Ana', nullable: true })
   created_by_name!: string | null;
 
+  @ApiProperty({
+    enum: BillSource,
+    description: 'bank: made from an operation of a bank statement',
+  })
+  source!: BillSource;
+
   @ApiPropertyOptional({
     enum: ['fiscal', 'strong', 'weak'],
     description:
       'fiscal: same receipt ids; strong: same amount, date and market or time; weak: same amount and date',
   })
   match?: DuplicateMatch;
+
+  @ApiPropertyOptional({
+    isArray: true,
+    enum: MATCH_REASONS,
+    description:
+      'What was compared: the sum, then the shop. same_amount: the same sum, for a bank expense the one of the purchase or the debited one; amount_above_bill: the bank debited up to 15% more, as with a tip. Without a sum when only the receipt ids are the same',
+  })
+  reasons?: MatchReason[];
 }
 
 export class MarkDuplicateDto {

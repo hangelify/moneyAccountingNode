@@ -1,7 +1,15 @@
 import { cutText } from '../../common/utils/cut-text';
 import { normalizeMerchant } from '../../common/utils/merchant-name';
 import type { Currency } from '../../types/currency.enum';
-import { cents, dayDistance } from './bill-duplicates';
+import {
+  type AmountReason,
+  cents,
+  dayDistance,
+  type MarketReason,
+  type MatchReason,
+} from './bill-duplicates';
+
+export type { MatchReason };
 
 /** A statement row as it is compared; a BankTransaction fits, plus its market. */
 export interface BankCharge {
@@ -29,10 +37,6 @@ export interface BillToMatch {
   /** The market's name or the one read from the receipt. */
   market_name: string | null;
 }
-
-type AmountReason = 'same_amount' | 'amount_above_bill';
-type MarketReason = 'same_market' | 'other_market' | 'unknown_market';
-export type MatchReason = AmountReason | MarketReason;
 
 export interface BankBillMatch {
   level: 'strong' | 'weak' | 'none';
@@ -83,6 +87,19 @@ export function matchBankToBill(
 /** A merchant's name as pairs compare it; null when it has no word. */
 export function nameKey(name: string | null): string | null {
   return normalizeMerchant(cutText(name ?? '', MAX_NAME_LENGTH))?.key ?? null;
+}
+
+/** `nameKey` that cleans each name once. */
+export function cachedNameKey(): typeof nameKey {
+  const known = new Map<string | null, string | null>();
+  return (name) => {
+    let key = known.get(name);
+    if (key === undefined) {
+      key = nameKey(name);
+      known.set(name, key);
+    }
+    return key;
+  };
 }
 
 /** `matchBankToBill` for names that are cleaned already, each by `nameKey`. */

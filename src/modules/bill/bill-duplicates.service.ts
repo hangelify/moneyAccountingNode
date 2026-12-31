@@ -8,13 +8,22 @@ import {
 import { EntityManager, LockMode } from '@mikro-orm/core';
 import { Bill } from '../../entities/bill.entity';
 import { BillStatus } from '../../types/bill-status.enum';
-import type { Currency } from '../../types/currency.enum';
-import { dismissPairs } from './bill-dismissals';
+import { BillSource } from '../../types/bill-source.enum';
+import { type BankHit, findBankBills, findReceipts } from './bank-pairs';
+import { dismissPairs, isNotDismissed } from './bill-dismissals';
 import {
+  mergeCandidates,
   rankCandidates,
   type CandidateRow,
   type DuplicateProbe,
+  type RankedCandidate,
 } from './bill-duplicates';
+import {
+  CANDIDATE_SELECT,
+  type RawCandidate,
+  runSql,
+  toCandidateRow,
+} from './candidate-rows';
 import {
   DuplicateSuggestionsResponseDto,
   PossibleDuplicateDto,
@@ -24,24 +33,6 @@ import {
 const MAX_SUGGESTIONS = 100;
 const MATCH_ORDER = { fiscal: 0, strong: 1, weak: 2 } as const;
 
-/** A bill (`b`) as a `CandidateRow`; the caller adds the WHERE. */
-const CANDIDATE_SELECT = `SELECT b.id, b.amount::text AS amount, b.currency::text AS currency,
-              b.bill_date::text AS bill_date, b.market_id,
-              COALESCE(m.name, b.market_name_raw) AS market_name,
-              b.fiscal_register_id, b.fiscal_receipt_number,
-              to_char(b.purchase_time, 'HH24:MI') AS purchase_time,
-              to_char(b.created_at AT TIME ZONE 'UTC',
-                      'YYYY-MM-DD"T"HH24:MI:SS.US') AS created_at,
-              u.first_name AS created_by_name
-         FROM bills b
-         LEFT JOIN markets m ON m.id = b.market_id
-         LEFT JOIN users u ON u.id = b.created_by_user_id`;
-
-const toCandidateRow = (r: RawCandidate): CandidateRow => ({
-  ...r,
-  amount: Number(r.amount),
-});
-
 const toPossibleDuplicate = (row: CandidateRow): PossibleDuplicateDto => ({
   id: row.id,
   bill_date: row.bill_date,
@@ -49,26 +40,15 @@ const toPossibleDuplicate = (row: CandidateRow): PossibleDuplicateDto => ({
   currency: row.currency,
   market_name: row.market_name,
   created_by_name: row.created_by_name,
+  source: row.source,
 });
 
-interface RawCandidate {
-  id: string;
-  amount: string;
-  currency: Currency | null;
-  bill_date: string;
-  market_id: string | null;
-  market_name: string | null;
-  fiscal_register_id: string | null;
-  fiscal_receipt_number: string | null;
-  purchase_time: string | null;
-  created_at: string;
-  created_by_name: string | null;
-}
-
-type RawOriginal = Pick<
-  RawCandidate,
-  'id' | 'amount' | 'currency' | 'bill_date' | 'market_name' | 'created_by_name'
->;
+const toRanked = ({ row, match }: BankHit): RankedCandidate => ({
+  row,
+  match: match.level,
+  reasons: match.reasons,
+  distance: match.day_distance,
+});
 
 @Injectable()
 export class BillDuplicatesService {
@@ -80,7 +60,9 @@ export class BillDuplicatesService {
    * Live confirmed bills of the household that may be the same purchase as
    * `probe`. Pairs the user dismissed are left out when `excludeBillId` names
    * the bill being looked at. `fiscalOnly` keeps receipt identity matches
-   * only, for probes whose date or total is not reliable.
+   * only, for probes whose date or total is not reliable. Otherwise the
+   * operations of bank expenses are compared too (HAN-83); `isBankExpense`:
+   * the excluded bill is one, and its operation is compared with the others.
    */
   async findCandidates(
     householdId: string,
@@ -90,6 +72,7 @@ export class BillDuplicatesService {
       dateToleranceDays?: number;
       limit?: number;
       fiscalOnly?: boolean;
+      isBankExpense?: boolean;
     } = {},
   ): Promise<PossibleDuplicateDto[]> {
     const dateToleranceDays = opts.dateToleranceDays ?? 0;
@@ -107,10 +90,7 @@ export class BillDuplicatesService {
     let exclude = '';
     if (opts.excludeBillId) {
       exclude = `AND b.id <> ?
-          AND NOT EXISTS (
-            SELECT 1 FROM bill_duplicate_dismissals d
-             WHERE d.bill_id = least(?::uuid, b.id)
-               AND d.other_bill_id = greatest(?::uuid, b.id))`;
+          AND ${isNotDismissed('?::uuid', 'b.id')}`;
       params.push(opts.excludeBillId, opts.excludeBillId, opts.excludeBillId);
     }
     params.push(register, receipt, register, receipt);
@@ -129,7 +109,8 @@ export class BillDuplicatesService {
       );
     }
 
-    const raw = (await this.em.getConnection().execute(
+    const raw = await runSql<RawCandidate>(
+      this.em,
       `${CANDIDATE_SELECT}
         WHERE b.household_id = ?
           AND b.status = 'confirmed'
@@ -143,13 +124,35 @@ export class BillDuplicatesService {
             ${weak}
           )`,
       params,
-    )) as RawCandidate[];
-
-    return rankCandidates(ranked, raw.map(toCandidateRow), {
+    );
+    const ordinary = rankCandidates(ranked, raw.map(toCandidateRow), {
       dateToleranceDays,
-      limit,
+      limit: raw.length,
       fiscalOnly,
-    }).map(({ row, match }) => ({ ...toPossibleDuplicate(row), match }));
+    });
+    const bank = fiscalOnly
+      ? []
+      : await this.findBankHits(householdId, ranked, opts);
+    return mergeCandidates(ordinary, bank.map(toRanked), limit).map(
+      ({ row, match, reasons }) => ({
+        ...toPossibleDuplicate(row),
+        match,
+        reasons,
+      }),
+    );
+  }
+
+  /** The other side of a bank operation, whichever side the probe is. */
+  private async findBankHits(
+    householdId: string,
+    probe: DuplicateProbe,
+    opts: { excludeBillId?: string; isBankExpense?: boolean },
+  ): Promise<BankHit[]> {
+    // An operation always has a currency.
+    if (probe.currency === null) return [];
+    return opts.isBankExpense && opts.excludeBillId
+      ? findReceipts(this.em, householdId, opts.excludeBillId)
+      : findBankBills(this.em, householdId, probe, opts.excludeBillId);
   }
 
   /**
@@ -198,9 +201,7 @@ export class BillDuplicatesService {
        )
        SELECT c.a_id, c.b_id
          FROM candidate c
-        WHERE NOT EXISTS (
-          SELECT 1 FROM bill_duplicate_dismissals d
-           WHERE d.bill_id = c.a_id AND d.other_bill_id = c.b_id)`,
+        WHERE ${isNotDismissed('c.a_id', 'c.b_id')}`,
       [householdId, ...rangeParams],
     )) as { a_id: string; b_id: string }[];
     if (pairs.length === 0) return { pairs: [] };
@@ -266,18 +267,15 @@ export class BillDuplicatesService {
     householdId: string,
     duplicateOfId: string,
   ): Promise<PossibleDuplicateDto> {
-    const [row] = await this.fetchOriginal(householdId, duplicateOfId);
+    const [row] = await runSql<RawCandidate>(
+      this.em,
+      `${CANDIDATE_SELECT} WHERE b.id = ? AND b.household_id = ?`,
+      [duplicateOfId, householdId],
+    );
     if (!row) {
       throw new NotFoundException(`Bill with ID ${duplicateOfId} not found`);
     }
-    return {
-      id: row.id,
-      bill_date: row.bill_date,
-      total_amount: Number(row.amount),
-      currency: row.currency,
-      market_name: row.market_name,
-      created_by_name: row.created_by_name,
-    };
+    return toPossibleDuplicate(toCandidateRow(row));
   }
 
   /**
@@ -417,23 +415,6 @@ export class BillDuplicatesService {
     bill.duplicate_of = original;
   }
 
-  private fetchOriginal(
-    householdId: string,
-    id: string,
-  ): Promise<RawOriginal[]> {
-    return this.em.getConnection().execute(
-      `SELECT b.id, b.amount::text AS amount, b.currency::text AS currency,
-              b.bill_date::text AS bill_date,
-              COALESCE(m.name, b.market_name_raw) AS market_name,
-              u.first_name AS created_by_name
-         FROM bills b
-         LEFT JOIN markets m ON m.id = b.market_id
-         LEFT JOIN users u ON u.id = b.created_by_user_id
-        WHERE b.id = ? AND b.household_id = ?`,
-      [id, householdId],
-    );
-  }
-
   /**
    * Candidates for one saved bill. Never throws: callers answer without
    * suggestions if the look-up fails. A draft whose date was inferred has no
@@ -452,6 +433,7 @@ export class BillDuplicatesService {
           (bill.status === BillStatus.DRAFT ||
             bill.status === BillStatus.FAILED) &&
           bill.bill_date_inferred,
+        ...(bill.source === BillSource.BANK && { isBankExpense: true }),
         ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
       });
     } catch (err) {

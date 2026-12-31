@@ -205,7 +205,8 @@ function refusedTexts(
   });
 }
 
-function toExpense(
+/** The expense a purchase becomes; without a decision its shop decides. */
+export function toExpense(
   row: BankTransaction,
   index: number | null,
   decision?: ImportDecisionDto,

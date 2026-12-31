@@ -30,7 +30,15 @@ describe('bill bank transaction (PostgreSQL)', () => {
     original_currency: 'EUR',
     raw_merchant: 'LINELLA 222',
   };
-  const HIDDEN = { ...FULL, account_mask: null, raw_merchant: null };
+  const OWN = { linked: false, other_household: null };
+  const LINKED = { ...FULL, ...OWN, linked: true };
+  const SHOWN = { ...FULL, ...OWN };
+  const HIDDEN = {
+    ...SHOWN,
+    account_mask: null,
+    raw_merchant: null,
+    other_household: { id: null, name: null },
+  };
 
   const sql = (query: string, params: unknown[] = []): Promise<Row[]> =>
     orm.em.getConnection().execute<Row[]>(query, params);
@@ -89,8 +97,14 @@ describe('bill bank transaction (PostgreSQL)', () => {
   const read = (
     billId: string,
     householdId: string = a,
+    readerId?: string,
   ): Promise<BillBankTransactionDto | null> =>
-    readBillBankTransaction(orm.em.getConnection(), householdId, billId);
+    readBillBankTransaction(
+      orm.em.getConnection(),
+      householdId,
+      billId,
+      readerId,
+    );
 
   beforeAll(async () => {
     orm = await MikroORM.init(createMikroOrmConfig());
@@ -126,7 +140,7 @@ describe('bill bank transaction (PostgreSQL)', () => {
   it('reads the operation of a bank bill', async () => {
     const bill_id = await addBill();
     await addRow({ bill_id });
-    expect(await read(bill_id)).toEqual(FULL);
+    expect(await read(bill_id)).toEqual(SHOWN);
   });
 
   it.each(['photo', 'manual', 'bank'])(
@@ -134,7 +148,7 @@ describe('bill bank transaction (PostgreSQL)', () => {
     async (source) => {
       const bill_id = await addBill({ source });
       await addRow({ bill_id, status: 'linked' });
-      expect(await read(bill_id)).toEqual(FULL);
+      expect(await read(bill_id)).toEqual(LINKED);
     },
   );
 
@@ -147,7 +161,7 @@ describe('bill bank transaction (PostgreSQL)', () => {
     };
     const bill_id = await addBill();
     await addRow({ bill_id, ...missing });
-    expect(await read(bill_id)).toEqual({ ...FULL, ...missing });
+    expect(await read(bill_id)).toEqual({ ...SHOWN, ...missing });
   });
 
   it.each(['bank', 'photo', 'manual'])(
@@ -156,8 +170,8 @@ describe('bill bank transaction (PostgreSQL)', () => {
       const original = await addBill({ source: 'photo' });
       const duplicate = await addDuplicate(original, { source });
       await addRow({ bill_id: duplicate, status: 'linked' });
-      expect(await read(original)).toEqual(FULL);
-      expect(await read(duplicate)).toEqual(FULL);
+      expect(await read(original)).toEqual(LINKED);
+      expect(await read(duplicate)).toEqual(LINKED);
     },
   );
 
@@ -189,7 +203,7 @@ describe('bill bank transaction (PostgreSQL)', () => {
     const photo = await addDuplicate(bank, { source: 'photo' });
     await addRow({ bill_id: bank });
     expect(await read(photo)).toBeNull();
-    expect(await read(bank)).toEqual(FULL);
+    expect(await read(bank)).toEqual(SHOWN);
   });
 
   it('hides the account and the text from another budget', async () => {
@@ -205,13 +219,64 @@ describe('bill bank transaction (PostgreSQL)', () => {
     expect(await read(photo, b)).toEqual(HIDDEN);
   });
 
+  describe('of a statement of another budget', () => {
+    let bill_id = '';
+
+    beforeEach(async () => {
+      bill_id = await addBill({ household_id: b });
+      await addRow({ bill_id, status: 'linked' });
+    });
+
+    afterEach(async () => {
+      await sql('delete from household_members where household_id = ?', [a]);
+      await sql('update households set deleted_at = null where id = ?', [a]);
+    });
+
+    const join = (): Promise<Row[]> =>
+      sql(
+        `insert into household_members (household_id, user_id, role)
+         values (?, ?, 'member')`,
+        [a, userId],
+      );
+
+    it('names that budget to its member, but not the account', async () => {
+      await join();
+      expect(await read(bill_id, b, userId)).toEqual({
+        ...HIDDEN,
+        linked: true,
+        other_household: { id: a, name: 'Statement' },
+      });
+    });
+
+    it('does not name it to another user', async () => {
+      expect(await read(bill_id, b, userId)).toEqual({
+        ...HIDDEN,
+        linked: true,
+      });
+    });
+
+    it('does not name a deleted one', async () => {
+      await join();
+      await sql('update households set deleted_at = now() where id = ?', [a]);
+      expect(await read(bill_id, b, userId)).toEqual({
+        ...HIDDEN,
+        linked: true,
+      });
+    });
+
+    it('does not name it without a reader', async () => {
+      await join();
+      expect(await read(bill_id, b)).toEqual({ ...HIDDEN, linked: true });
+    });
+  });
+
   it.each(Object.values(BankTransactionType))(
     'gives the text of a %s row only for an expense',
     async (type) => {
       const bill_id = await addBill();
       await addRow({ bill_id, type });
       expect(await read(bill_id)).toEqual({
-        ...FULL,
+        ...SHOWN,
         raw_merchant:
           type === BankTransactionType.EXPENSE ? 'LINELLA 222' : null,
       });

@@ -611,6 +611,7 @@ describe('BillController', () => {
       expect(billCrudMock.getBill).toHaveBeenCalledWith(
         'bill-1',
         'household-1',
+        'user-1',
       );
       expect(res).toBe(detail);
     });

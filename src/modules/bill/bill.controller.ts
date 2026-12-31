@@ -504,11 +504,11 @@ export class BillController {
   })
   @ApiGetBillResponses()
   async getBill(
-    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentUser() user: AuthenticatedUser,
     @CurrentHousehold() ctx: HouseholdContext,
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<BillDetailResponseDto> {
-    return this.billCrud.getBill(id, ctx.householdId);
+    return this.billCrud.getBill(id, ctx.householdId, user.id);
   }
 
   @Post(':id/confirm')
@@ -543,7 +543,7 @@ export class BillController {
   })
   @ApiMarkDuplicateResponses()
   async markDuplicate(
-    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentUser() user: AuthenticatedUser,
     @CurrentHousehold() ctx: HouseholdContext,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: MarkDuplicateDto,
@@ -553,7 +553,7 @@ export class BillController {
       ctx.householdId,
       dto.duplicate_of_id,
     );
-    return this.billCrud.getBill(id, ctx.householdId);
+    return this.billCrud.getBill(id, ctx.householdId, user.id);
   }
 
   @Post(':id/unmark-duplicate')
@@ -566,12 +566,12 @@ export class BillController {
   })
   @ApiUnmarkDuplicateResponses()
   async unmarkDuplicate(
-    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentUser() user: AuthenticatedUser,
     @CurrentHousehold() ctx: HouseholdContext,
     @Param('id', ParseUUIDPipe) id: string,
   ): Promise<BillDetailResponseDto> {
     await this.billDuplicates.unmarkDuplicate(id, ctx.householdId);
-    return this.billCrud.getBill(id, ctx.householdId);
+    return this.billCrud.getBill(id, ctx.householdId, user.id);
   }
 
   @Post(':id/dismiss-duplicate')
@@ -612,12 +612,12 @@ export class BillController {
   })
   @ApiUpdateBillResponses()
   async updateBill(
-    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentUser() user: AuthenticatedUser,
     @CurrentHousehold() ctx: HouseholdContext,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateBillDto,
   ): Promise<BillDetailResponseDto> {
-    return this.billCrud.updateBill(id, ctx.householdId, dto);
+    return this.billCrud.updateBill(id, ctx.householdId, dto, user.id);
   }
 
   @Delete(':id')

@@ -21,7 +21,7 @@ describe('bank_transaction of a bill (e2e)', () => {
   let app: NestExpressApplication;
   let user: TestUser;
 
-  const BLOCK = {
+  const COLUMNS = {
     operation_date: '2026-06-05',
     booking_date: '2026-06-07',
     account_mask: '1234',
@@ -31,6 +31,7 @@ describe('bank_transaction of a bill (e2e)', () => {
     original_currency: 'EUR',
     raw_merchant: 'LINELLA 222',
   };
+  const BLOCK = { ...COLUMNS, linked: false, other_household: null };
 
   const insert = async (table: string, row: Row): Promise<string> => {
     const values = { id: randomUUID(), ...row };
@@ -72,7 +73,7 @@ describe('bank_transaction of a bill (e2e)', () => {
       household_id,
       row_index: 0,
       type: 'expense',
-      ...BLOCK,
+      ...COLUMNS,
       raw_description: 'P2P IVAN POPESCU',
       balance_after: '99.00',
       fingerprint: newHash(),
@@ -159,7 +160,7 @@ describe('bank_transaction of a bill (e2e)', () => {
     const res = await http('post', `/${id}/confirm`)
       .send({ bill_date: '2026-06-05', total_amount: 55.69, items: [LINE] })
       .expect(200);
-    expect(blockOf(res)).toEqual(BLOCK);
+    expect(blockOf(res)).toEqual({ ...BLOCK, linked: true });
   });
 
   it('mark and unmark follow the links', async () => {

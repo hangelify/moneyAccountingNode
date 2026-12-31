@@ -2,6 +2,14 @@ import { ApiProperty } from '@nestjs/swagger';
 import { Currency } from '../../../types/currency.enum';
 
 /** What the bank statement says about a bill (HAN-280). */
+class StatementHouseholdDto {
+  @ApiProperty({ type: String, format: 'uuid', nullable: true })
+  id!: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'Family' })
+  name!: string | null;
+}
+
 export class BillBankTransactionDto {
   @ApiProperty({
     example: '2026-06-05',
@@ -61,4 +69,18 @@ export class BillBankTransactionDto {
       'Text of the operation as printed by the bank; null for anything but an expense and when the statement belongs to another household',
   })
   raw_merchant!: string | null;
+
+  @ApiProperty({
+    description:
+      'true: the operation was linked to a bill that existed before, and unlink-bank-transaction undoes it; false: a bank expense was made from it',
+  })
+  linked!: boolean;
+
+  @ApiProperty({
+    type: StatementHouseholdDto,
+    nullable: true,
+    description:
+      "The household of the statement when it is not the bill's: the bill was moved. id and name are null for a user who is not a member of it, and when it is deleted. null when the statement is of the bill's household",
+  })
+  other_household!: StatementHouseholdDto | null;
 }

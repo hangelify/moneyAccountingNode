@@ -255,7 +255,11 @@ export class BillCrudService {
       ...this.toDetailDto(bill, bscEntities),
       ...(await this.conversion.forBills(householdId, [bill.id])).get(bill.id),
       ...(await this.duplicateInfo(householdId, bill)),
-      bank_transaction: await this.bankTransactionOf(householdId, bill.id),
+      bank_transaction: await this.bankTransactionOf(
+        householdId,
+        bill.id,
+        userId,
+      ),
     };
   }
 
@@ -504,9 +508,11 @@ export class BillCrudService {
     );
   }
 
+  /** `readerId`: who asks; see `readBillBankTransaction`. */
   async getBill(
     id: string,
     householdId: string,
+    readerId?: string,
   ): Promise<BillDetailResponseDto> {
     const bill = await this.billRepository.findOne(
       { id, household: { id: householdId }, deleted_at: null },
@@ -525,7 +531,7 @@ export class BillCrudService {
       ...this.toDetailDto(bill, bill.billSubCategories.getItems()),
       ...conversion.get(id),
       ...(await this.duplicateInfo(householdId, bill)),
-      bank_transaction: await this.bankTransactionOf(householdId, id),
+      bank_transaction: await this.bankTransactionOf(householdId, id, readerId),
     };
   }
 
@@ -533,6 +539,7 @@ export class BillCrudService {
     id: string,
     householdId: string,
     dto: UpdateBillDto,
+    readerId?: string,
   ): Promise<BillDetailResponseDto> {
     const found = await this.checkUpdate(householdId, dto);
 
@@ -585,7 +592,7 @@ export class BillCrudService {
       ...updated.dto,
       ...(await this.conversion.forBills(householdId, [id])).get(id),
       ...(await this.duplicateInfo(householdId, updated.bill)),
-      bank_transaction: await this.bankTransactionOf(householdId, id),
+      bank_transaction: await this.bankTransactionOf(householdId, id, readerId),
     };
   }
 
@@ -991,7 +998,7 @@ export class BillCrudService {
       ...confirmed.dto,
       ...(await this.conversion.forBills(householdId, [id])).get(id),
       ...(await this.duplicateInfo(householdId, confirmed.bill)),
-      bank_transaction: await this.bankTransactionOf(householdId, id),
+      bank_transaction: await this.bankTransactionOf(householdId, id, userId),
     };
   }
 
@@ -999,11 +1006,13 @@ export class BillCrudService {
   private bankTransactionOf(
     householdId: string,
     billId: string,
+    readerId: string | undefined,
   ): Promise<BillDetailResponseDto['bank_transaction']> {
     return readBillBankTransaction(
       this.em.getConnection(),
       householdId,
       billId,
+      readerId,
     );
   }
 

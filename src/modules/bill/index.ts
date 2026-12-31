@@ -14,11 +14,13 @@ export { type BankExpense, BankBillService } from './bank-bill.service';
 export { BankLinkService } from './bank-link.service';
 // Public for the tests that build BankLinkService.
 export { BillDuplicatesService } from './bill-duplicates.service';
+// Public for the tests of bills moved with a bank operation.
+export { BillMoveService } from './bill-move.service';
 export type { BillBatchResponseDto } from './batch/dto/bill-batch-response.dto';
 export type { BillDashboardResponseDto } from './dto/bill-dashboard.dto';
-export type {
+export {
   BillDetailResponseDto,
-  DraftListResponseDto,
+  type DraftListResponseDto,
 } from './dto/bill-detail-response.dto';
 export {
   type DuplicateSuggestionsResponseDto,

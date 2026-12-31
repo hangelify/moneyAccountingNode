@@ -12,6 +12,8 @@ import { BankImportConfirmService } from './bank-import-confirm.service';
 import { BankImportPreviewService } from './bank-import-preview.service';
 import { BankImportUploadService } from './bank-import-upload.service';
 import { BankTransactionDedupService } from './bank-transaction-dedup.service';
+import { BankUnlinkController } from './bank-unlink.controller';
+import { BankUnlinkService } from './bank-unlink.service';
 import { ConfirmPlanner } from './confirm-planner.service';
 import { ConfirmWriter } from './confirm-writer.service';
 import { ShopCategorizeTask } from './shop-categorize.task';
@@ -26,7 +28,11 @@ import { StatementParser } from './statement/statement-parser';
     BillModule,
     MarketModule,
   ],
-  controllers: [BankImportController, BankImportCategorizeController],
+  controllers: [
+    BankImportController,
+    BankImportCategorizeController,
+    BankUnlinkController,
+  ],
   providers: [
     BankImportService,
     BankImportCategorizeService,
@@ -34,6 +40,7 @@ import { StatementParser } from './statement/statement-parser';
     BankImportPreviewService,
     BankImportUploadService,
     BankTransactionDedupService,
+    BankUnlinkService,
     ConfirmPlanner,
     ConfirmWriter,
     ShopCategorizer,

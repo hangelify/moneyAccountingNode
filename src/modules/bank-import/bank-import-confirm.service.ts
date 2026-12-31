@@ -1,10 +1,4 @@
-import {
-  HttpException,
-  Injectable,
-  InternalServerErrorException,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import {
   EntityManager,
   LockMode,
@@ -21,7 +15,7 @@ import { BankImportStatus } from '../../types/bank-import-status.enum';
 import type { Currency } from '../../types/currency.enum';
 import { BankBillService } from '../bill';
 import {
-  errorLabel,
+  hiddenError,
   importNotFound,
   importNotPending,
 } from './bank-import.errors';
@@ -29,6 +23,7 @@ import { countByStatus, toImportDto } from './bank-import.mapper';
 import { type Confirmation, ConfirmPlanner } from './confirm-planner.service';
 import { ConfirmWriter } from './confirm-writer.service';
 import type { BankImportDto } from './dto/bank-import-response.dto';
+import { lockHousehold } from './lock-household';
 
 const MAX_ATTEMPTS = 3;
 
@@ -73,14 +68,10 @@ export class BankImportConfirmService {
       } catch (err) {
         if (err instanceof HttpException) throw err;
         if (isLostRace(err) && attempt < MAX_ATTEMPTS) continue;
-        // Not the message: the one of the database may quote the row.
-        this.log.error(
-          `Bank import ${args.importId} was not confirmed: ${errorLabel(err)}`,
-        );
-        // Without a cause, which would bring that message along.
-        throw new InternalServerErrorException(
-          'The statement could not be confirmed',
-        );
+        throw hiddenError(this.log, err, {
+          logged: `Bank import ${args.importId} was not confirmed`,
+          answered: 'The statement could not be confirmed',
+        });
       }
     }
   }
@@ -122,27 +113,6 @@ export class BankImportConfirmService {
     await tx.flush();
     return { answer: answer(), currency, bills };
   }
-}
-
-/**
- * The currency of a live household, locked as its delete locks it: the two
- * wait for each other, and so do two confirmations.
- */
-async function lockHousehold(
-  tx: EntityManager,
-  householdId: string,
-): Promise<Currency> {
-  const [household] = (await tx.getConnection().execute(
-    `select currency from households
-     where id = ? and deleted_at is null for no key update`,
-    [householdId],
-    'all',
-    tx.getTransactionContext(),
-  )) as { currency: Currency }[];
-  if (!household) {
-    throw new NotFoundException(`Household with ID ${householdId} not found`);
-  }
-  return household.currency;
 }
 
 function isLostRace(err: unknown): boolean {

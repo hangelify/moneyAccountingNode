@@ -4,6 +4,7 @@ import { MikroORM } from '@mikro-orm/postgresql';
 import { createMikroOrmConfig } from '../../mikro-orm.config';
 import { Market } from '../../entities/market.entity';
 import { MarketNameSource } from '../../types/market-name-source.enum';
+import { listNamedMarkets } from './market-names';
 import { MarketService } from './market.service';
 
 jest.setTimeout(30_000);
@@ -553,6 +554,27 @@ describe('market names (PostgreSQL)', () => {
       expect(await service().findSimilar(householdId, ['LINELA'])).toEqual(
         new Map(),
       );
+    });
+
+    // A ranking reads so many names and no more: always the same ones.
+    it('reads the oldest markets and names first', async () => {
+      const metro = await insertMarket('Metro');
+      const casa = await insertMarket('Casa');
+      await sql(
+        `update markets set created_at = '2026-01-01T00:00:00Z' where id = ?`,
+        [casa],
+      );
+      await insertName(casa, 'NEW', null);
+      await insertName(casa, 'OLD', null);
+      await sql(
+        `update market_names set created_at = '2026-01-01T00:00:00Z' where name = 'OLD' and market_id = ?`,
+        [casa],
+      );
+
+      expect(await listNamedMarkets(orm.em.fork(), householdId)).toMatchObject([
+        { market_id: casa, names: ['OLD', 'NEW'] },
+        { market_id: metro, names: [] },
+      ]);
     });
 
     it('asks once for any number of names', async () => {

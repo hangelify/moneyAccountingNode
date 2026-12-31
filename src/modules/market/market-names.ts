@@ -173,7 +173,7 @@ export async function lookupMarkets(
   );
 }
 
-/** Every live market with its names and the category it remembers. One query. */
+/** Every live market with its names and the category it remembers, the oldest first. One query. */
 export async function listNamedMarkets(
   em: EntityManager,
   householdId: string,
@@ -182,13 +182,15 @@ export async function listNamedMarkets(
     em,
     `select m.id as market_id, m.name,
             coalesce(
-              (select json_agg(n.name) from market_names n
+              (select json_agg(n.name order by n.created_at, n.name)
+               from   market_names n
                where  n.market_id = m.id),
               '[]'
             ) as names,
             ${CATEGORY}
      from   markets m${CATEGORY_JOINS}
-     where  m.household_id = ? and m.deleted_at is null`,
+     where  m.household_id = ? and m.deleted_at is null
+     order  by m.created_at, m.id`,
     [householdId],
   );
 }

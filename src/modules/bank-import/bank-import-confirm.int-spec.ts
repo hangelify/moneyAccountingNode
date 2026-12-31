@@ -999,6 +999,44 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       expect(await everything()).toEqual(before);
     });
 
+    // Both previews were open: the second still lists the shops as unknown.
+    it('confirms two statements that link the same shops', async () => {
+      await remember(food);
+      const suggested = { category_id: home, category_confidence: '0.8' };
+      const june = await statement([PURCHASE, NEA]);
+      const july = await statement([
+        {
+          ...PURCHASE,
+          ...suggested,
+          amount: '-3.00',
+          raw_merchant: 'LINELLA 35',
+        },
+        { ...NEA_AGAIN, ...suggested, raw_merchant: 'NEA ODOS 7' },
+        { ...NEA, ...suggested, amount: '-4.00', raw_merchant: 'ZARA' },
+      ]);
+      await confirm(june, [], [choose(june, 0), choose(june, 1)]);
+
+      await confirm(
+        july,
+        [decide(july, 1, SKIP)],
+        [0, 1, 2].map((i) => choose(july, i)),
+      );
+
+      expect(await billed(july)).toEqual([
+        { market_id: casa, category_id: food },
+        { market_id: casa, category_id: food },
+      ]);
+      expect(await rules()).toEqual([
+        { name: 'Casa', category_id: food, category_source: 'user' },
+      ]);
+      expect((await names()).map(({ name }) => name)).toEqual([
+        'LINELLA 222',
+        'LINELLA 35',
+        'NEA ODOS AE',
+        'ZARA',
+      ]);
+    });
+
     it('reports decisions and shops together', async () => {
       const june = await statement([PURCHASE, NEA]);
       const { errors } = await refusalOf(

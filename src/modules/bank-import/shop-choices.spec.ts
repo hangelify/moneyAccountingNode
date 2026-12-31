@@ -70,8 +70,8 @@ describe('planShopChoices', () => {
       { billed: ['nea', 'l35'] },
     );
     expect(links).toEqual([
-      link('m1', 'NEA ODOS AE'),
       link('m1', 'LINELLA 35'),
+      link('m1', 'NEA ODOS AE'),
     ]);
     expect(errors).toEqual([]);
   });
@@ -87,6 +87,40 @@ describe('planShopChoices', () => {
     expect(
       plan([['nea', 'm1']], { shops: known('NEA ODOS AE', 'm1') }),
     ).toEqual(NOTHING);
+  });
+
+  const allKnown = (market_id: string, ...texts: string[]): KnownShops =>
+    new Map(texts.flatMap((text) => [...known(text, market_id)]));
+
+  it('accepts two shops that lead to the chosen market already', () => {
+    const shops = allKnown('m1', 'LINELLA 222', 'LINELLA 35', 'NEA ODOS AE');
+    expect(
+      plan(
+        [
+          ['l222', 'm1'],
+          ['nea', 'm1'],
+        ],
+        { shops },
+      ),
+    ).toEqual(NOTHING);
+  });
+
+  it('links a new shop next to one that leads to its market', () => {
+    expect(
+      plan(
+        [
+          ['nea', 'm1'],
+          ['stars', 'm1'],
+        ],
+        { shops: known('NEA ODOS AE', 'm1') },
+      ),
+    ).toEqual({ links: [link('m1', '***')], errors: [] });
+  });
+
+  it('links the branches still unknown of a shop known in part', () => {
+    expect(
+      plan([['l222', 'm1']], { shops: known('LINELLA 222', 'm1') }),
+    ).toEqual({ links: [link('m1', 'LINELLA 35')], errors: [] });
   });
 
   it.each<[string, [string, string][], KnownShops]>([
@@ -108,6 +142,22 @@ describe('planShopChoices', () => {
         ['l35', 'm2'],
       ],
       NO_SHOPS,
+    ],
+    [
+      'the second entry of a known shop, through another branch',
+      [
+        ['l222', 'm1'],
+        ['l35', 'm1'],
+      ],
+      allKnown('m1', 'LINELLA 222', 'LINELLA 35'),
+    ],
+    [
+      'the second entry of a shop known in part',
+      [
+        ['l222', 'm1'],
+        ['l35', 'm1'],
+      ],
+      known('LINELLA 222', 'm1'),
     ],
     [
       'a name that leads to another market',

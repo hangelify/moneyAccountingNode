@@ -12,23 +12,37 @@ export interface UnknownShop {
 }
 
 /**
+ * Which shop of a statement an expense is of, whether the household knows it
+ * or not: one for all texts of a cleaned key, and a text of no words is a
+ * shop of its own. None for a blank text or anything but an expense.
+ */
+export function shopKey({
+  type,
+  raw_merchant: text,
+}: BankTransaction): string | undefined {
+  if (type !== BankTransactionType.EXPENSE || text.trim() === '') {
+    return undefined;
+  }
+  const cleaned = normalizeMerchant(text);
+  return cleaned ? `name ${cleaned.key}` : `text ${text.toLowerCase()}`;
+}
+
+/**
  * The shops of the expenses whose text leads to no market, in the order of
- * `rows`; one for all texts of a key (HAN-297). A text of no words is a shop
- * of its own, a blank one is none.
+ * `rows` (HAN-297).
  */
 export function unknownShops(
   rows: BankTransaction[],
   shops: KnownShops,
 ): UnknownShop[] {
   const found = new Map<string, UnknownShop>();
-  for (const { id, type, raw_merchant: text } of rows) {
-    if (type !== BankTransactionType.EXPENSE) continue;
-    if (text.trim() === '' || shops.has(text)) continue;
+  for (const row of rows) {
+    const { id, raw_merchant: text } = row;
+    const key = shopKey(row);
+    if (key === undefined || shops.has(text)) continue;
 
-    const cleaned = normalizeMerchant(text);
-    const key = cleaned ? `name ${cleaned.key}` : `text ${text.toLowerCase()}`;
     const shop = found.get(key) ?? {
-      name: cleaned?.display ?? text,
+      name: normalizeMerchant(text)?.display ?? text,
       text,
       rowIds: [],
     };

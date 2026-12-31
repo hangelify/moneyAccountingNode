@@ -1,4 +1,4 @@
-import { normalizeMerchant } from './merchant-name';
+import { distinctiveWords, normalizeMerchant } from './merchant-name';
 import { MERCHANT_NETWORKS } from './merchant-networks';
 
 type Case = [raw: string, key: string, display: string];
@@ -167,6 +167,18 @@ describe('normalizeMerchant: hostile text', () => {
   it('does not cut a character in two', () => {
     const name = normalizeMerchant('\u{1F600}'.repeat(4_001));
     expect(name?.display).not.toMatch(/\p{Cs}/u);
+  });
+});
+
+describe('distinctiveWords', () => {
+  it.each([
+    ['FARMACIA SALUT 5', ['salut']],
+    // Folded as the key is.
+    ['Аптека Семейная', ['семеиная']],
+    ['MARKET 24', ['24']],
+    ['***', []],
+  ])('%s', (raw, words) => {
+    expect(distinctiveWords(raw)).toEqual(words);
   });
 });
 

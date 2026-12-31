@@ -141,6 +141,12 @@ export function normalizeMerchant(raw: string): MerchantName | null {
   return toName(isDistinctive(name) ? name : printed);
 }
 
+/** The words of the name's key without the generic ones; none for a text of no words. */
+export function distinctiveWords(raw: string): string[] {
+  const words = normalizeMerchant(raw)?.key.split(' ') ?? [];
+  return words.filter((word) => !GENERIC_WORDS.has(word));
+}
+
 function toWord(text: string): Word {
   const key = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   return { text, key };

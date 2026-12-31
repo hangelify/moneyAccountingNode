@@ -194,6 +194,25 @@ export async function listNamedMarkets(
 }
 
 /**
+ * The category each live market remembers, by the market's id; absent without
+ * one that acts. One query.
+ */
+export async function marketCategories(
+  em: EntityManager,
+  householdId: string,
+): Promise<Map<string, MarketCategory>> {
+  const rows = await execRows<{ market_id: string; category: MarketCategory }>(
+    em,
+    `select m.id as market_id,
+            ${CATEGORY}
+     from   markets m${CATEGORY_JOINS}
+     where  m.household_id = ? and m.deleted_at is null and c.id is not null`,
+    [householdId],
+  );
+  return new Map(rows.map(({ market_id, category }) => [market_id, category]));
+}
+
+/**
  * Records a name of a live market; needs `lockMarketNames`. A name that is
  * recorded stays as it is, unless its market is deleted. The key is left out
  * when another live market has it.

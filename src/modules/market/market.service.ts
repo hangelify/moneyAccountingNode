@@ -12,6 +12,7 @@ import { Household } from '../../entities/household.entity';
 import { MarketNameSource } from '../../types/market-name-source.enum';
 import { CreateMarketDto } from './dto/create-market.dto';
 import { UpdateMarketDto } from './dto/update-market.dto';
+import type { MarketListItemDto } from './dto/market-list-item.dto';
 import { MarketResponseDto } from './dto/market-response.dto';
 import {
   type MarketCategoryWrite,
@@ -24,6 +25,7 @@ import {
   listNamedMarkets,
   lockMarketNames,
   lookupMarkets,
+  marketCategories,
   type MarketCategory,
   type NameLink,
   recordName,
@@ -221,7 +223,8 @@ export class MarketService {
     return row.id;
   }
 
-  async listMarkets(householdId: string): Promise<MarketResponseDto[]> {
+  /** With the category each market remembers, most used first. */
+  async listMarkets(householdId: string): Promise<MarketListItemDto[]> {
     const markets = await this.marketRepository.find({
       household: { id: householdId },
       deleted_at: null,
@@ -237,14 +240,17 @@ export class MarketService {
     const countMap = new Map<string, number>(
       counts.map((r) => [r.market_id, Number(r.cnt)]),
     );
+    const categories = await marketCategories(this.em, householdId);
 
     return markets
-      .map(
-        (m): MarketResponseDto => ({
+      .map((m): MarketListItemDto => {
+        const category = categories.get(m.id);
+        return {
           ...this.toDto(m),
           bill_count: countMap.get(m.id) ?? 0,
-        }),
-      )
+          category: category ? { ...category, confidence: null } : null,
+        };
+      })
       .sort(
         (a, b) =>
           b.bill_count - a.bill_count ||

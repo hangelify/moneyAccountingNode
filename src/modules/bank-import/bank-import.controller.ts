@@ -143,6 +143,7 @@ export class BankImportController {
       userId: user.id,
       importId: id,
       decisions: dto.decisions,
+      shops: dto.shops,
     });
   }
 

@@ -19,6 +19,7 @@ import { BankTransactionDedupService } from './bank-transaction-dedup.service';
 import {
   ImportAction,
   type ImportDecisionDto,
+  type ImportShopDto,
 } from './dto/confirm-bank-import.dto';
 import type { BankImportDto } from './dto/bank-import-response.dto';
 import { fingerprintRows } from './transaction-fingerprint';
@@ -60,6 +61,7 @@ const INCOME = {
 describe('BankImportConfirmService (PostgreSQL)', () => {
   let orm: MikroORM;
   let bills: BankBillService;
+  let markets: MarketService;
   let service: BankImportConfirmService;
   const userId = randomUUID();
   let householdId = '';
@@ -150,8 +152,9 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
   const confirm = (
     { id }: Pick<Statement, 'id'>,
     decisions: ImportDecisionDto[] = [],
+    shops: ImportShopDto[] = [],
   ): Promise<BankImportDto> =>
-    service.confirm({ householdId, userId, importId: id, decisions });
+    service.confirm({ householdId, userId, importId: id, decisions, shops });
 
   const refusalOf = async (
     action: Promise<unknown>,
@@ -245,14 +248,16 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     food = await insert('categories', { household_id, name: 'Food' });
     home = await insert('categories', { household_id, name: 'Home' });
     const em = orm.em.fork();
+    markets = new MarketService(em.getRepository(Market), em);
     bills = new BankBillService(
-      new MarketService(em.getRepository(Market), em),
+      markets,
       new ExchangeRateService(em, new StubProvider('TEST-CONFIRM')),
     );
     service = new BankImportConfirmService(
       orm.em,
       bills,
       new BankTransactionDedupService(),
+      markets,
     );
   });
 
@@ -707,20 +712,20 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
     },
   );
 
+  /** The shops of the household with the category each remembers. */
+  const rules = (): Promise<Row[]> =>
+    sql(
+      `select name, category_id, category_source from markets
+       where household_id = ?`,
+      [householdId],
+    );
+
   describe('suggestions of the AI (HAN-79)', () => {
     const suggested = (): StatementRow => ({
       ...PURCHASE,
       category_id: food,
       category_confidence: '0.8',
     });
-
-    /** The shops of the household with the category each remembers. */
-    const rules = (): Promise<Row[]> =>
-      sql(
-        `select name, category_id, category_source from markets
-         where household_id = ?`,
-        [householdId],
-      );
 
     it('remembers the suggestions of rows left alone', async () => {
       const june = await statement([suggested()]);
@@ -772,6 +777,313 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       expect(await rules()).toEqual([
         { name: 'Linella', category_id: null, category_source: null },
       ]);
+    });
+  });
+
+  describe('chosen shops (HAN-297)', () => {
+    const NEA = { amount: '-20.00', raw_merchant: 'NEA ODOS AE' };
+    const NEA_AGAIN = { ...NEA, amount: '-21.00' };
+    let casa = '';
+
+    const addMarket = (over: Row = {}): Promise<string> =>
+      insert('markets', { household_id: householdId, name: 'Casa', ...over });
+
+    const choose = (
+      { rows }: Statement,
+      index: number,
+      market_id = casa,
+    ): ImportShopDto => ({ transaction_id: defined(rows[index]), market_id });
+
+    /** Each bill of a statement: its market and the category of its line. */
+    const billed = ({ id }: Statement): Promise<Row[]> =>
+      sql(
+        `select b.market_id, l.category_id from bank_transactions t
+         join bills b on b.id = t.bill_id
+         join bill_sub_categories l on l.bill_id = b.id
+         where t.import_id = ? order by t.row_index`,
+        [id],
+      );
+
+    const names = (): Promise<Row[]> =>
+      sql(
+        `select market_id, name, source from market_names
+         where household_id = ? order by name`,
+        [householdId],
+      );
+
+    const remember = (category: string): Promise<Row[]> =>
+      sql(
+        `update markets set category_id = ?, category_source = 'user',
+                category_set_at = now()
+         where id = ?`,
+        [category, casa],
+      );
+
+    beforeEach(async () => {
+      casa = await addMarket();
+    });
+
+    it('puts the bills in the chosen shop', async () => {
+      const june = await statement([NEA, NEA_AGAIN]);
+
+      await confirm(june, [], [choose(june, 1)]);
+
+      expect(await billed(june)).toMatchObject([
+        { market_id: casa },
+        { market_id: casa },
+      ]);
+      expect(await rules()).toMatchObject([{ name: 'Casa' }]);
+      expect(await names()).toEqual([
+        { market_id: casa, name: 'NEA ODOS AE', source: 'bank' },
+      ]);
+    });
+
+    it('recognises the shop in the next statement', async () => {
+      const june = await statement([NEA]);
+      await confirm(june, [], [choose(june, 0)]);
+      const july = await statement([
+        { ...NEA_AGAIN, raw_merchant: 'NEA ODOS 7' },
+      ]);
+
+      await confirm(july);
+
+      expect(await billed(july)).toMatchObject([{ market_id: casa }]);
+      expect(await rules()).toHaveLength(1);
+    });
+
+    it('links a text of no words', async () => {
+      const june = await statement([{ ...NEA, raw_merchant: '***' }]);
+
+      await confirm(june, [], [choose(june, 0)]);
+
+      expect(await billed(june)).toMatchObject([{ market_id: casa }]);
+      expect(await rules()).toHaveLength(1);
+    });
+
+    it('gives the category of the chosen shop', async () => {
+      await remember(food);
+      const suggested = { category_id: home, category_confidence: '0.8' };
+      const june = await statement([
+        { ...NEA, ...suggested },
+        { ...NEA_AGAIN, ...suggested },
+      ]);
+
+      await confirm(
+        june,
+        [
+          decide(june, 1, CREATE, {
+            category_id: home,
+            remember_category: false,
+          }),
+        ],
+        [choose(june, 0)],
+      );
+
+      expect(await billed(june)).toEqual([
+        { market_id: casa, category_id: food },
+        { market_id: casa, category_id: home },
+      ]);
+      expect(await rules()).toEqual([
+        { name: 'Casa', category_id: food, category_source: 'user' },
+      ]);
+    });
+
+    it('keeps the suggestion for a shop without a category', async () => {
+      const june = await statement([
+        { ...NEA, category_id: home, category_confidence: '0.8' },
+      ]);
+
+      await confirm(june, [], [choose(june, 0)]);
+
+      expect(await billed(june)).toEqual([
+        { market_id: casa, category_id: home },
+      ]);
+      expect(await rules()).toEqual([
+        { name: 'Casa', category_id: home, category_source: 'ai' },
+      ]);
+    });
+
+    it('leaves a refused category out', async () => {
+      await remember(food);
+      const june = await statement([NEA]);
+
+      await confirm(
+        june,
+        [decide(june, 0, CREATE, { no_category: true })],
+        [choose(june, 0)],
+      );
+
+      expect(await billed(june)).toEqual([
+        { market_id: casa, category_id: null },
+      ]);
+      expect(await rules()).toMatchObject([
+        { category_id: food, category_source: 'user' },
+      ]);
+    });
+
+    it('remembers nothing when every row is skipped', async () => {
+      const june = await statement([NEA]);
+
+      const { status } = await confirm(
+        june,
+        [decide(june, 0, SKIP)],
+        [choose(june, 0)],
+      );
+
+      expect(status).toBe('confirmed');
+      expect(await names()).toEqual([]);
+    });
+
+    it('creates a shop without a choice', async () => {
+      await confirm(await statement([NEA]));
+
+      expect(
+        (await rules()).map(({ name }) => name as string).toSorted(),
+      ).toEqual(['Casa', 'Nea Odos']);
+    });
+
+    it('takes a shop that was not suggested', async () => {
+      expect(await markets.findSimilar(householdId, ['NEA ODOS AE'])).toEqual(
+        new Map(),
+      );
+      const june = await statement([NEA]);
+
+      await expect(confirm(june, [], [choose(june, 0)])).resolves.toMatchObject(
+        { status: 'confirmed' },
+      );
+    });
+
+    it.each<[string, () => Promise<string>]>([
+      [
+        'a market of another household',
+        () => addMarket({ household_id: otherId }),
+      ],
+      [
+        'a deleted market',
+        () => addMarket({ deleted_at: '2026-06-01T00:00:00Z' }),
+      ],
+      ['no market', () => Promise.resolve(randomUUID())],
+    ])('writes nothing for %s', async (_name, market) => {
+      const june = await statement([NEA]);
+      const choice = choose(june, 0, await market());
+      const before = await everything();
+
+      expect(await refusalOf(confirm(june, [], [choice]))).toEqual({
+        statusCode: 400,
+        message: expect.any(String) as string,
+        errors: [
+          {
+            index: 0,
+            field: 'shops.market_id',
+            message: expect.any(String) as string,
+          },
+        ],
+      });
+      expect(await everything()).toEqual(before);
+    });
+
+    it('refuses a name another statement brought', async () => {
+      const june = await statement([NEA]);
+      await confirm(
+        await statement([{ ...NEA_AGAIN, raw_merchant: 'NEA ODOS 7' }]),
+      );
+      const before = await everything();
+
+      const body = await refusalOf(confirm(june, [], [choose(june, 0)]));
+
+      expect(body).toMatchObject({
+        statusCode: 400,
+        errors: [{ index: 0, field: 'shops.transaction_id' }],
+      });
+      expect(JSON.stringify(body)).not.toMatch(/nea odos/i);
+      expect(await everything()).toEqual(before);
+    });
+
+    it('reports decisions and shops together', async () => {
+      const june = await statement([PURCHASE, NEA]);
+      const { errors } = await refusalOf(
+        confirm(
+          june,
+          [
+            decide(june, 1, CREATE),
+            decide(june, 0, CREATE, { category_id: randomUUID() }),
+          ],
+          [choose(june, 1, randomUUID())],
+        ),
+      );
+      expect(errors).toMatchObject([
+        { index: 1, field: 'category_id' },
+        { index: 0, field: 'shops.market_id' },
+      ]);
+    });
+
+    it('waits for a delete of the chosen shop', async () => {
+      const june = await statement([NEA]);
+
+      const body = await refusalOf(
+        inTheWayOf(
+          async (run) => {
+            await run(
+              `select pg_advisory_xact_lock(hashtext('household-market-names:' || ?))`,
+              [householdId],
+            );
+            await run('update markets set deleted_at = now() where id = ?', [
+              casa,
+            ]);
+          },
+          () => confirm(june, [], [choose(june, 0)]),
+        ),
+      );
+
+      expect(body).toMatchObject({
+        statusCode: 400,
+        errors: [{ index: 0, field: 'shops.market_id' }],
+      });
+      expect(await billCount()).toBe(0);
+    });
+
+    it('ignores the choices of a repeat', async () => {
+      const other = await addMarket({ name: 'Other' });
+      const june = await statement([NEA]);
+      const first = await confirm(june, [], [choose(june, 0)]);
+      const before = await everything();
+
+      expect(
+        await confirm(
+          june,
+          [],
+          [choose(june, 0, other), choose(june, 0, randomUUID())],
+        ),
+      ).toEqual(first);
+      expect(await everything()).toEqual(before);
+    });
+
+    it('records any number of names at once', async () => {
+      const linkNames = jest.spyOn(markets, 'linkNames');
+      const june = await statement([
+        NEA,
+        PURCHASE,
+        { ...PURCHASE, amount: '-3', raw_merchant: 'ZARA' },
+      ]);
+
+      await confirm(
+        june,
+        [],
+        [0, 1, 2].map((i) => choose(june, i)),
+      );
+
+      expect(linkNames).toHaveBeenCalledTimes(1);
+      expect(await names()).toHaveLength(3);
+    });
+
+    it('does not hold the names without a choice', async () => {
+      const linkNames = jest.spyOn(markets, 'linkNames');
+      const lockNames = jest.spyOn(markets, 'lockNames');
+
+      await confirm(await statement([NEA]));
+
+      expect(linkNames).not.toHaveBeenCalled();
+      expect(lockNames).not.toHaveBeenCalled();
     });
   });
 

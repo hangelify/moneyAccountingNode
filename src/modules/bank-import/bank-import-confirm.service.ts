@@ -22,6 +22,7 @@ import { BankImportStatus } from '../../types/bank-import-status.enum';
 import { BankTransactionStatus } from '../../types/bank-transaction-status.enum';
 import type { Currency } from '../../types/currency.enum';
 import { BankBillService, rejectRows } from '../bill';
+import { MarketService } from '../market';
 import {
   errorLabel,
   importNotFound,
@@ -34,7 +35,10 @@ import type { BankImportDto } from './dto/bank-import-response.dto';
 import {
   ImportAction,
   type ImportDecisionDto,
+  type ImportShopDto,
 } from './dto/confirm-bank-import.dto';
+import { shopTexts } from './pending-import';
+import { planShopChoices, type ShopChoices } from './shop-choices';
 
 const MAX_ATTEMPTS = 3;
 
@@ -55,6 +59,8 @@ interface Confirmation {
   userId: string;
   importId: string;
   decisions: ImportDecisionDto[];
+  /** The household's shops the user chose for unknown ones. */
+  shops?: ImportShopDto[] | null;
 }
 
 interface Confirmed {
@@ -77,9 +83,10 @@ export class BankImportConfirmService {
     private readonly em: EntityManager,
     private readonly bills: BankBillService,
     private readonly dedup: BankTransactionDedupService,
+    private readonly markets: MarketService,
   ) {}
 
-  /** A confirmed import answers as it is now: the decisions do nothing. */
+  /** A confirmed import answers as it is now: the decisions and shops do nothing. */
   async confirm(args: Confirmation): Promise<BankImportDto> {
     const { answer, currency, bills } = await this.write(args);
     // The answer does not wait for the rate API; this never rejects.
@@ -140,7 +147,7 @@ export class BankImportConfirmService {
     }
 
     const plan = await this.plan(tx, importId, rows, args.decisions);
-    const bills = await this.apply(tx, args, plan);
+    const bills = await this.apply(tx, args, rows, plan);
     found.status = BankImportStatus.CONFIRMED;
     found.confirmed_at = new Date();
     await tx.flush();
@@ -171,14 +178,24 @@ export class BankImportConfirmService {
   /** Writes the bills and the outcome of the rows; 400 with every error. */
   private async apply(
     tx: EntityManager,
-    { householdId, userId }: Confirmation,
+    args: Confirmation,
+    rows: BankTransaction[],
     plan: ConfirmPlan,
   ): Promise<Bill[]> {
+    const { householdId, userId } = args;
     const expenses = plan.expenses.map(({ expense }) => expense);
     const checked = await this.bills.check(tx, householdId, expenses);
-    const errors = [...plan.errors, ...checked.errors];
-    if (errors.length > 0) {
-      rejectRows(errors.toSorted((a, b) => a.index - b.index));
+    const chosen = await this.planShops(tx, args, rows, plan);
+    const errors = [
+      ...[...plan.errors, ...checked.errors].toSorted(
+        (a, b) => a.index - b.index,
+      ),
+      ...chosen.errors,
+    ];
+    if (errors.length > 0) rejectRows(errors);
+    // Before the bills, which find their shops by these names.
+    if (chosen.links.length > 0) {
+      await this.markets.linkNames(tx, householdId, chosen.links);
     }
     const bills = await this.bills.create(
       tx,
@@ -196,6 +213,29 @@ export class BankImportConfirmService {
       row.duplicate_of = null;
     }
     return bills;
+  }
+
+  /** What the chosen shops are to remember; it stays true until `tx` ends. */
+  private async planShops(
+    tx: EntityManager,
+    { householdId, shops: choices }: Confirmation,
+    rows: BankTransaction[],
+    { expenses }: ConfirmPlan,
+  ): Promise<ShopChoices> {
+    if (!choices?.length) return { links: [], errors: [] };
+    await this.markets.lockNames(tx, householdId);
+    const texts = shopTexts(rows);
+    return planShopChoices({
+      rows,
+      shops: await this.markets.findByNames(householdId, texts, tx),
+      live: await this.markets.holdLive(
+        tx,
+        householdId,
+        choices.map(({ market_id }) => market_id),
+      ),
+      billed: new Set(expenses.map(({ row }) => row.id)),
+      choices,
+    });
   }
 }
 

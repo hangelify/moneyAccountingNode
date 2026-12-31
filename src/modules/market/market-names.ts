@@ -2,11 +2,15 @@ import type { EntityManager } from '@mikro-orm/core';
 import { normalizeMerchant } from '../../common/utils/merchant-name';
 import type { MarketCategorySource } from '../../types/market-category-source.enum';
 import type { MarketNameSource } from '../../types/market-name-source.enum';
+import type { NamedMarket } from './similar-markets';
 
 const MAX_LENGTH = 255;
 
+/** Half of a surrogate pair, which PostgreSQL takes in no JSON, is replaced. */
 const cut = (text: string): string =>
-  Array.from(text).slice(0, MAX_LENGTH).join('');
+  Array.from(text.replace(/\p{Cs}/gu, '\u{FFFD}'))
+    .slice(0, MAX_LENGTH)
+    .join('');
 
 /** A name as it is stored; `key` is null for a blank one. */
 export interface StoredName {
@@ -90,6 +94,17 @@ export interface FoundMarket {
   recorded: boolean;
 }
 
+/** The category of the live market `m`; needs the joins below. */
+const CATEGORY = `case when c.id is not null then json_build_object(
+          'category_id', c.id,
+          'sub_category_id', sc.id,
+          'source', m.category_source
+        ) end as category`;
+const CATEGORY_JOINS = `
+ left   join categories c on c.id = m.category_id and c.deleted_at is null
+ left   join sub_categories sc on sc.id = m.sub_category_id
+          and sc.category_id = c.id and sc.deleted_at is null`;
+
 /**
  * `lookupMarkets`: the household twice, then the names as jsonb (knex would
  * expand an array into one placeholder per value).
@@ -119,16 +134,9 @@ const LOOKUP = `with live_names as (
    left   join live_names r on lower(r.name) = lower(w.name)
  )
  select f.position, f.market_id, m.name, f.recorded,
-        case when c.id is not null then json_build_object(
-          'category_id', c.id,
-          'sub_category_id', sc.id,
-          'source', m.category_source
-        ) end as category
+        ${CATEGORY}
  from   found f
- join   markets m on m.id = f.market_id
- left   join categories c on c.id = m.category_id and c.deleted_at is null
- left   join sub_categories sc on sc.id = m.sub_category_id
-          and sc.category_id = c.id and sc.deleted_at is null`;
+ join   markets m on m.id = f.market_id${CATEGORY_JOINS}`;
 
 /**
  * The household's live market of each name, by the name as passed; unknown
@@ -165,6 +173,26 @@ export async function lookupMarkets(
   );
 }
 
+/** Every live market with its names and the category it remembers. One query. */
+export async function listNamedMarkets(
+  em: EntityManager,
+  householdId: string,
+): Promise<NamedMarket[]> {
+  return execRows(
+    em,
+    `select m.id as market_id, m.name,
+            coalesce(
+              (select json_agg(n.name) from market_names n
+               where  n.market_id = m.id),
+              '[]'
+            ) as names,
+            ${CATEGORY}
+     from   markets m${CATEGORY_JOINS}
+     where  m.household_id = ? and m.deleted_at is null`,
+    [householdId],
+  );
+}
+
 /**
  * Records a name of a live market; needs `lockMarketNames`. A name that is
  * recorded stays as it is, unless its market is deleted. The key is left out
@@ -179,20 +207,45 @@ export async function recordName(
     source: MarketNameSource;
   },
 ): Promise<void> {
-  const { name, key } = toStoredName(args.name);
+  const { householdId, marketId, name, source } = args;
+  await recordNames(tx, { householdId, links: [{ marketId, name }], source });
+}
+
+/** A name to record for a market. */
+export interface NameLink {
+  marketId: string;
+  name: string;
+}
+
+/**
+ * `recordName` for many, in one statement. Names of one key must go to one
+ * market: the statement does not see the keys it writes itself.
+ */
+export async function recordNames(
+  tx: EntityManager,
+  args: { householdId: string; links: NameLink[]; source: MarketNameSource },
+): Promise<void> {
+  if (args.links.length === 0) return;
+  const names = args.links.map(({ marketId, name: raw }, position) => {
+    const { name, key } = toStoredName(raw);
+    return { position, market_id: marketId, name, key };
+  });
   await execRows(
     tx,
+    // One statement cannot update a row twice: of two spellings the first stays.
     `insert into market_names (household_id, market_id, name, key, source)
-     select v.household_id, v.market_id, v.name,
+     select distinct on (lower(v.name)) h.id, v.market_id, v.name,
             case when exists (
               select 1 from market_names n
               join   markets m on m.id = n.market_id and m.deleted_at is null
-              where  n.household_id = v.household_id and n.key = v.key
+              where  n.household_id = h.id and n.key = v.key
                 and  n.market_id <> v.market_id
             ) then null else v.key end,
-            v.source
-     from   (values (?::uuid, ?::uuid, ?::text, ?::text, ?::market_name_source))
-              as v(household_id, market_id, name, key, source)
+            ?::market_name_source
+     from   jsonb_to_recordset(?::jsonb)
+              as v(position int, market_id uuid, name text, key text)
+     cross  join (select ?::uuid as id) h
+     order  by lower(v.name), v.position
      on conflict (household_id, lower(name)) do update
        set   market_id = excluded.market_id, name = excluded.name,
              key = excluded.key, source = excluded.source, created_at = now()
@@ -200,6 +253,6 @@ export async function recordName(
          select 1 from markets m
          where  m.id = market_names.market_id and m.deleted_at is not null
        )`,
-    [args.householdId, args.marketId, name, key, args.source],
+    [args.source, JSON.stringify(names), args.householdId],
   );
 }

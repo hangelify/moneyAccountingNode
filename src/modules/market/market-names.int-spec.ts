@@ -51,6 +51,11 @@ describe('market names (PostgreSQL)', () => {
   afterAll(async () => {
     if (!orm) return;
     await clearMarkets();
+    await sql(
+      `delete from sub_categories where category_id in
+         (select id from categories where household_id = ?)`,
+      [householdId],
+    );
     await sql('delete from households where id in (?, ?)', [
       householdId,
       otherHouseholdId,
@@ -444,6 +449,217 @@ describe('market names (PostgreSQL)', () => {
       } finally {
         execute.mockRestore();
       }
+    });
+  });
+
+  describe('similar shops (HAN-297)', () => {
+    /** The number of queries `action` makes. */
+    const queriesOf = async (
+      action: () => Promise<unknown>,
+    ): Promise<number> => {
+      const execute = jest.spyOn(orm.em.getConnection(), 'execute');
+      try {
+        await action();
+        return execute.mock.calls.length;
+      } finally {
+        execute.mockRestore();
+      }
+    };
+
+    const link = (
+      ...links: [marketId: string, name: string][]
+    ): Promise<void> =>
+      orm.em.fork().transactional(async (em) => {
+        const names = new MarketService(em.getRepository(Market), em);
+        await names.lockNames(em, householdId);
+        await names.linkNames(
+          em,
+          householdId,
+          links.map(([marketId, name]) => ({ marketId, name })),
+        );
+      });
+
+    /** The market each name leads to. */
+    const leadsTo = async (...names: string[]): Promise<unknown[]> => {
+      const found = await service().findByNames(householdId, names);
+      return names.map((name) => found.get(name)?.market_id);
+    };
+
+    it('finds similar markets with their categories', async () => {
+      const [category, sub] = [randomUUID(), randomUUID()];
+      await sql(
+        `insert into categories (id, name, household_id) values (?, 'Similar', ?)`,
+        [category, householdId],
+      );
+      await sql(
+        `insert into sub_categories (id, name, category_id) values (?, 'Similar', ?)`,
+        [sub, category],
+      );
+      const linella = await insertMarket('Linella');
+      await sql(
+        `update markets set category_id = ?, sub_category_id = ?,
+                category_source = 'user', category_set_at = now()
+         where id = ?`,
+        [category, sub, linella],
+      );
+      const shop = { market_id: linella, name: 'Linella', score: 0.8 };
+
+      expect(await service().findSimilar(householdId, ['LINELA'])).toEqual(
+        new Map([
+          [
+            'LINELA',
+            [
+              {
+                ...shop,
+                category: {
+                  category_id: category,
+                  sub_category_id: sub,
+                  source: 'user',
+                },
+              },
+            ],
+          ],
+        ]),
+      );
+
+      await sql('update categories set deleted_at = now() where id = ?', [
+        category,
+      ]);
+      expect(await service().findSimilar(householdId, ['LINELA'])).toEqual(
+        new Map([['LINELA', [{ ...shop, category: null }]]]),
+      );
+    });
+
+    it('finds a market by a recorded name', async () => {
+      const casa = await insertMarket('Casa');
+      await insertName(casa, 'LINELLA 222', 'linella');
+      const zara = await insertMarket('Zarra');
+
+      const found = await service().findSimilar(householdId, [
+        'LINELA',
+        'ZARRRA',
+      ]);
+
+      expect(found.get('LINELA')).toMatchObject([
+        { market_id: casa, name: 'Casa', score: 0.8 },
+      ]);
+      expect(found.get('ZARRRA')).toMatchObject([{ market_id: zara }]);
+    });
+
+    it('leaves out deleted markets and other households', async () => {
+      await insertMarket('Linella', householdId, true);
+      await insertMarket('Linella', otherHouseholdId);
+
+      expect(await service().findSimilar(householdId, ['LINELA'])).toEqual(
+        new Map(),
+      );
+    });
+
+    it('asks once for any number of names', async () => {
+      const markets = service();
+      const names = Array.from({ length: 20 }, (_, i) => `Shop ${String(i)}`);
+
+      expect(
+        await queriesOf(() => markets.findSimilar(householdId, names)),
+      ).toBe(1);
+      expect(await queriesOf(() => markets.findSimilar(householdId, []))).toBe(
+        0,
+      );
+    });
+
+    it('links names in one statement', async () => {
+      const ids = [await insertMarket('Casa'), await insertMarket('Metro')];
+      const names = Array.from(
+        { length: 20 },
+        (_, i) => `Shop${String.fromCharCode(97 + i)}`,
+      );
+      const markets = service();
+
+      expect(
+        await queriesOf(() =>
+          markets.linkNames(
+            orm.em.fork(),
+            householdId,
+            names.map((name, i) => ({ marketId: ids[i % 2] ?? '', name })),
+          ),
+        ),
+      ).toBe(1);
+
+      for (const [half, id] of ids.entries()) {
+        expect(await namesOf(id)).toEqual(
+          names
+            .filter((_, i) => i % 2 === half)
+            .map((name) => [name, name.toLowerCase(), 'bank']),
+        );
+      }
+    });
+
+    it('recognises a linked name and its branches', async () => {
+      const linella = await insertMarket('Linella');
+
+      await link([linella, 'MAGAZIN CENTRU VECHI 5']);
+
+      expect(
+        await leadsTo('MAGAZIN CENTRU VECHI 5', 'MAGAZIN CENTRU VECHI 7'),
+      ).toEqual([linella, linella]);
+    });
+
+    it('links two spellings of one name', async () => {
+      const casa = await insertMarket('Casa');
+
+      await link([casa, 'Abcd'], [casa, 'ABCD']);
+
+      expect(await namesOf(casa)).toEqual([['Abcd', 'abcd', 'bank']]);
+    });
+
+    it('never moves a name of a live market', async () => {
+      const linella = await insertMarket('Linella');
+      const casa = await insertMarket('Casa');
+      await insertName(linella, 'ABCD 1', 'abcd');
+
+      await link([casa, 'ABCD 1']);
+
+      expect(await leadsTo('ABCD 1')).toEqual([linella]);
+      expect(await namesOf(casa)).toEqual([]);
+    });
+
+    it('takes over a name of a deleted market', async () => {
+      const deleted = await insertMarket('Linella', householdId, true);
+      await insertName(deleted, 'ABCD 1', 'abcd');
+      const casa = await insertMarket('Casa');
+
+      await link([casa, 'ABCD 1']);
+
+      expect(await leadsTo('ABCD 1')).toEqual([casa]);
+      expect(await namesOf(deleted)).toEqual([]);
+    });
+
+    it('leaves a taken key out', async () => {
+      const linella = await insertMarket('Linella');
+      await insertName(linella, 'ABCD 1', 'abcd');
+      const casa = await insertMarket('Casa');
+
+      await link([casa, 'ABCD 2']);
+
+      expect(await namesOf(casa)).toEqual([['ABCD 2', null, 'bank']]);
+    });
+
+    it('links nothing', async () => {
+      const markets = service();
+      expect(
+        await queriesOf(() =>
+          markets.linkNames(orm.em.fork(), householdId, []),
+        ),
+      ).toBe(0);
+    });
+
+    // Half of a surrogate pair: PostgreSQL takes it in no JSON.
+    it('still records a name with half a character', async () => {
+      const market = await service().createMarket(householdId, {
+        name: 'Casa \ud83d',
+      });
+
+      expect(await namesOf(market.id)).toHaveLength(1);
     });
   });
 

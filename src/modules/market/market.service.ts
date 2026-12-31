@@ -21,12 +21,16 @@ import {
   execRows,
   type FoundMarket,
   holdLiveMarkets,
+  listNamedMarkets,
   lockMarketNames,
   lookupMarkets,
   type MarketCategory,
+  type NameLink,
   recordName,
+  recordNames,
   toStoredName,
 } from './market-names';
+import { rankSimilar, type SimilarMarket } from './similar-markets';
 
 @Injectable()
 export class MarketService {
@@ -123,6 +127,37 @@ export class MarketService {
         { market_id, name, category },
       ]),
     );
+  }
+
+  /**
+   * Up to 3 live markets similar to each name, best first (HAN-297); a name
+   * with none is absent. One query, none for no names; nothing is written.
+   */
+  async findSimilar(
+    householdId: string,
+    names: string[],
+    em: EntityManager = this.em,
+  ): Promise<Map<string, SimilarMarket[]>> {
+    if (names.length === 0) return new Map();
+    return rankSimilar(names, await listNamedMarkets(em, householdId));
+  }
+
+  /** Holds the household's names until `em`'s transaction ends: what `findByNames` finds in it stays true. */
+  lockNames(em: EntityManager, householdId: string): Promise<void> {
+    return lockMarketNames(em, householdId);
+  }
+
+  /** Records the bank's names for these markets; needs `lockNames` and live markets. */
+  linkNames(
+    em: EntityManager,
+    householdId: string,
+    links: NameLink[],
+  ): Promise<void> {
+    return recordNames(em, {
+      householdId,
+      links,
+      source: MarketNameSource.BANK,
+    });
   }
 
   /**

@@ -1343,6 +1343,48 @@ describe('BankImportConfirmService (PostgreSQL)', () => {
       ]);
     });
 
+    it.each([
+      ['its category', 'user'],
+      ['the suggestion when it has none', 'ai'],
+    ])(
+      'gives the other rows of an unknown shop %s',
+      async (_name, category_source) => {
+        const own = category_source === 'user';
+        if (own) {
+          await sql(
+            `update markets set category_id = ?, category_source = 'user',
+                    category_set_at = now()
+             where id = ?`,
+            [food, casa],
+          );
+        }
+        const suggested = { category_id: home, category_confidence: '0.8' };
+        const june = await statement(
+          [NEA, NEA_AGAIN, NEA_JULY].map((row) => ({ ...row, ...suggested })),
+        );
+
+        await confirm(june, [link(june, 0, receipt)]);
+
+        const category_id = own ? food : home;
+        expect(
+          await sql(
+            `select m.name, l.category_id from bank_transactions t
+             join bills b on b.id = t.bill_id
+             join markets m on m.id = b.market_id
+             join bill_sub_categories l on l.bill_id = b.id
+             where t.import_id = ? and t.status = 'created'`,
+            [june.id],
+          ),
+        ).toEqual([
+          { name: 'Casa', category_id },
+          { name: 'Casa', category_id },
+        ]);
+        expect(await rules()).toEqual([
+          { name: 'Casa', category_id, category_source },
+        ]);
+      },
+    );
+
     it('remembers nothing for a link by default', async () => {
       const lockNames = jest.spyOn(markets, 'lockNames');
       const june = await statement([{ ...NEA, raw_merchant: 'CASA 5' }]);

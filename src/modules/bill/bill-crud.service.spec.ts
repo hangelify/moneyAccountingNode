@@ -62,7 +62,12 @@ function makeService() {
   } as unknown as EntityRepository<SubCategory>;
   const mockExecute = jest
     .fn<Promise<unknown>, [string, unknown[]]>()
-    .mockResolvedValue([]);
+    // The household is locked first.
+    .mockImplementation((query) =>
+      Promise.resolve(
+        query.includes('from households') ? [{ currency: 'MDL' }] : [],
+      ),
+    );
   const em = {
     persist: jest.fn().mockReturnThis(),
     flush: jest.fn().mockResolvedValue(undefined),
@@ -73,6 +78,9 @@ function makeService() {
     remove: jest.fn().mockReturnThis(),
     getReference: jest.fn().mockReturnValue({}),
     getConnection: jest.fn().mockReturnValue({ execute: mockExecute }),
+    getTransactionContext: jest.fn(),
+    getRepository: jest.fn().mockReturnValue(subCategoryRepo),
+    fork: jest.fn().mockReturnThis(),
   } as unknown as EntityManager;
   (em as unknown as { transactional: jest.Mock }).transactional = jest.fn(
     (cb: (em: EntityManager) => unknown) => cb(em),
@@ -81,6 +89,9 @@ function makeService() {
     findCandidates: jest.fn().mockResolvedValue([]),
     probeOf: jest.fn().mockReturnValue({}),
     originalOf: jest.fn(),
+    replacedBy: jest.fn().mockResolvedValue(null),
+    lockForConfirm: jest.fn().mockResolvedValue(new Set()),
+    replaceSureBankBill: jest.fn().mockResolvedValue(undefined),
     promoteAfterDelete: jest.fn().mockResolvedValue(undefined),
     // The real rule over the mocked look-up, so its failure handling is kept.
     candidatesForBill: BillDuplicatesService.prototype.candidatesForBill,

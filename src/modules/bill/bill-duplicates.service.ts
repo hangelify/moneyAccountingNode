@@ -15,6 +15,7 @@ import {
   findBankBills,
   findBankPairs,
   findReceipts,
+  lockWithBankBills,
 } from './bank-pairs';
 import { dismissPairs, isNotDismissed } from './bill-dismissals';
 import {
@@ -34,6 +35,7 @@ import {
 import {
   DuplicateSuggestionsResponseDto,
   PossibleDuplicateDto,
+  type ReplacedBillDto,
   type DuplicatePairDto,
 } from './dto/bill-duplicates.dto';
 
@@ -70,6 +72,7 @@ export class BillDuplicatesService {
    * only, for probes whose date or total is not reliable. Otherwise the
    * operations of bank expenses are compared too (HAN-83); `isBankExpense`:
    * the excluded bill is one, and its operation is compared with the others.
+   * `receiptsOnly` leaves bank expenses out. `em`: to read in its transaction.
    */
   async findCandidates(
     householdId: string,
@@ -80,11 +83,14 @@ export class BillDuplicatesService {
       limit?: number;
       fiscalOnly?: boolean;
       isBankExpense?: boolean;
+      receiptsOnly?: boolean;
+      em?: EntityManager;
     } = {},
   ): Promise<PossibleDuplicateDto[]> {
     const dateToleranceDays = opts.dateToleranceDays ?? 0;
     const limit = opts.limit ?? 5;
     const fiscalOnly = opts.fiscalOnly ?? false;
+    const em = opts.em ?? this.em;
     // Same normalization as the ranking: trimmed, case-insensitive.
     const register = probe.fiscal_register_id ?? '';
     const receipt = probe.fiscal_receipt_number ?? '';
@@ -117,11 +123,12 @@ export class BillDuplicatesService {
     }
 
     const raw = await runSql<RawCandidate>(
-      this.em,
+      em,
       `${CANDIDATE_SELECT}
         WHERE b.household_id = ?
           AND b.status = 'confirmed'
           AND b.deleted_at IS NULL
+          ${opts.receiptsOnly ? `AND b.source <> 'bank'` : ''}
           ${exclude}
           AND (
             (nullif(trim(?), '') IS NOT NULL
@@ -137,9 +144,10 @@ export class BillDuplicatesService {
       limit: raw.length,
       fiscalOnly,
     });
-    const bank = fiscalOnly
-      ? []
-      : await this.findBankHits(householdId, ranked, opts);
+    const bank =
+      fiscalOnly || opts.receiptsOnly
+        ? []
+        : await this.findBankHits(em, householdId, ranked, opts);
     return mergeCandidates(ordinary, bank.map(toRanked), limit).map(
       ({ row, match, reasons }) => ({
         ...toPossibleDuplicate(row),
@@ -151,6 +159,7 @@ export class BillDuplicatesService {
 
   /** The other side of a bank operation, whichever side the probe is. */
   private async findBankHits(
+    em: EntityManager,
     householdId: string,
     probe: DuplicateProbe,
     opts: { excludeBillId?: string; isBankExpense?: boolean },
@@ -158,8 +167,8 @@ export class BillDuplicatesService {
     // An operation always has a currency.
     if (probe.currency === null) return [];
     return opts.isBankExpense && opts.excludeBillId
-      ? findReceipts(this.em, householdId, opts.excludeBillId)
-      : findBankBills(this.em, householdId, probe, opts.excludeBillId);
+      ? findReceipts(em, householdId, opts.excludeBillId)
+      : findBankBills(em, householdId, probe, opts.excludeBillId);
   }
 
   /**
@@ -350,6 +359,81 @@ export class BillDuplicatesService {
       bill.duplicate_of = null;
       await em.flush();
     });
+  }
+
+  /**
+   * Locks by id the bills of `ids` and, with `purchase`, the bank expenses
+   * that may be it; returns the locked ones. The household is locked already.
+   */
+  lockForConfirm(
+    em: EntityManager,
+    householdId: string,
+    ids: string[],
+    purchase?: { amount: number; bill_date: string },
+  ): Promise<Set<string>> {
+    return lockWithBankBills(em, householdId, ids, purchase);
+  }
+
+  /**
+   * Makes the sure bank expense of a flushed, confirmed photo bill its
+   * duplicate; the caller flushes. Any doubt leaves both for the user: an
+   * expense edited by hand or with a duplicate, or another counted receipt
+   * that looks the same and may be the one of this expense. Only `locked`
+   * expenses are taken: another one has just been changed by somebody.
+   */
+  async replaceSureBankBill(
+    em: EntityManager,
+    bill: Bill,
+    householdId: string,
+    locked: ReadonlySet<string>,
+  ): Promise<void> {
+    const probe = this.probeOf(bill);
+    if (probe.currency === null) return;
+    const receipts = await this.findCandidates(householdId, probe, {
+      excludeBillId: bill.id,
+      receiptsOnly: true,
+      em,
+    });
+    if (receipts.some(({ match }) => match !== 'weak')) return;
+
+    const hits = await findBankBills(em, householdId, probe, bill.id);
+    const sure = hits.find(
+      ({ row, match, untouched }) =>
+        match.level === 'strong' && untouched && locked.has(row.id),
+    );
+    if (!sure) return;
+    const expense = await em.findOneOrFail(Bill, sure.row.id);
+    await this.linkAsDuplicate(em, expense, bill.id, householdId);
+  }
+
+  /**
+   * The live bank expense marked as a duplicate of the bill, in the order of
+   * `readBillBankTransaction`. Null for a bill that is not a counted receipt.
+   */
+  async replacedBy(
+    householdId: string,
+    bill: Bill,
+  ): Promise<ReplacedBillDto | null> {
+    if (
+      bill.source === BillSource.BANK ||
+      bill.status !== BillStatus.CONFIRMED
+    ) {
+      return null;
+    }
+    const [row] = await runSql<RawCandidate>(
+      this.em,
+      `${CANDIDATE_SELECT}
+         LEFT JOIN bank_transactions t
+           ON t.bill_id = b.id AND t.status IN ('created', 'linked')
+        WHERE b.duplicate_of_id = ? AND b.household_id = ?
+          AND b.source = 'bank' AND b.status = 'duplicate'
+          AND b.deleted_at IS NULL
+        ORDER BY t.id IS NULL, (t.household_id = b.household_id) DESC,
+                 t.operation_date, t.row_index, t.id
+        LIMIT 1`,
+      [bill.id, householdId],
+    );
+    return row ? toPossibleDuplicate(toCandidateRow(row)) : null;
   }
 
   /**

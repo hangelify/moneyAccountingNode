@@ -1,6 +1,6 @@
 import { IsOptional, IsUUID } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { IsCalendarDate } from '../../../common/validators/is-calendar-date';
 import { BillSource } from '../../../types/bill-source.enum';
 import { Currency } from '../../../types/currency.enum';
@@ -54,6 +54,12 @@ export class PossibleDuplicateDto {
   })
   reasons?: MatchReason[];
 }
+
+/** A bank expense that a receipt stands for (HAN-83). */
+export class ReplacedBillDto extends OmitType(PossibleDuplicateDto, [
+  'match',
+  'reasons',
+] as const) {}
 
 export class MarkDuplicateDto {
   @ApiProperty({

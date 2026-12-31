@@ -9,6 +9,7 @@ import {
   DATE_SLACK_DAYS,
   ratePair,
 } from './bank-bill-match';
+import { uuids } from '../../common/utils/uuid-array';
 import { isNotDismissed } from './bill-dismissals';
 import { type CandidateRow, cents } from './bill-duplicates';
 import {
@@ -130,6 +131,41 @@ export async function findBankBills(
     ],
   );
   return rate(rows, () => bill).map(toHit);
+}
+
+/**
+ * Locks, by id, the bills of `ids` and the bank expenses that may be
+ * `purchase`; returns the locked ones. What they are now is read apart from
+ * the lock, which does not see what it waited for.
+ */
+export async function lockWithBankBills(
+  em: EntityManager,
+  householdId: string,
+  ids: string[],
+  purchase?: { amount: number; bill_date: string },
+): Promise<Set<string>> {
+  const likely = purchase
+    ? `or (b.source = 'bank' and b.status = 'confirmed' and exists (
+              select 1 from bank_transactions t
+               where t.bill_id = b.id and ${IS_SPENT}
+                 and ${isLikely('?::date', '?::numeric')}))`
+    : '';
+  const locked = await runSql<{ id: string }>(
+    em,
+    `select b.id from bills b
+      where b.household_id = ? and b.deleted_at is null
+        and (b.id = any(?::uuid[]) ${likely})
+      order by b.id
+        for update`,
+    [
+      householdId,
+      uuids(ids),
+      ...(purchase
+        ? [purchase.bill_date, ...Array<number>(4).fill(purchase.amount)]
+        : []),
+    ],
+  );
+  return new Set(locked.map(({ id }) => id));
 }
 
 /**

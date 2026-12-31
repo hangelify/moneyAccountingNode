@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { BillBankTransactionDto } from './bill-bank-transaction.dto';
 import { BillResponseDto } from './bill-response.dto';
-import { PossibleDuplicateDto } from './bill-duplicates.dto';
+import { PossibleDuplicateDto, ReplacedBillDto } from './bill-duplicates.dto';
 import { PaginationMetaDto } from './bill-list-response.dto';
 import {
   CategoryRefDto,
@@ -138,6 +138,14 @@ export class BillDetailResponseDto extends BillResponseDto {
       'The bank statement row behind the bill: its own, or that of a bill marked as its duplicate; null when there is none. Set on get, create, confirm, update, mark and unmark of one bill; absent in lists',
   })
   bank_transaction?: BillBankTransactionDto | null;
+
+  @ApiPropertyOptional({
+    type: ReplacedBillDto,
+    nullable: true,
+    description:
+      'The bank expense this bill replaced: a live bank bill marked as its duplicate, the first when there are several; undo with unmark-duplicate of that bill. Null for a draft, a duplicate and a bank bill. Set wherever bank_transaction is',
+  })
+  replaced_bill?: ReplacedBillDto | null;
 }
 
 export class DraftListResponseDto {

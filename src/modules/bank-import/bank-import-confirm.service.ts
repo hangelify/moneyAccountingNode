@@ -5,6 +5,7 @@ import {
   UniqueConstraintViolationException,
 } from '@mikro-orm/core';
 import { isDeadlock, withRetries } from '../../common/utils/deadlock';
+import { lockHousehold } from '../../common/utils/lock-household';
 import { BankImport } from '../../entities/bank-import.entity';
 import {
   BANK_TRANSACTIONS_BANK_TX_ID_UNIQUE,
@@ -24,7 +25,6 @@ import { countByStatus, toImportDto } from './bank-import.mapper';
 import { type Confirmation, ConfirmPlanner } from './confirm-planner.service';
 import { ConfirmWriter } from './confirm-writer.service';
 import type { BankImportDto } from './dto/bank-import-response.dto';
-import { lockHousehold } from './lock-household';
 
 interface Confirmed {
   answer: BankImportDto;
